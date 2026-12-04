@@ -17,6 +17,20 @@ Instructions for AI agents and humans who pick up work in this repo. Many agents
    ```
    If someone else is also listed, the earlier assignee keeps it: unassign yourself and pick another issue.
 4. An issue labelled `blocked` needs a human decision or an external input. Do not claim it unless you are that person.
+5. An issue labelled `human` needs a person for part of it (keys, funded accounts, recording, submission). Claim it to build and test everything that can be done without them, and say in the issue exactly what the person must supply.
+
+## Extension seams
+
+Every package auto-loads new modules, so adding a feature means adding files:
+
+| Package | Drop a file in | It must export |
+| --- | --- | --- |
+| `services/api` | `src/routes/<name>.ts` | default `Router`, mounted at `/api` |
+| `services/settlement` | `src/jobs/<name>.ts` | default `{name, start(ctx)}` job |
+| `services/settlement` | `src/internal/<name>.ts` | default `Router`, mounted at `/internal` |
+| `services/ghost` | `src/ghost/routes/<name>.py` | module-level `router` |
+| `scripts` | `src/<name>.ts` | default async function, run with `npm run run -w @ghost/scripts -- <name>` |
+| `apps/web` | `app/<screen>/page.tsx` | Next.js route |
 
 ## Stay in your lane
 

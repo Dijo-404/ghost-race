@@ -8,7 +8,7 @@ Conventions:
 - Amounts in tinybar are decimal strings. Times are ISO 8601 UTC. Consensus timestamps are Mirror Node `seconds.nanos` strings.
 - `HcsRef` = `{"topicId":"0.0.T","sequence":123,"consensusTimestamp":"1764929110.123456789","url":"https://hashscan.io/testnet/topic/0.0.T?s=123"}`.
 - Errors: HTTP 4xx/5xx with `{"error":{"code":"ENTRY_CLOSED","message":"The entry window closed 3 s ago.","hint":"Wait for the next round."}}`. Every message says what happened and what to do.
-- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `UPSTREAM_UNAVAILABLE`, `INTERNAL`.
+- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `UPSTREAM_UNAVAILABLE`, `NOT_FOUND`, `INTERNAL`.
 
 ## GET /api/rounds/current
 
