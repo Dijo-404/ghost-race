@@ -55,7 +55,12 @@ export async function verifyPayment(
   const amount = BigInt(expected.amountTinybar)
   if (received !== amount) return { ok: false, reason: 'wrong_amount' }
 
-  const debit = tx.transfers.find((t) => !NON_PAYER.has(t.account) && BigInt(t.amount) === -amount)
+  // Mirror nets the fee into the fee payer's entry, so the payer's debit is at least amount, not exactly amount.
+  const txPayer = txId.split('@')[0]
+  const debits = tx.transfers.filter(
+    (t) => t.account !== expected.payee && !NON_PAYER.has(t.account) && BigInt(t.amount) <= -amount,
+  )
+  const debit = debits.find((t) => t.account === txPayer) ?? debits[0]
   if (!debit) return { ok: false, reason: 'wrong_amount' }
 
   const at = nanos(tx.consensusTimestamp)

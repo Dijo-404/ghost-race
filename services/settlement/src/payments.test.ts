@@ -130,6 +130,50 @@ describe('verifyPayment', () => {
     expect(await verify(TX, EXPECT, body).result).toMatchObject({ ok: true, payer: PLAYER })
   })
 
+  it('accepts a payer whose debit is netted with the transaction fee', async () => {
+    const body = txBody({
+      transfers: [
+        { account: PLAYER, amount: -50086000 },
+        { account: GHOST, amount: 50000000 },
+        { account: '0.0.3', amount: 12345 },
+        { account: '0.0.98', amount: 678 },
+        { account: '0.0.800', amount: 72977 },
+      ],
+    })
+    expect(await verify(TX, EXPECT, body).result).toMatchObject({ ok: true, payer: PLAYER, amountTinybar: '50000000' })
+  })
+
+  it('takes the payer from the player when a facilitator pays the fee', async () => {
+    const FACILITATOR = '0.0.9001'
+    const body = txBody({
+      transfers: [
+        { account: PLAYER, amount: -50000000 },
+        { account: FACILITATOR, amount: -86000 },
+        { account: GHOST, amount: 50000000 },
+        { account: '0.0.3', amount: 12345 },
+        { account: '0.0.98', amount: 678 },
+        { account: '0.0.800', amount: 72977 },
+      ],
+    })
+    const txId = `${FACILITATOR}@1764929110.000000001`
+    expect(await verify(txId, EXPECT, body).result).toMatchObject({ ok: true, payer: PLAYER })
+  })
+
+  it('returns not_found when the mirror lists no transaction', async () => {
+    expect(await verify(TX, EXPECT, { transactions: [] }).result).toEqual({ ok: false, reason: 'not_found' })
+  })
+
+  it('returns not_success for INSUFFICIENT_PAYER_BALANCE', async () => {
+    expect(await verify(TX, EXPECT, txBody({ result: 'INSUFFICIENT_PAYER_BALANCE' })).result).toEqual({
+      ok: false,
+      reason: 'not_success',
+    })
+  })
+
+  it('throws bad_response for a consensus timestamp with the wrong shape', async () => {
+    await expect(verify(TX, EXPECT, txBody({ consensus: '1764929110' })).result).rejects.toMatchObject({ kind: 'bad_response' })
+  })
+
   it('throws on a server error from the mirror', async () => {
     await expect(verify(TX, EXPECT, undefined, 500).result).rejects.toThrow(/500/)
   })
