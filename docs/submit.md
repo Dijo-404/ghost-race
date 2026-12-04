@@ -4,6 +4,8 @@ Submit by Sunday 6 Dec 2026, 19:30 IST (internal target). Hard deadline 22:30 IS
 
 Status values: `open`, `done`, `pending #N` (waits on another issue), `fill from playtest log` (needs the real payer count from #68).
 
+Single source for the how-we-used-it text: the README prize map (#64). Copy any change there into the sections below verbatim.
+
 ## Tracker
 
 | Checklist item | Owner | Issue | Evidence location | Status |
@@ -35,15 +37,15 @@ Smartest DeFi Agent does not depend on payer count.
 
 ## Hedera
 
-Ghost Race's ghost is a Hedera testnet account (`0.0.G`). It takes x402 entry fees and fortune sales from outside players, and pays its own refunds and HCS fees. Sealed commits and reveals go to HCS topics (`commits`, `rounds`, `ledger`). `GET /api/ledger` sums only settled payments with `isTeam: false` into `totals.distinctOutsidePayers`. Gas (`gasCostWei`) stays in wei and is never added to tinybar totals. Mirror Node confirms each payment settled, and every entry links to HashScan. Details: [FEEDBACK.md](../FEEDBACK.md) and the README sponsor table.
+Ghost Race's ghost is a Hedera testnet account (account ID: fill from #57). It takes x402 entry fees and fortune sales from outside players, and pays its own refunds and its own commit and reveal HCS fees; the operator account pays `rounds` and `ledger` fees. Sealed commits and reveals go to the `commits` topic; quotes, picks, results and settlements to `rounds`; ledger entries to `ledger`. `GET /api/ledger` counts `totals.distinctOutsidePayers`, the distinct outside accounts with settled payments (`isTeam: false`); revenue sums into `revenueTinybar`. Gas (`gasCostWei`) stays in wei and is never added to tinybar totals. Mirror Node confirms each payment settled, and every entry links to HashScan. Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
 
 ## Uniswap
 
-Every round is priced by Uniswap Trading API quotes (`POST /quote`, WETH to USDC, mainnet `chainId: 1`). Each quote is logged with its `quoteId`, `amountOut` and request time to the `rounds` topic. The ghost executes its sealed plan as a testnet swap through the same API. Its swap transaction hash goes into the reveal message. All calls share one client and one token bucket under the 6 requests per second key limit. A skipped swap shows as `swap_skipped` with its `swapError`; we never fake a swap. Details: [FEEDBACK.md](../FEEDBACK.md) and the README sponsor table.
+Every round is priced by Uniswap Trading API quotes (`POST /quote`, WETH to USDC, mainnet `chainId: 1`). Each quote is logged with its `quoteId`, `amountOut` and request time to the `rounds` topic. The ghost executes its sealed plan as a testnet swap through the same API. Its swap transaction hash goes into the reveal message. All calls share one client and one token bucket under the per-key Uniswap rate limit. A skipped swap shows as `swap_skipped` with its `swapError`; we never fake a swap. Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
 
 ## ENS
 
-The ghost lives at the ENSv2 name `moth.<parent>.eth` on Sepolia. The frontend reads its payout address, endpoints and Hedera IDs from records, never hard-coded. A scoped hot key writes `ghostrace.record` only (`setText`). The demo shows the hot key's `setAddr` attempt, which reverts; the transaction hash is linked in the README sponsor table. Details: [FEEDBACK.md](../FEEDBACK.md) and the README sponsor table.
+The ghost lives at the ENSv2 name `moth.<parent>.eth` on Sepolia (parent name: fill from #52). The frontend reads its payout address, endpoints and Hedera IDs from records, never hard-coded. A scoped hot key writes `ghostrace.record` only (`setText`). The demo shows the hot key's `setAddr` attempt, which reverts; its transaction hash (fill from #57) is linked in the README prize map. Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
 
 ## Human tracker rows
 
