@@ -39,7 +39,9 @@ router.get('/ghost/stats', async (req, res) => {
     if (row.ghost_pup !== null) samples.push({ pUp: Number(row.ghost_pup), outcomeUp: outcomeUp(row.move_bps as number) === 1 });
   }
 
-  const fortune = computeFortuneRecord(fortunes.filter((f) => f.status === 'revealed').map((f) => f.outcome === 'hit'));
+  const fortune = computeFortuneRecord(
+    fortunes.filter((f) => f.status !== 'void' && (f.outcome === 'hit' || f.outcome === 'miss')).map((f) => f.outcome === 'hit'),
+  );
   const record = computeRecord(stats);
 
   res.json({

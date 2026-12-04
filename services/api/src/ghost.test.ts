@@ -147,6 +147,20 @@ describe('GET /api/ghost/stats', () => {
     expect(res.body).not.toHaveProperty('record');
   });
 
+  it('leaves a revealed fortune with no result out of the hit rate', async () => {
+    const fortunes = [fortune('f-1', 'revealed', 'hit'), fortune('f-2', 'revealed', null), fortune('f-3', 'void', null)];
+    const res = await request(await app([], fortunes)).get('/api/ghost/stats');
+    expect(res.body.fortune).toEqual({ hit: 1, n: 1 });
+    expect(res.body.record.fortuneHit).toBe('1/1');
+  });
+
+  it('never counts a void fortune, even with an outcome, as a hit or a miss', async () => {
+    const fortunes = [fortune('f-1', 'void', 'hit'), fortune('f-2', 'void', 'miss')];
+    const res = await request(await app([], fortunes)).get('/api/ghost/stats');
+    expect(res.body.fortune).toEqual({ hit: 0, n: 0 });
+    expect(res.body.record.fortuneHit).toBe('0/0');
+  });
+
   it('returns exactly the documented top-level and record keys', async () => {
     const res = await request(await app(SIX_ROUNDS, FORTUNES)).get('/api/ghost/stats');
     expect(Object.keys(res.body).sort()).toEqual(['calibration', 'fortune', 'ghostAccount', 'name', 'record', 'topics']);
