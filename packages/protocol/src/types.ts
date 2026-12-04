@@ -159,8 +159,9 @@ export interface LedgerMessage {
   kind: LedgerKind
   source: LedgerSource
   amount: string
-  unit: 'tinybar'
+  unit: 'tinybar' | 'wei'
   payer?: string
+  payee?: string
   tx?: string
   ref?: string
 }
