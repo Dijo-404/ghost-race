@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { encodeMessage } from '@ghost/protocol/messages';
 import type { FortuneRevealMessage } from '@ghost/protocol/types';
 import { insertFortune, updateFortune } from '@ghost/store/fortunes';
+import type { Pool } from 'pg';
 import { startTestDb, type TestDb } from '@ghost/store/testing';
 import { loadConfig } from './config.js';
 import type { Ctx } from './ctx.js';
@@ -47,6 +48,12 @@ const payWith = (): RequestHandler => (_req, res, next) => {
   next();
 };
 
+const freeWith = (): RequestHandler => (req, res, next) => {
+  const buyer = (req.body as { buyer?: string }).buyer ?? null;
+  res.locals.payment = { id: 'free-test', payer: buyer, amountTinybar: '0', mode: 'free' };
+  next();
+};
+
 beforeAll(async () => {
   db = await startTestDb();
 });
@@ -85,10 +92,10 @@ function fakeFetch(): typeof fetch {
   }) as typeof fetch;
 }
 
-function appWith(pay: RequestHandler = paywall) {
+function appWith(pay: RequestHandler = paywall, pool: Pool = db.pool) {
   const ctx: Ctx = {
     config: loadConfig({ GHOST_URL: GHOST, MIRROR_NODE_URL: MIRROR, INTERNAL_TOKEN: TOKEN, TOPIC_COMMITS: '0.0.4242' }),
-    pool: () => db.pool,
+    pool: () => pool,
     fetch: fakeFetch(),
   };
   const app = express();
@@ -204,6 +211,80 @@ describe('POST /api/fortunes', () => {
     expect(refunds[0]?.body).toMatchObject({ reason: 'fortune_seal_failed', roundId: expect.stringMatching(/^f-[0-9a-f]{8}$/) });
     expect(refunds[0]?.body.roundId).toBe(ghostCalls.find((c) => c.path === '/fortunes')?.body.id);
     expect(refunds[0]?.headers['x-internal-token']).toBe(TOKEN);
+  });
+
+  it('refunds the paying account and amount, never the caller-supplied buyer', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    ghost = (call) => (call.path === '/fortunes' ? new Response('{}', { status: 423 }) : Response.json({ tx: '0.0.G@1' }));
+    await buy({ buyer: '0.0.666' });
+    const refunds = ghostCalls.filter((c) => c.path === '/refunds');
+    expect(refunds).toHaveLength(1);
+    expect(refunds[0]?.body).toMatchObject({ account: '0.0.123456', amountTinybar: '100000000' });
+  });
+
+  it('sends no refund in free mode when ghost is paused, and says no payment was taken', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    ghost = (call) => (call.path === '/fortunes' ? new Response('{}', { status: 423 }) : Response.json({ tx: '0.0.G@1' }));
+    const res = await request(appWith(freeWith())).post('/api/fortunes').send({ buyer: '0.0.666' });
+    expect(res.status).toBe(503);
+    expect(res.body.error.message).toContain('No payment was taken');
+    expect(ghostCalls.filter((c) => c.path === '/refunds')).toEqual([]);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('sends no refund when a paid request has no payer to refund', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    ghost = (call) => (call.path === '/fortunes' ? new Response('{}', { status: 500 }) : Response.json({ tx: '0.0.G@1' }));
+    const noPayer: RequestHandler = (_req, res, next) => {
+      res.locals.payment = { id: PAYMENT, payer: null, amountTinybar: '100000000', mode: 'x402' };
+      next();
+    };
+    const res = await request(appWith(noPayer)).post('/api/fortunes').send({ buyer: '0.0.666' });
+    expect(res.status).toBe(503);
+    expect(ghostCalls.filter((c) => c.path === '/refunds')).toEqual([]);
+    expect(res.body.error.message).toContain('did not go through');
+  });
+
+  it('retries a failing refund and does not claim one is under way', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    ghost = (call) => {
+      if (call.path === '/fortunes') return new Response('{}', { status: 423 });
+      if (call.path === '/refunds') return new Response('{}', { status: 500 });
+      return Response.json({ tx: '0.0.G@1' });
+    };
+    const res = await buy();
+    expect(res.status).toBe(503);
+    expect(ghostCalls.filter((c) => c.path === '/refunds')).toHaveLength(3);
+    expect(res.body.error.message).toContain('did not go through');
+    expect(res.body.error.message).not.toContain('is being refunded');
+    expect(res.body.error.hint).toContain('Contact support');
+    expect(await rows()).toEqual([]);
+  });
+
+  it('treats a refund call that rejects the same as a 500', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    ghost = (call) => {
+      if (call.path === '/fortunes') return new Response('{}', { status: 500 });
+      if (call.path === '/refunds') throw new Error('socket hang up');
+      return Response.json({ tx: '0.0.G@1' });
+    };
+    const res = await buy();
+    expect(res.status).toBe(503);
+    expect(res.body.error.message).toContain('did not go through');
+    expect(res.body.error.message).not.toContain('is being refunded');
+  });
+
+  it('refunds once and returns 503 when the store fails after the seal', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const brokenPool = { query: async () => Promise.reject(new Error('db down')) } as unknown as Pool;
+    const res = await request(appWith(paywall, brokenPool)).post('/api/fortunes').send({});
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+    expect(ghostCalls.filter((c) => c.path === '/fortunes')).toHaveLength(1);
+    const refunds = ghostCalls.filter((c) => c.path === '/refunds');
+    expect(refunds).toHaveLength(1);
+    expect(refunds[0]?.body).toMatchObject({ reason: 'fortune_seal_failed', account: '0.0.123456' });
+    expect(refunds[0]?.body.roundId).toBe(ghostCalls.find((c) => c.path === '/fortunes')?.body.id);
   });
 
   it('returns 409 PAYMENT_REPLAYED when the payment already has a fortune', async () => {

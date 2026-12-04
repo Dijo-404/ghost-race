@@ -11,10 +11,19 @@ import { hcsRef } from '../ref.js';
 const DAY_SECONDS = 86400;
 const SPEED_SECONDS = 600;
 const PLAYER = /^0\.0\.\d+$/;
+const REFUND_ATTEMPTS = 3;
+const RETRY_HINT = 'Retry in a few seconds. Check the refund in the ledger if it does not arrive.';
 
 interface Order {
   buyer?: string;
   horizonSeconds: number;
+}
+
+interface Payment {
+  id: string;
+  payer: string | null;
+  amountTinybar: string;
+  mode: 'x402' | 'free';
 }
 
 function parseOrder(req: Request): Order {
@@ -73,6 +82,46 @@ function outcomeOf(row: FortunesRow) {
   };
 }
 
+async function refundPaid(ctx: Ctx, id: string, payment: Payment): Promise<boolean> {
+  if (payment.payer === null) {
+    console.error(JSON.stringify({ event: 'refund_failed', fortune_id: id, payment_tx: payment.id, error: 'no payer to refund' }));
+    return false;
+  }
+  for (let attempt = 1; attempt <= REFUND_ATTEMPTS; attempt++) {
+    try {
+      await requestRefund(ctx, {
+        roundId: id,
+        account: payment.payer,
+        amountTinybar: payment.amountTinybar,
+        reason: 'fortune_seal_failed',
+      });
+      return true;
+    } catch (err) {
+      if (attempt === REFUND_ATTEMPTS) {
+        console.error(JSON.stringify({ event: 'refund_failed', fortune_id: id, payment_tx: payment.id, payer: payment.payer, error: String(err) }));
+      }
+    }
+  }
+  return false;
+}
+
+async function sealFailure(ctx: Ctx, id: string, payment: Payment, cause: unknown): Promise<ApiError> {
+  console.error(JSON.stringify({ event: 'fortune_failed', fortune_id: id, payment_tx: payment.id, error: String(cause) }));
+  const message = 'The fortune could not be sealed on Hedera.';
+  if (payment.mode === 'free') {
+    return new ApiError(503, 'UPSTREAM_UNAVAILABLE', `${message} No payment was taken.`, RETRY_HINT);
+  }
+  if (await refundPaid(ctx, id, payment)) {
+    return new ApiError(503, 'UPSTREAM_UNAVAILABLE', `${message} Your payment is being refunded.`, RETRY_HINT);
+  }
+  return new ApiError(
+    503,
+    'UPSTREAM_UNAVAILABLE',
+    `${message} The automatic refund did not go through. Keep payment ${payment.id} and contact support.`,
+    'Contact support with the payment transaction ID.',
+  );
+}
+
 export function fortuneRouter(fortunePaywall: RequestHandler): Router {
   const router = Router();
 
@@ -86,29 +135,14 @@ export function fortuneRouter(fortunePaywall: RequestHandler): Router {
     async (req, res) => {
       const ctx = ctxOf(req);
       const { buyer, horizonSeconds } = res.locals.order as Order;
-      const payment = res.locals.payment as { id: string; payer: string | null };
+      const payment = res.locals.payment as Payment;
       const id = `f-${randomBytes(4).toString('hex')}`;
 
       let sealed;
       try {
         sealed = await sealFortune(ctx, { id, buyer, paymentTx: payment.id, horizonSeconds });
       } catch (err) {
-        console.error(JSON.stringify({ event: 'seal_failed', fortune_id: id, payment_tx: payment.id, error: String(err) }));
-        const account = payment.payer ?? buyer;
-        if (account) {
-          await requestRefund(ctx, {
-            roundId: id,
-            account,
-            amountTinybar: ctx.config.FORTUNE_FEE_TINYBAR,
-            reason: 'fortune_seal_failed',
-          }).catch((refundErr) => console.error(JSON.stringify({ event: 'refund_failed', fortune_id: id, error: String(refundErr) })));
-        }
-        throw new ApiError(
-          503,
-          'UPSTREAM_UNAVAILABLE',
-          'The fortune could not be sealed on Hedera. Your payment is being refunded.',
-          'Retry in a few seconds. Check the refund in the ledger if it does not arrive.',
-        );
+        throw await sealFailure(ctx, id, payment, err);
       }
 
       try {
@@ -124,7 +158,7 @@ export function fortuneRouter(fortunePaywall: RequestHandler): Router {
         if (err instanceof PaymentReplayedError) {
           throw new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
         }
-        throw err;
+        throw await sealFailure(ctx, id, payment, err);
       }
 
       res.json({
