@@ -1,0 +1,51 @@
+import { renderToString } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import { mockGhostStats } from '../../lib/mock'
+import { GhostProfile } from './GhostProfile'
+import type { GhostIdentity } from './identity'
+
+const ENV: GhostIdentity = { source: 'env', error: 'ENS lookup is not wired yet.', record: null, topics: null }
+const ENS_RECORD = '{"w":3,"l":1,"t":0,"n":4,"brier":0.2,"fortuneHit":"1/2","updated":"2026-12-05T11:00:00Z"}'
+
+describe('GhostProfile', () => {
+  it('falls back to API stats with a label and the env error', () => {
+    const html = renderToString(<GhostProfile name="" identity={ENV} stats={mockGhostStats()} />)
+
+    expect(html).toContain('Showing API stats; ENS record not available.')
+    expect(html).toContain('ENS lookup is not wired yet.')
+    expect(html).toContain('5 rounds')
+  })
+
+  it('shows "No rounds yet." in place of metrics when n is 0', () => {
+    const stats = mockGhostStats()
+    stats.record = { ...stats.record, w: 0, l: 0, t: 0, n: 0, brier: null }
+    const html = renderToString(<GhostProfile name="" identity={ENV} stats={stats} />)
+
+    expect(html).toContain('No rounds yet.')
+    expect(html).not.toContain('Brier score')
+  })
+
+  it('shows the ENS record and flags when the API differs', () => {
+    const identity: GhostIdentity = { source: 'ens', error: null, record: ENS_RECORD, topics: null }
+    const html = renderToString(<GhostProfile name="ghost.example.eth" identity={identity} stats={mockGhostStats()} />)
+
+    expect(html).toContain('4 rounds')
+    expect(html).toContain('API differs; updated 2026-12-05T10:45:00Z')
+    expect(html).not.toContain('Showing API stats')
+  })
+
+  it('renders "No data yet" with n for a null brier and a null calibration bin', () => {
+    const stats = mockGhostStats()
+    stats.record = { ...stats.record, brier: null }
+    const html = renderToString(<GhostProfile name="" identity={ENV} stats={stats} />)
+
+    expect(html).toContain('No data yet')
+    expect(html).toContain('n = 0 rounds')
+  })
+
+  it('shows the small-sample note under 30 rounds', () => {
+    const html = renderToString(<GhostProfile name="" identity={ENV} stats={mockGhostStats()} />)
+
+    expect(html).toContain('Under 30 rounds proves nothing about long-run skill.')
+  })
+})
