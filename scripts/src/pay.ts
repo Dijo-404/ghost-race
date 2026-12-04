@@ -1,17 +1,18 @@
+import { AccountId, Client, Hbar, PrivateKey, TransactionId, TransferTransaction } from '@hashgraph/sdk'
 import { need, opt } from './env.js'
 
 export type PaymentRequirements = {
   x402Version: number
+  resource: unknown
   scheme: string
   network: string
   asset: string
   payTo: string
-  maxAmountRequired: string
-  resource: string
+  amount: string
   maxTimeoutSeconds: number
-  extra?: unknown
+  extra: { feePayer: string }
 }
-export type Signer = (req: PaymentRequirements) => Promise<string>
+export type Signer = (req: PaymentRequirements, terms: Terms) => Promise<string>
 export type Choice = 'UP' | 'DOWN'
 export type Pick = { id: string; player: string; choice: string; paymentTx: string }
 export type Fortune = { id: string; commit: unknown; deadline: string }
@@ -27,8 +28,10 @@ export type Ctx = Net & {
   signPayment: Signer
 }
 
-// Same value as services/api x402.ts NETWORK; a placeholder until #31 confirms the ID.
-export const EXPECTED_NETWORK = 'hedera-testnet'
+// Confirmed from the facilitator's GET /supported, see docs/x402.md; same value as services/api x402.ts NETWORK.
+export const EXPECTED_NETWORK = 'hedera:testnet'
+const HBAR_ASSET = '0.0.0'
+const ACCOUNT = /^0\.0\.\d+$/
 
 type Reply = { status: number; body: unknown }
 
@@ -58,7 +61,7 @@ async function call(d: Net, path: string, body: unknown, header?: string): Promi
   const res = await send(`${d.apiUrl}${path}`, {
     method: 'POST',
     redirect: 'error',
-    headers: { 'content-type': 'application/json', ...(header === undefined ? {} : { 'X-PAYMENT': header }) },
+    headers: { 'content-type': 'application/json', ...(header === undefined ? {} : { 'PAYMENT-SIGNATURE': header }) },
     body: JSON.stringify(body),
   })
   const text = await res.text()
@@ -71,17 +74,18 @@ async function call(d: Net, path: string, body: unknown, header?: string): Promi
   return { status: res.status, body: parsed }
 }
 
-// Keeps every accepts[0] field, since the signer signs against the whole requirement and the server settles with it.
+// Keeps every accepts[0] field and the top-level resource, since the signer builds the payment payload from them.
 export function parseRequirements(body: unknown): PaymentRequirements {
-  const b = body as { x402Version?: unknown; accepts?: unknown } | null | undefined
+  const b = body as { x402Version?: unknown; resource?: unknown; accepts?: unknown } | null | undefined
   const accepts = b?.accepts
   const a = (Array.isArray(accepts) ? accepts[0] : undefined) as Record<string, unknown> | undefined
   const scheme = str(a?.scheme)
   const network = str(a?.network)
   const asset = str(a?.asset)
   const payTo = str(a?.payTo)
-  const amount = str(a?.maxAmountRequired)
-  const resource = str(a?.resource)
+  const amount = str(a?.amount)
+  const extra = a?.extra as { feePayer?: unknown } | undefined
+  const feePayer = str(extra?.feePayer)
   const timeout = a?.maxTimeoutSeconds
   if (
     scheme === undefined ||
@@ -90,15 +94,17 @@ export function parseRequirements(body: unknown): PaymentRequirements {
     payTo === undefined ||
     amount === undefined ||
     !/^\d+$/.test(amount) ||
-    resource === undefined ||
+    feePayer === undefined ||
+    typeof b?.resource !== 'object' ||
+    b.resource === null ||
     typeof timeout !== 'number' ||
     typeof b?.x402Version !== 'number'
   ) {
     throw new Error(
-      '402 response has no usable accepts[0]: need x402Version, scheme, network, asset, payTo, a numeric maxAmountRequired, resource and maxTimeoutSeconds',
+      '402 response has no usable accepts[0]: need x402Version, resource, scheme, network, asset, payTo, a numeric amount, maxTimeoutSeconds and extra.feePayer',
     )
   }
-  return { ...a, x402Version: b.x402Version, scheme, network, asset, payTo, maxAmountRequired: amount, resource, maxTimeoutSeconds: timeout }
+  return { ...a, x402Version: b.x402Version, resource: b.resource, scheme, network, asset, payTo, amount, maxTimeoutSeconds: timeout, extra: { feePayer } }
 }
 
 function pickOf(body: unknown): Pick | undefined {
@@ -123,11 +129,41 @@ function fortuneOf(body: unknown): Fortune {
 
 // Refuses a 402 that names another payee, asset, network, or more than the expected fee.
 function checkTerms(req: PaymentRequirements, t: Terms): void {
-  if (req.asset !== 'HBAR') throw new Error(`asset ${req.asset}, expected HBAR`)
+  if (req.asset !== HBAR_ASSET) throw new Error(`asset ${req.asset}, expected ${HBAR_ASSET}`)
   if (req.payTo !== t.ghost) throw new Error(`payTo ${req.payTo} differs from GHOST_ACCOUNT_ID ${t.ghost}`)
   if (req.network !== t.network) throw new Error(`network ${req.network}, expected ${t.network}`)
-  if (BigInt(req.maxAmountRequired) > BigInt(t.maxTinybar)) {
-    throw new Error(`amount ${req.maxAmountRequired} exceeds expected fee ${t.maxTinybar} tinybar`)
+  if (BigInt(req.amount) > BigInt(t.maxTinybar)) {
+    throw new Error(`amount ${req.amount} exceeds expected fee ${t.maxTinybar} tinybar`)
+  }
+}
+
+// Builds and signs the payer's half of the Hedera transfer. The facilitator adds the fee payer's signature.
+export function payerSigner(p: { payer: string; key: string; client?: Client }): Signer {
+  const key = PrivateKey.fromString(p.key)
+  return async (req, terms) => {
+    checkTerms(req, terms)
+    const feePayer = req.extra.feePayer
+    if (!ACCOUNT.test(feePayer) || feePayer === p.payer) throw new Error(`fee payer ${feePayer} cannot be the payer`)
+    if (req.payTo === p.payer) throw new Error('payTo is the payer account')
+    const tiny = Number(req.amount)
+    if (!Number.isSafeInteger(tiny) || tiny <= 0) throw new Error(`amount ${req.amount} is not a positive tinybar count`)
+    const tx = new TransferTransaction()
+      .setTransactionId(TransactionId.generate(AccountId.fromString(feePayer)))
+      .addHbarTransfer(p.payer, Hbar.fromTinybars(-tiny))
+      .addHbarTransfer(req.payTo, Hbar.fromTinybars(tiny))
+      .freezeWith(p.client ?? Client.forTestnet())
+    await tx.sign(key)
+    const accepted = {
+      scheme: req.scheme,
+      network: req.network,
+      asset: req.asset,
+      amount: req.amount,
+      payTo: req.payTo,
+      maxTimeoutSeconds: req.maxTimeoutSeconds,
+      extra: req.extra,
+    }
+    const payload = { x402Version: req.x402Version, resource: req.resource, accepted, payload: { transaction: Buffer.from(tx.toBytes()).toString('base64') } }
+    return Buffer.from(JSON.stringify(payload)).toString('base64')
   }
 }
 
@@ -146,7 +182,7 @@ async function paid(d: Net, path: string, body: unknown, signPayment: Signer, te
   if (first.status !== 402) throw new Error(`expected 402 before payment, got ${failure(first)}`)
   const req = parseRequirements(first.body)
   checkTerms(req, terms)
-  const header = await signPayment(req)
+  const header = await signPayment(req, terms)
   return call(d, path, body, header)
 }
 
@@ -187,9 +223,9 @@ export async function payCheck(
     rows.push({ label: 'replay 409 PAYMENT_REPLAYED', pass: false, detail: 'skipped: no valid 402' })
     return rows
   }
-  rows.push({ label: '402 unpaid', pass: true, detail: `payTo ${req.payTo} asset ${req.asset} amount ${req.maxAmountRequired}` })
+  rows.push({ label: '402 unpaid', pass: true, detail: `payTo ${req.payTo} asset ${req.asset} amount ${req.amount}` })
 
-  const header = await d.signPayment(req)
+  const header = await d.signPayment(req, d.terms)
   const retry = await call(d, path, body, header)
   const pick = retry.status === 200 ? pickOf(retry.body) : undefined
   if (pick === undefined) {
@@ -248,11 +284,6 @@ export async function runPay(argv: string[], load: () => Ctx): Promise<number> {
   }
 }
 
-// Stays a stub until #31 merges the payment header and requirement fields; the real signer goes here.
-const unwired: Signer = async () => {
-  throw new Error('x402 signing is not wired yet: needs the payment header and requirement fields from #31')
-}
-
 export function liveCtx(): Ctx {
   need('PAYER_PRIVATE_KEY')
   return {
@@ -262,7 +293,7 @@ export function liveCtx(): Ctx {
     network: EXPECTED_NETWORK,
     entryTinybar: need('ENTRY_FEE_TINYBAR'),
     fortuneTinybar: need('FORTUNE_FEE_TINYBAR'),
-    signPayment: unwired,
+    signPayment: payerSigner({ payer: need('PAYER_ACCOUNT_ID'), key: need('PAYER_PRIVATE_KEY') }),
   }
 }
 

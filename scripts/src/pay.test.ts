@@ -1,13 +1,16 @@
+import { PrivateKey, Transaction, TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { liveCtx, parseRequirements, payCheck, payFortune, payPick, runPay, type Ctx, type Signer, type Terms } from './pay.js'
+import { liveCtx, parseRequirements, payCheck, payFortune, payerSigner, payPick, runPay, type Ctx, type Signer, type Terms } from './pay.js'
 
 const GHOST = '0.0.900'
 const PAYER = '0.0.123456'
 const API = 'http://api.test'
 const FEE = '50000000'
-const TERMS: Terms = { ghost: GHOST, network: 'hedera-testnet', maxTinybar: FEE }
-const RESOURCE = 'http://api.test/api/rounds/r-1/pick'
-const REQ = { x402Version: 1, scheme: 'exact', network: 'hedera-testnet', asset: 'HBAR', payTo: GHOST, maxAmountRequired: FEE, resource: RESOURCE, maxTimeoutSeconds: 60 }
+const FEE_PAYER = '0.0.7162784'
+const TERMS: Terms = { ghost: GHOST, network: 'hedera:testnet', maxTinybar: FEE }
+const RESOURCE = { url: 'http://api.test/api/rounds/r-1/pick' }
+const ACCEPT = { scheme: 'exact', network: 'hedera:testnet', asset: '0.0.0', payTo: GHOST, amount: FEE, maxTimeoutSeconds: 60, extra: { feePayer: FEE_PAYER } }
+const REQ = { x402Version: 2, resource: RESOURCE, ...ACCEPT }
 
 type Hit = { path: string; header?: string; body: unknown }
 
@@ -23,22 +26,21 @@ function fakeApi(
   const fetch: typeof globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname
     const headers = init?.headers as Record<string, string>
-    const header = headers['X-PAYMENT']
+    const header = headers['PAYMENT-SIGNATURE']
     hits.push({ path, header, body: JSON.parse(String(init?.body)) })
     if (header === undefined) {
-      if (over.accepts !== undefined) return json(402, { x402Version: 1, accepts: over.accepts })
+      if (over.accepts !== undefined) return json(402, { x402Version: 2, resource: RESOURCE, accepts: over.accepts })
       return json(402, {
-        x402Version: 1,
+        x402Version: 2,
         error: 'payment required',
+        resource: RESOURCE,
         accepts: [
           {
-            scheme: 'exact',
-            network: over.network ?? 'hedera-testnet',
-            asset: over.asset ?? 'HBAR',
+            ...ACCEPT,
+            network: over.network ?? 'hedera:testnet',
+            asset: over.asset ?? '0.0.0',
             payTo: over.payTo ?? GHOST,
-            maxAmountRequired: over.amount ?? FEE,
-            resource: RESOURCE,
-            maxTimeoutSeconds: 60,
+            amount: over.amount ?? FEE,
           },
         ],
       })
@@ -63,27 +65,31 @@ afterEach(() => {
 })
 
 describe('parseRequirements', () => {
-  it('keeps every accepts[0] field and adds x402Version', () => {
-    const extra = { name: 'Blocky' }
-    expect(parseRequirements({ x402Version: 1, accepts: [{ ...REQ, x402Version: undefined, extra }] })).toEqual({ ...REQ, extra })
+  it('keeps every accepts[0] field and the top-level resource', () => {
+    expect(parseRequirements({ x402Version: 2, resource: RESOURCE, accepts: [ACCEPT] })).toEqual(REQ)
   })
 
   it('rejects a 402 body without accepts', () => {
-    expect(() => parseRequirements({ x402Version: 1 })).toThrow('no usable accepts[0]')
+    expect(() => parseRequirements({ x402Version: 2 })).toThrow('no usable accepts[0]')
   })
 
   it('rejects a non-numeric amount', () => {
-    expect(() => parseRequirements({ x402Version: 1, accepts: [{ ...REQ, maxAmountRequired: '5.5' }] })).toThrow('no usable accepts[0]')
+    expect(() => parseRequirements({ x402Version: 2, resource: RESOURCE, accepts: [{ ...ACCEPT, amount: '5.5' }] })).toThrow('no usable accepts[0]')
   })
 
-  it.each(['resource', 'scheme', 'maxTimeoutSeconds'])('rejects accepts[0] without %s', (field) => {
-    const entry: Record<string, unknown> = { ...REQ }
+  it.each(['scheme', 'maxTimeoutSeconds', 'amount'])('rejects accepts[0] without %s', (field) => {
+    const entry: Record<string, unknown> = { ...ACCEPT }
     delete entry[field]
-    expect(() => parseRequirements({ x402Version: 1, accepts: [entry] })).toThrow('no usable accepts[0]')
+    expect(() => parseRequirements({ x402Version: 2, resource: RESOURCE, accepts: [entry] })).toThrow('no usable accepts[0]')
+  })
+
+  it('rejects a 402 body without resource or without extra.feePayer', () => {
+    expect(() => parseRequirements({ x402Version: 2, accepts: [ACCEPT] })).toThrow('no usable accepts[0]')
+    expect(() => parseRequirements({ x402Version: 2, resource: RESOURCE, accepts: [{ ...ACCEPT, extra: {} }] })).toThrow('no usable accepts[0]')
   })
 
   it('rejects a 402 body without x402Version', () => {
-    expect(() => parseRequirements({ accepts: [REQ] })).toThrow('no usable accepts[0]')
+    expect(() => parseRequirements({ accepts: [ACCEPT], resource: RESOURCE })).toThrow('no usable accepts[0]')
   })
 })
 
@@ -95,7 +101,7 @@ describe('payCheck', () => {
     expect(rows.map((r) => r.pass)).toEqual([true, true, true])
     expect(rows[2]?.detail).toBe('409 PAYMENT_REPLAYED')
     expect(sign).toHaveBeenCalledTimes(1)
-    expect(sign.mock.calls[0]?.[0]).toEqual({ ...REQ, x402Version: 1 })
+    expect(sign.mock.calls[0]?.[0]).toEqual(REQ)
     expect(api.hits.map((h) => h.header)).toEqual([undefined, 'hdr-1', 'hdr-1'])
     expect(api.hits[0]?.path).toBe('/api/rounds/r-1/pick')
   })
@@ -114,7 +120,7 @@ describe('payCheck', () => {
     const api = fakeApi({ asset: 'USDC' })
     const rows = await payCheck({ apiUrl: API, fetch: api.fetch, roundId: 'r-1', choice: 'UP', player: PAYER, terms: TERMS, signPayment: signer() })
     expect(rows[0]?.pass).toBe(false)
-    expect(rows[0]?.detail).toContain('expected HBAR')
+    expect(rows[0]?.detail).toContain('expected 0.0.0')
   })
 
   it('fails the row and never pays for a network other than expected', async () => {
@@ -122,7 +128,7 @@ describe('payCheck', () => {
     const sign = signer()
     const rows = await payCheck({ apiUrl: API, fetch: api.fetch, roundId: 'r-1', choice: 'UP', player: PAYER, terms: TERMS, signPayment: sign })
     expect(rows[0]?.pass).toBe(false)
-    expect(rows[0]?.detail).toContain('expected hedera-testnet')
+    expect(rows[0]?.detail).toContain('expected hedera:testnet')
     expect(sign).not.toHaveBeenCalled()
   })
 
@@ -277,7 +283,7 @@ describe('runPay', () => {
       fetch: api.fetch,
       payer: PAYER,
       ghost: GHOST,
-      network: 'hedera-testnet',
+      network: 'hedera:testnet',
       entryTinybar: FEE,
       fortuneTinybar: FEE,
       signPayment: sign,
@@ -348,23 +354,66 @@ describe('liveCtx', () => {
   })
 
   function setEnv() {
-    process.env.PAYER_PRIVATE_KEY = 'key'
+    process.env.PAYER_PRIVATE_KEY = PrivateKey.generateECDSA().toStringRaw()
     process.env.PAYER_ACCOUNT_ID = PAYER
     process.env.GHOST_ACCOUNT_ID = GHOST
     process.env.ENTRY_FEE_TINYBAR = FEE
     process.env.FORTUNE_FEE_TINYBAR = '100000000'
   }
 
-  it('reads the payee and fees from env and never signs', async () => {
+  it('reads the payee and fees from env and signs with the payer key', async () => {
     setEnv()
     const ctx = liveCtx()
-    expect(ctx).toMatchObject({ payer: PAYER, ghost: GHOST, network: 'hedera-testnet', entryTinybar: FEE, fortuneTinybar: '100000000' })
-    await expect(ctx.signPayment({ ...REQ, x402Version: 1 })).rejects.toThrow('not wired')
+    expect(ctx).toMatchObject({ payer: PAYER, ghost: GHOST, network: 'hedera:testnet', entryTinybar: FEE, fortuneTinybar: '100000000' })
+    const header = await ctx.signPayment(REQ, TERMS)
+    expect(JSON.parse(Buffer.from(header, 'base64').toString()).payload.transaction).toEqual(expect.any(String))
   })
 
   it('names ENTRY_FEE_TINYBAR when it is unset', () => {
     setEnv()
     delete process.env.ENTRY_FEE_TINYBAR
     expect(() => liveCtx()).toThrow('ENTRY_FEE_TINYBAR')
+  })
+})
+
+describe('payerSigner', () => {
+  const key = PrivateKey.generateECDSA()
+  const signer = payerSigner({ payer: PAYER, key: key.toStringRaw() })
+
+  function decode(header: string) {
+    const payload = JSON.parse(Buffer.from(header, 'base64').toString())
+    const tx = Transaction.fromBytes(Buffer.from(payload.payload.transaction, 'base64')) as TransferTransaction
+    const legs = tx.hbarTransfersList.map((t) => [t.accountId.toString(), t.amount.toTinybars().toString()])
+    return { payload, tx, legs }
+  }
+
+  it('signs a transfer of exactly the 402 amount from payer to payTo, fee payer as transaction account', async () => {
+    const { payload, tx, legs } = decode(await signer(REQ, TERMS))
+    expect(payload).toMatchObject({ x402Version: 2, resource: RESOURCE, accepted: { payTo: GHOST, amount: FEE, asset: '0.0.0' } })
+    expect(tx.transactionId?.accountId?.toString()).toBe(FEE_PAYER)
+    expect(legs).toHaveLength(2)
+    expect(legs).toEqual(
+      expect.arrayContaining([
+        [PAYER, `-${FEE}`],
+        [GHOST, FEE],
+      ]),
+    )
+  })
+
+  it.each([
+    ['payTo differs from the 402 requirement and the ghost account', { ...REQ, payTo: '0.0.777' }, 'payTo 0.0.777 differs'],
+    ['network differs from the expected one', { ...REQ, network: 'hedera:mainnet' }, 'network hedera:mainnet, expected'],
+    ['asset is not HBAR', { ...REQ, asset: '0.0.999' }, 'asset 0.0.999, expected 0.0.0'],
+    ['amount exceeds the expected fee', { ...REQ, amount: '50000001' }, 'exceeds expected fee'],
+    ['fee payer is the payer', { ...REQ, extra: { feePayer: PAYER } }, 'cannot be the payer'],
+    ['fee payer is not an account id', { ...REQ, extra: { feePayer: 'facilitator' } }, 'cannot be the payer'],
+    ['amount is zero', { ...REQ, amount: '0' }, 'not a positive tinybar count'],
+  ])('never signs when %s', async (_label, req, message) => {
+    await expect(signer(req, TERMS)).rejects.toThrow(message)
+  })
+
+  it('never signs for a payer that is also the payTo', async () => {
+    const same = payerSigner({ payer: GHOST, key: key.toStringRaw() })
+    await expect(same({ ...REQ, payTo: GHOST }, { ...TERMS, ghost: GHOST })).rejects.toThrow('payTo is the payer account')
   })
 })
