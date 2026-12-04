@@ -30,6 +30,26 @@ describe('parseRecord', () => {
     expect(parseRecord(VALID.replace('0.234', 'null'))?.brier).toBeNull()
     expect(parseRecord(VALID)).toMatchObject({ w: 2, l: 2, t: 1, n: 5, brier: 0.234, fortuneHit: '7/11' })
   })
+
+  it('returns null for negative or fractional counts', () => {
+    expect(parseRecord('{"w":-5,"l":0,"t":0,"n":-5,"brier":0.2,"fortuneHit":"1/2","updated":"x"}')).toBeNull()
+    expect(parseRecord(VALID.replace('"w":2', '"w":2.5'))).toBeNull()
+  })
+
+  it('returns null when n is not w + l + t', () => {
+    expect(parseRecord(VALID.replace('"n":5', '"n":99'))).toBeNull()
+    expect(parseRecord('{"w":1,"l":1,"t":1,"n":2,"brier":0.2,"fortuneHit":"1/2","updated":"x"}')).toBeNull()
+  })
+
+  it('returns null for a brier outside [0, 1]', () => {
+    expect(parseRecord(VALID.replace('0.234', '-3'))).toBeNull()
+    expect(parseRecord(VALID.replace('0.234', '7'))).toBeNull()
+  })
+
+  it('returns null for a fortune hit with hits above n or a bad shape', () => {
+    expect(parseRecord(VALID.replace('"7/11"', '"12/3"'))).toBeNull()
+    expect(parseRecord(VALID.replace('"7/11"', '"seven"'))).toBeNull()
+  })
 })
 
 describe('fortuneParts', () => {

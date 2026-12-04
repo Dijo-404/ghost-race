@@ -1,7 +1,7 @@
 import { getGhostStats } from '../../lib/api'
 import { env } from '../../lib/env'
 import { GhostProfile } from '../../components/ghost/GhostProfile'
-import { resolveGhostIdentity } from '../../components/ghost/identity'
+import { resolveGhostIdentity } from '../../lib/ens'
 
 export const dynamic = 'force-dynamic'
 

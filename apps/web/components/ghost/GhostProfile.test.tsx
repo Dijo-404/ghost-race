@@ -2,18 +2,46 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { mockGhostStats } from '../../lib/mock'
 import { GhostProfile } from './GhostProfile'
-import type { GhostIdentity } from './identity'
+import type { GhostIdentity, GhostRecord } from '../../lib/ens'
 
-const ENV: GhostIdentity = { source: 'env', error: 'ENS lookup is not wired yet.', record: null, topics: null }
-const ENS_RECORD = '{"w":3,"l":1,"t":0,"n":4,"brier":0.2,"fortuneHit":"1/2","updated":"2026-12-05T11:00:00Z"}'
+const ENV: GhostIdentity = {
+  name: '',
+  source: 'env',
+  error: 'Sepolia RPC not set; ENS not resolved',
+  address: null,
+  accountId: null,
+  topics: null,
+  endpoints: { x402: null },
+  context: null,
+  record: null,
+}
+const ENS_RECORD: GhostRecord = { w: 3, l: 1, t: 0, n: 4, brier: 0.2, fortuneHit: '1/2', updated: '2026-12-05T11:00:00Z' }
+const ENS: GhostIdentity = { ...ENV, name: 'ghost.example.eth', source: 'ens', error: null, record: ENS_RECORD }
 
 describe('GhostProfile', () => {
   it('falls back to API stats with a label and the env error', () => {
     const html = renderToString(<GhostProfile name="" identity={ENV} stats={mockGhostStats()} />)
 
     expect(html).toContain('Showing API stats; ENS record not available.')
-    expect(html).toContain('ENS lookup is not wired yet.')
+    expect(html).toContain('Sepolia RPC not set; ENS not resolved')
     expect(html).toContain('5 rounds')
+  })
+
+  it('falls back to API stats when the ENS identity has no record', () => {
+    const html = renderToString(<GhostProfile name="ghost.example.eth" identity={{ ...ENS, record: null }} stats={mockGhostStats()} />)
+
+    expect(html).toContain('Showing API stats; ENS record not available.')
+    expect(html).toContain('5 rounds')
+  })
+
+  it('links the ENS account id in preference to the API ghost account', () => {
+    const stats = mockGhostStats()
+    const html = renderToString(
+      <GhostProfile name="ghost.example.eth" identity={{ ...ENS, accountId: '0.0.99999' }} stats={stats} />,
+    )
+
+    expect(html).toContain('0.0.99999')
+    expect(html).not.toContain(stats.ghostAccount)
   })
 
   it('shows "No rounds yet." in place of metrics when n is 0', () => {
@@ -26,8 +54,7 @@ describe('GhostProfile', () => {
   })
 
   it('shows the ENS record and flags when the API differs', () => {
-    const identity: GhostIdentity = { source: 'ens', error: null, record: ENS_RECORD, topics: null }
-    const html = renderToString(<GhostProfile name="ghost.example.eth" identity={identity} stats={mockGhostStats()} />)
+    const html = renderToString(<GhostProfile name="ghost.example.eth" identity={ENS} stats={mockGhostStats()} />)
 
     expect(html).toContain('4 rounds')
     expect(html).toContain('API differs; updated 2026-12-05T10:45:00Z')

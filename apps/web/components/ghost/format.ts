@@ -1,13 +1,14 @@
-export type GhostRecord = {
-  w: number
-  l: number
-  t: number
-  n: number
-  brier: number | null
-  fortuneHit: string
-  updated: string
+import type { GhostRecord } from '../../lib/ens'
+
+function isCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0
 }
 
+function isBrier(v: unknown): v is number | null {
+  return v === null || (typeof v === 'number' && v >= 0 && v <= 1)
+}
+
+// Same rules as lib/ens parseRecord, plus n = w + l + t from docs/contracts/api.md.
 export function parseRecord(json: string | null): GhostRecord | null {
   if (json === null) return null
   let raw: unknown
@@ -18,10 +19,12 @@ export function parseRecord(json: string | null): GhostRecord | null {
   }
   if (!raw || typeof raw !== 'object') return null
   const { w, l, t, n, brier, fortuneHit, updated } = raw as Record<string, unknown>
-  if (![w, l, t, n].every((v) => Number.isInteger(v))) return null
-  if (brier !== null && typeof brier !== 'number') return null
-  if (typeof fortuneHit !== 'string' || typeof updated !== 'string') return null
-  return { w, l, t, n, brier, fortuneHit, updated } as GhostRecord
+  if (!isCount(w) || !isCount(l) || !isCount(t) || !isCount(n)) return null
+  if (n !== w + l + t) return null
+  if (!isBrier(brier) || typeof updated !== 'string') return null
+  const fortune = typeof fortuneHit === 'string' ? fortuneParts(fortuneHit) : null
+  if (!fortune || fortune.hit > fortune.n) return null
+  return { w, l, t, n, brier, fortuneHit: fortuneHit as string, updated }
 }
 
 export function smallSampleNote(n: number): string | null {
