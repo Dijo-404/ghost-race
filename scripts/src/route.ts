@@ -90,6 +90,7 @@ async function probeChain(
     amount: AMOUNT_IN,
     type: 'EXACT_INPUT',
     swapper,
+    routingPreference: 'CLASSIC',
   })
   if (!quote.ok) return failed(chainId, quote.http, quote.error ?? firstLine(quote.text))
   let parsed: QuoteJson | null
@@ -101,7 +102,8 @@ async function probeChain(
   const q = parsed?.quote
   const amountOut = q?.output?.amount
   if (typeof q?.quoteId !== 'string' || typeof amountOut !== 'string' || !/^[1-9]\d*$/.test(amountOut)) {
-    return failed(chainId, quote.http, 'no usable amountOut in quote response')
+    const shape = `routing=${String(parsed?.routing)} first line=${firstLine(quote.text)}`
+    return failed(chainId, quote.http, `no usable amountOut in quote response: ${shape}`)
   }
   return {
     chainId,

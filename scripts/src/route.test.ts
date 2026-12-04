@@ -125,6 +125,35 @@ describe('probe', () => {
     expect(h.out[0]).toContain('priceUsd=100')
   })
 
+  it('asks for CLASSIC routing on every quote so the mainnet reply is never a UniswapX order', async () => {
+    const h = harness(happy)
+    await probe(h.deps)
+    for (const c of h.calls.filter((call) => call.path === '/v1/quote')) {
+      expect(c.body.routingPreference).toBe('CLASSIC')
+    }
+  })
+
+  it('reports a mainnet DUTCH_V2 reply with its routing value and exits 2', async () => {
+    const dutch = JSON.stringify({ routing: 'DUTCH_V2', quote: { orderInfo: { outputs: [] } } })
+    const h = harness((path, body) => (body.tokenInChainId === 1 ? [200, dutch] : happy(path, body)))
+    expect(await probe(h.deps)).toBe(2)
+    expect(h.out[0]).toContain('chain=1 status=error http=200 error=no usable amountOut in quote response: routing=DUTCH_V2')
+    expect(h.out.at(-1)).toBe('SWAP_CHAIN_ID=11155111')
+  })
+
+  it('keeps the first line of a non-JSON 200 body in the error row', async () => {
+    const h = harness((path, body) => (body.tokenInChainId === 1 ? [200, '<html>\nmaintenance</html>'] : happy(path, body)))
+    expect(await probe(h.deps)).toBe(2)
+    expect(h.out[0]).toBe('chain=1 status=error http=200 error=no usable amountOut in quote response: routing=undefined first line=<html>')
+  })
+
+  it('keeps the routing value and first body line of a 200 reply without an amount', async () => {
+    const reply = '{"routing":"PRIORITY","errorCode":"NO_ROUTE"}'
+    const h = harness((path, body) => (body.tokenInChainId === 1 ? [200, reply] : happy(path, body)))
+    await probe(h.deps)
+    expect(h.out[0]).toBe(`chain=1 status=error http=200 error=no usable amountOut in quote response: routing=PRIORITY first line=${reply}`)
+  })
+
   it('reports a network failure as an error row without a status', async () => {
     const h = harness((path, body) => (body.chainId === 11155111 && path === '/v1/check_approval' ? 'throw' : happy(path, body)))
     expect(await probe(h.deps)).toBe(0)
