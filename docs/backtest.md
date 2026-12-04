@@ -42,4 +42,5 @@ From `docs/spec.md`: ship AlphaProof only if its Brier score beats momentum on h
 
 - A small sample proves nothing about long-run skill. The profile page shows `n` beside every metric.
 - Momentum fitting is pure Python and takes about a minute per full run.
+- Momentum does not learn at real return scale. `r` is a raw fraction (about ±0.007 on `sample.csv`), so with lr 0.1 and 1000 steps from zero, `b` stays near 0.00025 and `pUp` is almost constant (spread about 1e-6 on `sample.csv`). Momentum then behaves like `naive`. The fix needs an amendment to #17 (express `r` in bps, or standardise it and store the mean and std in `coefficients.json`). Until then, `coefficients.json` must not be used as a brain input. The xfail test `test_momentum_spread_at_realistic_return_scale` marks this.
 - The calibration plot in the spec is a table here. An SVG is not produced.
