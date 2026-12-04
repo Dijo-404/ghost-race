@@ -71,11 +71,13 @@ export async function applyPage(
   }
 }
 
-// The cursor only moves over messages the Mirror returned after it, in order. Anything else retries.
+// Topic sequence numbers are contiguous, so the cursor moves only over an unbroken run after it. A gap or repeat retries.
 function checkPage(page: MirrorMessage[], after: number): void {
   let prev = after;
   for (const m of page) {
-    if (m.sequence <= prev) throw new Error(`mirror page is not ascending after #${after}: #${m.sequence}`);
+    if (m.sequence !== prev + 1) {
+      throw new Error(`mirror page is not contiguous after #${after}: expected #${prev + 1}, got #${m.sequence}`);
+    }
     prev = m.sequence;
   }
 }

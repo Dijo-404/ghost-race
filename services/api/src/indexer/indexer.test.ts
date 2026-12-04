@@ -259,6 +259,24 @@ describe('indexer apply rules', () => {
     expect(row).toEqual({ open_id: 'q-first', open_price: '3412.550001', close_id: 'c-first' });
   });
 
+  it('keeps the first fortune close quote by sequence, out of order, and rebuilds to the same cache', async () => {
+    const quote = (seq: number, quoteId: string, amountOut: string) =>
+      at(ROUNDS, seq, { v: 1, type: 'quote', id: F1, phase: 'close', chainId: 1, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: '1000000000000000000', amountOut, quoteId, requestedAt: '2026-12-06T10:07:31Z' });
+    const q4 = quote(4, 'q-f4', '3380120000');
+    const q5 = quote(5, 'q-f5', '3390000000');
+    const q6 = quote(6, 'q-f6', '3400000000');
+    await applyPage(db.pool, ENV, ROUNDS, [q5]);
+    await applyPage(db.pool, ENV, ROUNDS, [q4]);
+    await applyPage(db.pool, ENV, ROUNDS, [q6]);
+    const row = (await db.pool.query("select close_quote->>'quoteId' as id, close_quote->'ref'->>'sequence' as seq, close_quote->>'price' as price from fortunes where id = $1", [F1])).rows[0];
+    expect(row).toEqual({ id: 'q-f4', seq: '4', price: '3380.12' });
+    const live = await snapshot(db.pool);
+
+    await resetCache(db.pool);
+    await applyPage(db.pool, ENV, ROUNDS, [q4, q5, q6]);
+    expect(await snapshot(db.pool)).toEqual(live);
+  });
+
   it('marks a void fortune result as void and keeps its result_seq', async () => {
     const fixtures: Fixture[] = [{ topic: ROUNDS, body: { v: 1, type: 'result', id: F1, status: 'void', reason: 'quote_unavailable' } }];
     await syncOnce(ctxFor(db, fakeMirror(fixtures)));
@@ -482,16 +500,36 @@ describe('indexer restart and rebuild', () => {
     expect(String(warn.mock.calls[0]?.[0])).toContain(`${LEDGER} #11`);
   });
 
-  it('a Mirror page that is not ascending after the cursor is refused and the cursor does not move', async () => {
+  it.each([
+    ['a repeated sequence', [1, 1]],
+    ['a gap from the start', [2]],
+    ['a gap inside the page', [1, 3]],
+  ])('a Mirror page with %s is refused and the cursor does not move', async (_label, seqs) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const mirror = fakeMirror([{ topic: LEDGER, body: LEDGER_ENTRY }]);
     mirror.fetch = (async () =>
       Response.json({
-        messages: [1, 1].map((n) => ({ sequence_number: n, consensus_timestamp: '1764929001.000000000', message: Buffer.from(JSON.stringify(LEDGER_ENTRY)).toString('base64') })),
+        messages: seqs.map((n) => ({ sequence_number: n, consensus_timestamp: '1764929001.000000000', message: Buffer.from(JSON.stringify(LEDGER_ENTRY)).toString('base64') })),
         links: { next: null },
       })) as typeof fetch;
-    await expect(syncOnce(ctxFor(db, mirror))).rejects.toThrow('not ascending');
+    await expect(syncOnce(ctxFor(db, mirror))).rejects.toThrow('not contiguous');
     expect((await db.pool.query('select count(*)::int as n from cursor where last_seq > 0')).rows[0].n).toBe(0);
+  });
+
+  it('a gap after the cursor is refused and the cursor stays at the last contiguous message', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const message = Buffer.from(JSON.stringify(LEDGER_ENTRY)).toString('base64');
+    const mirror = fakeMirror([{ topic: LEDGER, body: LEDGER_ENTRY }]);
+    mirror.fetch = (async (input: string | URL | Request) => {
+      const after = Number(new URL(String(input)).searchParams.get('sequencenumber')?.replace('gt:', '') ?? 0);
+      const seqs = after === 0 ? [1, 2] : [4, 5];
+      return Response.json({
+        messages: seqs.map((n) => ({ sequence_number: n, consensus_timestamp: `1764929${String(n).padStart(3, '0')}.000000000`, message })),
+        links: { next: null },
+      });
+    }) as typeof fetch;
+    await expect(syncOnce(ctxFor(db, mirror), 2)).rejects.toThrow('expected #3, got #4');
+    expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [LEDGER])).rows[0].last_seq).toBe('2');
   });
 
   it('backs off 1, 2, 4 ... seconds capped at 30, and polls every 5 seconds when healthy', () => {
