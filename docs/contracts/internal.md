@@ -17,7 +17,7 @@ The Uniswap client is a single process (`settlement`) so one token bucket covers
 
 ## Auth and errors
 
-Ghost error codes: `401 UNAUTHORIZED`, `404 ROUND_NOT_FOUND`, `404 FORTUNE_NOT_FOUND`, `409 TOO_LATE` (commit requested after `opensAt`), `409 COMMIT_PENDING`, `409 REFUND_PENDING`, `423 GHOST_PAUSED`, `425 TOO_EARLY`, `503 UPSTREAM_UNAVAILABLE`. `reveal.swapError` is one of `ghost_paused`, `not_planned` (FLAT or size 0), `swap_outcome_unknown`, `settlement_unreachable`, or the guardrail and route error string returned by settlement.
+Ghost error codes: `401 UNAUTHORIZED`, `404 ROUND_NOT_FOUND`, `404 FORTUNE_NOT_FOUND`, `409 TOO_LATE` (commit requested after `opensAt`), `409 COMMIT_PENDING`, `409 REFUND_PENDING`, `422 invalid_request` (bad round id, stamps or body), `423 GHOST_PAUSED`, `425 TOO_EARLY`, `500 INTERNAL` (ghost misconfigured, e.g. `ENS_NAME` unset), `503 UPSTREAM_UNAVAILABLE`. `reveal.swapError` is one of `ghost_paused`, `not_planned` (FLAT or size 0), `swap_outcome_unknown`, `settlement_unreachable`, or the guardrail and route error string returned by settlement.
 
 
 All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or wrong token returns `401`. Errors use `{"error":{"code":"…","message":"…"}}`. Internal endpoints are not exposed publicly.
