@@ -53,8 +53,8 @@ export type RoundPick = {
   player: string
   choice: Choice
   paymentTx: string
-  ref: HcsRef
-  outcome: SettleOutcome | 'late' | null
+  ref: HcsRef | null
+  outcome: SettleOutcome | 'late' | 'void' | null
   refundTx: string | null
 }
 

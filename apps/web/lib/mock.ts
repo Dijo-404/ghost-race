@@ -18,13 +18,17 @@ import { hashscanTopic, hashscanTx, sepoliaTx } from './links'
 const ROUND_STATES: RoundState[] = ['sealed', 'entry', 'racing', 'closed', 'revealed', 'void']
 const TOPICS = { commits: '0.0.7001', rounds: '0.0.7002', ledger: '0.0.7003' }
 const GHOST = '0.0.7000'
-const ENTRY_FEE = '50000000'
+export const ENTRY_FEE = '50000000'
+export const FORTUNE_FEE = '25000000'
 const OPEN_PRICE = '3412.55'
 const PLACEHOLDER_HASH = '0x' + 'cd34'.repeat(16)
-const SWAP_HASH = '0x' + 'ab12'.repeat(16)
+const SWAP_WIN = '0x' + 'a1'.repeat(32)
+const SWAP_LOSS = '0x' + 'b2'.repeat(32)
+const SWAP_TIE = '0x' + 'c3'.repeat(32)
 
 const sec = (iso: string) => Date.parse(iso) / 1000
-const plusMinute = (iso: string) => new Date(Date.parse(iso) + 60_000).toISOString().replace('.000Z', 'Z')
+const iso = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z')
+const plusMinute = (value: string) => iso(Date.parse(value) + 60_000)
 const salt = (chunk: string) => chunk.repeat(16)
 const tx = (account: string, iso: string) => `${account}@${sec(iso)}.000000000`
 
@@ -41,19 +45,20 @@ function quote(price: string, sequence: number, iso: string): Quote {
   return { price, quoteId: `q-${sequence}`, ref: hcs(TOPICS.rounds, sequence, iso) }
 }
 
+// A null sequence means no pick message was posted (pending or late).
 function pick(
   player: string,
   choice: RoundPick['choice'],
-  sequence: number,
-  iso: string,
+  sequence: number | null,
+  at: string,
   outcome: RoundPick['outcome'],
   refundTx: string | null,
 ): RoundPick {
   return {
     player,
     choice,
-    paymentTx: tx(player, iso),
-    ref: hcs(TOPICS.rounds, sequence, iso),
+    paymentTx: tx(player, at),
+    ref: sequence === null ? null : hcs(TOPICS.rounds, sequence, at),
     outcome,
     refundTx,
   }
@@ -81,7 +86,7 @@ const ENTRY: Round = {
   commit: hcs(TOPICS.commits, 1055, '2026-12-05T10:54:00Z'),
   openQuote: quote(OPEN_PRICE, 1055, '2026-12-05T10:55:00Z'),
   closeQuote: null,
-  picks: [pick('0.0.123456', 'UP', 2055, '2026-12-05T10:56:10Z', null, null)],
+  picks: [pick('0.0.123456', 'UP', null, '2026-12-05T10:55:05Z', null, null)],
   reveal: null,
   result: null,
   swap: null,
@@ -141,7 +146,7 @@ const WIN: Round = {
     brier: 0.3844,
     ref: hcs(TOPICS.rounds, 1047, '2026-12-05T10:46:10Z'),
   },
-  swap: { tx: SWAP_HASH, error: null },
+  swap: { tx: SWAP_WIN, error: null },
 }
 
 const LOSS: Round = {
@@ -170,7 +175,7 @@ const LOSS: Round = {
     brier: 0.1444,
     ref: hcs(TOPICS.rounds, 1042, '2026-12-05T10:41:10Z'),
   },
-  swap: { tx: SWAP_HASH, error: null },
+  swap: { tx: SWAP_LOSS, error: null },
 }
 
 const TIE: Round = {
@@ -199,7 +204,7 @@ const TIE: Round = {
     brier: 0.09,
     ref: hcs(TOPICS.rounds, 1037, '2026-12-05T10:36:10Z'),
   },
-  swap: { tx: SWAP_HASH, error: null },
+  swap: { tx: SWAP_TIE, error: null },
 }
 
 const BOTH: Round = {
@@ -213,7 +218,7 @@ const BOTH: Round = {
   picks: [
     pick('0.0.456789', 'UP', 2025, '2026-12-05T10:26:00Z', 'both_lose', null),
     pick('0.0.567890', 'DOWN', 2026, '2026-12-05T10:26:30Z', 'player_beats_ghost', tx(GHOST, '2026-12-05T10:30:20Z')),
-    pick('0.0.678901', 'UP', 2027, '2026-12-05T10:31:00Z', 'late', null),
+    pick('0.0.678901', 'UP', null, '2026-12-05T10:31:00Z', 'late', null),
   ],
   reveal: {
     plan: { dir: 'UP', pUp: 0.55, sizeUsd: 5, maxSlipBps: 50 },
@@ -258,7 +263,7 @@ const FLAT: Round = {
     brier: 0.25,
     ref: hcs(TOPICS.rounds, 1027, '2026-12-05T10:26:10Z'),
   },
-  swap: { tx: SWAP_HASH, error: null },
+  swap: { tx: null, error: 'not_planned' },
 }
 
 const VOID: Round = {
@@ -269,7 +274,7 @@ const VOID: Round = {
   commit: hcs(TOPICS.commits, 1015, '2026-12-05T10:14:00Z'),
   openQuote: quote(OPEN_PRICE, 1015, '2026-12-05T10:15:00Z'),
   closeQuote: null,
-  picks: [pick('0.0.123456', 'DOWN', 2015, '2026-12-05T10:16:00Z', null, tx(GHOST, '2026-12-05T10:20:40Z'))],
+  picks: [pick('0.0.123456', 'DOWN', 2015, '2026-12-05T10:16:00Z', 'void', tx(GHOST, '2026-12-05T10:20:40Z'))],
   reveal: null,
   result: {
     status: 'void',
@@ -323,7 +328,7 @@ const FORTUNE_MISS: Fortune = {
   deadline: FORTUNE_DEADLINE,
   commit: hcs(TOPICS.commits, 3006, '2026-12-05T09:07:30Z'),
   reveal: {
-    plan: { ...FORTUNE_PLAN, cmp: 'gt', threshold: '3500.00' },
+    plan: { ...FORTUNE_PLAN, cmp: 'gt', threshold: '3500.00', text: 'ETH/USD closes above 3500 at the deadline' },
     salt: salt('c0de'),
     ref: hcs(TOPICS.commits, 3007, '2026-12-05T10:07:40Z'),
   },
@@ -470,6 +475,21 @@ const LEDGER_ENTRIES: LedgerEntry[] = [
   },
 ]
 
+// Each state's server time sits inside that state's window of its round.
+function serverTimeFor(state: RoundState, round: Round): string {
+  const opens = Date.parse(round.opensAt)
+  const closes = Date.parse(round.closesAt)
+  const at: Record<RoundState, number> = {
+    sealed: opens - 30_000,
+    entry: opens + 12_000,
+    racing: Date.parse(plusMinute(round.opensAt)) + 60_000,
+    closed: closes + 30_000,
+    revealed: closes + 120_000,
+    void: closes + 120_000,
+  }
+  return iso(at[state])
+}
+
 export function mockCurrentRound(state: RoundState = roundStateFromEnv()): CurrentRound {
   const round = ROUNDS.find((r) => r.state === state) ?? ENTRY
   return {
@@ -481,7 +501,25 @@ export function mockCurrentRound(state: RoundState = roundStateFromEnv()): Curre
     entryFeeTinybar: ENTRY_FEE,
     commit: round.commit,
     openQuote: round.openQuote,
-    serverTime: '2026-12-05T10:55:12Z',
+    serverTime: serverTimeFor(state, round),
+  }
+}
+
+export function mockPaymentRequired(resource: string, amount: string) {
+  return {
+    x402Version: 1,
+    error: 'payment required',
+    accepts: [
+      {
+        scheme: 'exact',
+        network: 'hedera-testnet',
+        asset: 'HBAR',
+        payTo: GHOST,
+        maxAmountRequired: amount,
+        resource,
+        maxTimeoutSeconds: 60,
+      },
+    ],
   }
 }
 
@@ -498,7 +536,7 @@ export function mockFortuneCreated(): FortuneCreated {
     id: FORTUNE_SEALED.id,
     commit: FORTUNE_SEALED.commit,
     deadline: FORTUNE_SEALED.deadline,
-    feeTinybar: '25000000',
+    feeTinybar: FORTUNE_FEE,
   }
 }
 
@@ -543,12 +581,14 @@ export function mockHealth(): Health {
   return { ok: true, version: '0.1.0', db: true, mirror: true }
 }
 
+// Samples every 15 s, ending at the mock server time so the live chart has data.
 export function mockPrices(minutes = 60): Prices {
-  const base = sec('2026-12-05T10:00:00Z')
-  const samples = Array.from({ length: minutes }, (_, i) => {
+  const end = Date.parse(mockCurrentRound().serverTime)
+  const count = minutes * 4
+  const samples = Array.from({ length: count }, (_, i) => {
     const cents = 341255 + ((((i * 37) % 21) - 10) * 45)
     return {
-      ts: new Date((base - (minutes - 1 - i) * 60) * 1000).toISOString().replace('.000Z', 'Z'),
+      ts: iso(end - (count - 1 - i) * 15_000),
       price: (cents / 100).toFixed(2),
     }
   })
