@@ -14,6 +14,9 @@ export interface RoundsRow {
   result: string | null
   void_reason: string | null
   reveal_seq: string | null
+  result_seq: string | null
+  result_ts: string | null
+  plan: unknown
   swap_tx: string | null
   swap_error: string | null
 }
@@ -25,6 +28,7 @@ export interface PicksRow {
   choice: 'UP' | 'DOWN'
   payment_tx: string
   paid_at: string | null
+  hcs_ts: string | null
   created_at: Date
   hcs_seq: string | null
   outcome: string | null
@@ -43,6 +47,7 @@ export interface FortunesRow {
   status: string
   claim_json: unknown
   reveal_seq: string | null
+  result_seq: string | null
   close_quote: unknown
   outcome: string | null
 }
@@ -52,8 +57,10 @@ export interface LedgerRow {
   consensus_ts: string
   kind: string
   source: string
+  unit: string
   amount_tinybar: string
   counterparty: string | null
+  payee: string | null
   tx: string | null
   ref: string | null
   is_team: boolean

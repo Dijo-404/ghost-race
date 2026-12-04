@@ -17,6 +17,9 @@ create table if not exists rounds (
   result        text,
   void_reason   text,
   reveal_seq    bigint,
+  result_seq    bigint,
+  result_ts     text,
+  plan          jsonb,
   swap_tx       text,
   swap_error    text
 );
@@ -28,6 +31,7 @@ create table if not exists picks (
   choice          text not null check (choice in ('UP', 'DOWN')),
   payment_tx      text not null unique,
   paid_at         text,
+  hcs_ts          text,
   created_at      timestamptz not null default now(),
   hcs_seq         bigint,
   outcome         text,
@@ -48,6 +52,7 @@ create table if not exists fortunes (
   status         text not null default 'sealed',
   claim_json     jsonb,
   reveal_seq     bigint,
+  result_seq     bigint,
   close_quote    jsonb,
   outcome        text
 );
@@ -58,7 +63,9 @@ create table if not exists ledger (
   kind              text not null,
   source            text not null,
   amount_tinybar    numeric not null,
+  unit              text not null default 'tinybar',
   counterparty      text,
+  payee             text,
   tx                text,
   ref               text,
   is_team           boolean not null default false
