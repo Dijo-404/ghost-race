@@ -34,6 +34,8 @@ Status on 2026-12-04: one live probe with a real API key, quote calls only, no f
 - 2026-12-04, permit amount: the Uniswap Swapping API FAQ and the `/quote` reference list `permitAmount` as `FULL` or `EXACT`, default `FULL` (the maximum uint256 amount); `EXACT` limits the permit to this swap. The swap quote request now sends `permitAmount: "EXACT"`. Not yet observed live: that the returned `permitData` is amount-limited with a short expiry. Permit values are strict: an extra field in `permitData.values` vetoes as `permit_invalid`. Check that on the live run.
 - 2026-12-04, docs links: the docs site answers `https://developers.uniswap.org/docs/...` with `303` to an `http://` URL on the same host. We did not follow the downgrade; the `https://…/llms.mdx/…` mirror of the same page was read instead.
 
+- 2026-12-04 (live, read-only `POST /quote`, one call): USDC to WETH on Sepolia (11155111), `direction` UP, 5 USDC in. Result: HTTP 200, `routing: CLASSIC`, a route is returned (no `NO_ROUTE`), `amountOut` 106215970729248 wei WETH, `permitData` present. That implies about 47,077 USDC per WETH, far above the mainnet reference price used by the guard (about 5,000 in tests). So the UP executor would veto this pool as `price_above_reference` before any approval. The Sepolia pool and the mainnet reference disagree; UP trades on Sepolia need a pool near the reference. No swap, approval or signature was made.
+
 ## Suggestions
 
 - 2026-12-04 14:21Z: state `swapper`, `routingPreference` (`BEST_PRICE` or `FASTEST`) and `protocols` in the quote docs. The first live call needed a probe to find them (issue #18 comment 7414205653).

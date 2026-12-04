@@ -58,8 +58,9 @@ export async function buildSwapObservation(
   const found = receipt.status === 'success'
   const transfers = transfersOf(receipt.logs)
   const weth = transfers.find((t) => t.token === WETH && (t.from === addr || t.to === addr))
-  const usdc = transfers.find((t) => t.token === USDC && (t.from === addr || t.to === addr))
   const direction = weth ? (weth.to === addr ? 'UP' : 'DOWN') : null
+  // The USD size is the USDC the ghost spent on UP and the USDC it received on DOWN.
+  const usdc = transfers.find((t) => t.token === USDC && (direction === 'UP' ? t.from === addr : t.to === addr))
   const sizeUsd = usdc ? Number(usdc.value) / 1e6 : null
   return { hash, found, direction: found ? direction : null, sizeUsd: found ? sizeUsd : null }
 }
