@@ -22,8 +22,8 @@ from ghost.vault import Vault, get_vault
 router = APIRouter()
 
 REASONS = {"player_beats_ghost", "void_round", "late_entry", "fortune_seal_failed"}
-ACCOUNT = re.compile(r"^0\.0\.\d+$")
-AMOUNT = re.compile(r"^\d+$")
+ACCOUNT = re.compile(r"0\.0\.([0-9]+)")
+AMOUNT = re.compile(r"[0-9]+")
 MIRROR_TIMEOUT_SECONDS = 10
 
 
@@ -43,13 +43,18 @@ def _invalid() -> ApiError:
     return ApiError(422, "invalid_request", "request failed validation")
 
 
-def _check(body: RefundBody, cap: int) -> None:
+def _check(body: RefundBody, cap: int) -> tuple[str, str]:
     if not body.roundId.startswith(("r-", "f-")):
         raise _invalid()
-    if not ACCOUNT.match(body.account) or not AMOUNT.match(body.amountTinybar):
+    account = ACCOUNT.fullmatch(body.account)
+    amount = AMOUNT.fullmatch(body.amountTinybar)
+    if account is None or amount is None:
         raise _invalid()
-    if not 0 < int(body.amountTinybar) <= cap or body.reason not in REASONS:
+    tinybar = int(amount.group())
+    if not 0 < tinybar <= cap or body.reason not in REASONS:
         raise _invalid()
+    # Canonical forms keep the idempotency key and the ledger amount unique per refund.
+    return f"0.0.{int(account.group(1))}", str(tinybar)
 
 
 def _landed(http: httpx.Client, mirror_url: str, tx_id: str) -> bool:
@@ -62,7 +67,15 @@ def _landed(http: httpx.Client, mirror_url: str, tx_id: str) -> bool:
         return False
     if response.status_code != 200:
         raise ApiError(502, "UPSTREAM_UNAVAILABLE", "could not read the mirror node")
-    return True
+    try:
+        results = [item["result"] for item in response.json()["transactions"]]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ApiError(502, "UPSTREAM_UNAVAILABLE", "unreadable mirror node response") from exc
+    if "SUCCESS" in results:
+        return True
+    if results:
+        raise ApiError(502, "UPSTREAM_UNAVAILABLE", "refund transaction did not succeed")
+    return False
 
 
 def _send(transferer: Transferer, row: RefundRow) -> None:
@@ -99,11 +112,9 @@ def refund(
     settings: Annotated[Settings, Depends(get_settings)],
     http: Annotated[httpx.Client, Depends(get_mirror_http)],
 ) -> dict[str, str]:
-    _check(body, refund_cap(body.roundId, settings))
+    account, amount = _check(body, refund_cap(body.roundId, settings))
     try:
-        row = vault.reserve_refund(
-            body.roundId, body.account, body.amountTinybar, transferer.new_tx_id()
-        )
+        row = vault.reserve_refund(body.roundId, account, amount, transferer.new_tx_id())
     except RefundHeld:
         raise ApiError(
             409, "REFUND_PENDING", "a refund for this round and account is in flight"

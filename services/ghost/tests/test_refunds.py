@@ -1,14 +1,23 @@
 from collections.abc import Iterator
 from dataclasses import replace
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from hiero_sdk_python import PrivateKey, ResponseCode, TransferTransaction
 
 from ghost.app import create_app
 from ghost.config import Settings, get_settings
 from ghost.hcs import FakeHcs, get_publisher
-from ghost.refunds import RefundHeld, RefundRow, get_transferer, refund_cap, tx_id_dashed
+from ghost.refunds import (
+    HederaTransferer,
+    RefundHeld,
+    RefundRow,
+    get_transferer,
+    refund_cap,
+    tx_id_dashed,
+)
 from ghost.routes.refunds import get_mirror_http
 from ghost.vault import get_vault
 
@@ -54,6 +63,7 @@ class FakeTransferer:
         self.sends: list[tuple[str, int, str]] = []
         self.minted = 0
         self.fail_next = False
+        self.fail_status: str | None = None
 
     def new_tx_id(self) -> str:
         self.minted += 1
@@ -64,6 +74,8 @@ class FakeTransferer:
         if self.fail_next:
             self.fail_next = False
             raise RuntimeError("network timeout")
+        if self.fail_status:
+            raise RuntimeError(f"transfer {tx_id} reached consensus with {self.fail_status}")
         self.sends.append((to_account, tinybar, tx_id))
         return tx_id
 
@@ -71,6 +83,7 @@ class FakeTransferer:
 class FakeMirror:
     def __init__(self) -> None:
         self.landed: set[str] = set()
+        self.failed: dict[str, str] = {}
         self.fail = False
         self.paths: list[str] = []
 
@@ -78,8 +91,11 @@ class FakeMirror:
         self.paths.append(request.url.path)
         if self.fail:
             return httpx.Response(503)
-        if request.url.path.rsplit("/", 1)[-1] in self.landed:
+        name = request.url.path.rsplit("/", 1)[-1]
+        if name in self.landed:
             return httpx.Response(200, json={"transactions": [{"result": "SUCCESS"}]})
+        if name in self.failed:
+            return httpx.Response(200, json={"transactions": [{"result": self.failed[name]}]})
         return httpx.Response(404, json={"_status": {"messages": []}})
 
 
@@ -249,6 +265,50 @@ def test_landed_transfer_is_not_sent_again(harness: dict) -> None:
     assert harness["mirror"].paths[-1] == "/api/v1/transactions/0.0.G-1764929501-000000000"
 
 
+def test_failed_receipt_is_unavailable_without_completion_or_ledger(harness: dict) -> None:
+    harness["transferer"].fail_status = "INSUFFICIENT_PAYER_BALANCE"
+    assert post(harness, body()).status_code == 503
+    row = harness["vault"].rows[(ROUND, ACCOUNT)]
+    assert row.tx is None and row.ledger_seq is None
+    assert ledger_bodies(harness["hcs"]) == []
+
+
+def test_mirror_non_success_result_is_bad_gateway_without_resend(harness: dict) -> None:
+    harness["transferer"].fail_next = True
+    assert post(harness, body()).status_code == 503
+    harness["mirror"].failed[tx_id_dashed(FIRST_TX)] = "INSUFFICIENT_PAYER_BALANCE"
+
+    response = post(harness, body())
+    assert response.status_code == 502
+    assert len(harness["transferer"].attempts) == 1
+    assert harness["vault"].rows[(ROUND, ACCOUNT)].tx is None
+    assert ledger_bodies(harness["hcs"]) == []
+
+
+@pytest.mark.parametrize(
+    "account",
+    ["0.0.123456\n", " 0.0.123456", "0.0.１２３４５６", "0.0.123456 ", "123456"],
+)
+def test_non_canonical_account_is_rejected_without_transfer(harness: dict, account: str) -> None:
+    assert post(harness, body(account=account)).status_code == 422
+    assert harness["transferer"].attempts == []
+
+
+@pytest.mark.parametrize("amount", ["50000000\n", "５０", "+50", "0x10", ""])
+def test_non_canonical_amount_is_rejected_without_transfer(harness: dict, amount: str) -> None:
+    assert post(harness, body(amountTinybar=amount)).status_code == 422
+    assert harness["transferer"].attempts == []
+
+
+def test_leading_zeros_share_one_key_and_canonical_ledger_amount(harness: dict) -> None:
+    first = post(harness, body(account="0.0.0123456", amountTinybar="0050000000"))
+    second = post(harness, body(account=ACCOUNT, amountTinybar=ENTRY_FEE))
+    assert first.status_code == second.status_code == 200
+    assert len(harness["transferer"].sends) == 1
+    assert ledger_bodies(harness["hcs"])[0]["amount"] == ENTRY_FEE
+    assert ledger_bodies(harness["hcs"])[0]["payee"] == ACCOUNT
+
+
 def test_mirror_failure_keeps_row_and_returns_bad_gateway(harness: dict) -> None:
     harness["mirror"].fail = True
     assert post(harness, body()).status_code == 502
@@ -291,3 +351,14 @@ def test_refund_cap_picks_fee_by_round_prefix(settings: Settings) -> None:
 
 def test_tx_id_dashed_matches_mirror_path_form() -> None:
     assert tx_id_dashed("0.0.G@1764929500.000000000") == "0.0.G-1764929500-000000000"
+
+
+def test_hedera_transferer_raises_when_receipt_status_is_not_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    receipt = SimpleNamespace(status=ResponseCode.INSUFFICIENT_PAYER_BALANCE)
+    monkeypatch.setattr(TransferTransaction, "execute", lambda self, client: receipt)
+    transferer = HederaTransferer("testnet", "0.0.1", PrivateKey.generate_ecdsa().to_string())
+    monkeypatch.setattr(transferer, "_operator_client", lambda: None)
+    with pytest.raises(RuntimeError, match="INSUFFICIENT_PAYER_BALANCE"):
+        transferer.send_hbar("0.0.123456", 5, "0.0.1@1764929501.000000000")

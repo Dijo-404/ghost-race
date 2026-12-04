@@ -9,6 +9,7 @@ from hiero_sdk_python import (
     Hbar,
     Network,
     PrivateKey,
+    ResponseCode,
     TransactionId,
     TransferTransaction,
 )
@@ -71,7 +72,10 @@ class HederaTransferer:
             .add_hbar_transfer(AccountId.from_string(to_account), Hbar.from_tinybars(tinybar))
             .set_transaction_id(TransactionId.from_string(tx_id))
         )
-        tx.execute(self._operator_client())
+        receipt = tx.execute(self._operator_client())
+        if receipt.status != ResponseCode.SUCCESS:
+            status = ResponseCode(receipt.status).name
+            raise RuntimeError(f"transfer {tx_id} reached consensus with {status}")
         return tx_id
 
     def _operator_client(self) -> Client:
