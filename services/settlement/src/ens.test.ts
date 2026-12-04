@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { zeroAddress } from 'viem'
-import { namehash } from 'viem/ens'
+import { encodeFunctionData, toFunctionSelector, toHex, zeroAddress } from 'viem'
+import { packetToBytes } from 'viem/ens'
 import type { RoundStat } from '@ghost/protocol/stats'
 import type { FortunesRow, RoundsRow } from '@ghost/store'
-import { buildRecordValue, RECORD_KEY, writeRecord } from './ens.js'
+import { assertRecordValue, buildRecordValue, RECORD_KEY, SET_TEXT_ABI, writeRecord } from './ens.js'
 import { createRecords, snapshotOf, startRecordsLoop, type Snapshot } from './jobs/records.js'
 import records from './jobs/records.js'
 import { runScheduler } from './rounds.js'
@@ -46,32 +46,64 @@ describe('buildRecordValue', () => {
   })
 })
 
+const VALUE = buildRecordValue({
+  record: { w: 1, l: 0, t: 0, n: 1, brier: 0.25 },
+  fortune: { hit: 0, n: 0 },
+  updated: UPDATED,
+})
+
 describe('writeRecord', () => {
-  it('calls setText on the resolver with the namehash and ghostrace.record key only', async () => {
+  it('calls setText with the DNS wire name and the ghostrace.record key only', async () => {
     const { walletClient, publicClient, writeContract } = fakeClients()
-    const hash = await writeRecord({ walletClient, publicClient, name: NAME, value: '{}' } as never)
+    const hash = await writeRecord({ walletClient, publicClient, name: NAME, value: VALUE } as never)
     expect(hash).toBe('0xhash')
     expect(writeContract).toHaveBeenCalledTimes(1)
     const call = writeContract.mock.calls[0]![0] as { address: string; functionName: string; args: unknown[] }
     expect(call.address).toBe(RESOLVER)
     expect(call.functionName).toBe('setText')
-    expect(call.args).toEqual([namehash(NAME), RECORD_KEY, '{}'])
+    expect(call.args).toEqual([toHex(packetToBytes(NAME)), RECORD_KEY, VALUE])
     expect(RECORD_KEY).toBe('ghostrace.record')
+  })
+
+  it('pins the setText selector and keeps setAddr out of the ABI', () => {
+    expect(toFunctionSelector('setText(bytes,string,string)')).toBe('0xc7279f88')
+    expect(encodeFunctionData({ abi: SET_TEXT_ABI, functionName: 'setText', args: ['0x', 'k', 'v'] }).slice(0, 10)).toBe('0xc7279f88')
+    expect(SET_TEXT_ABI.map((item) => item.name)).toEqual(['setText'])
+    expect(toFunctionSelector('setAddr(bytes32,address)')).toBe('0xd5fa2b00')
   })
 
   it('throws when the transaction reverts', async () => {
     const { walletClient, publicClient } = fakeClients('reverted')
-    await expect(writeRecord({ walletClient, publicClient, name: NAME, value: '{}' } as never)).rejects.toThrow(
-      /reverted/,
-    )
+    await expect(writeRecord({ walletClient, publicClient, name: NAME, value: VALUE } as never)).rejects.toThrow(/reverted/)
   })
 
   it('throws without sending when the name has no resolver (zero address)', async () => {
     const { walletClient, publicClient, writeContract } = fakeClients('success', zeroAddress)
-    await expect(writeRecord({ walletClient, publicClient, name: NAME, value: '{}' } as never)).rejects.toThrow(
+    await expect(writeRecord({ walletClient, publicClient, name: NAME, value: VALUE } as never)).rejects.toThrow(
       /no resolver/,
     )
     expect(writeContract).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['not JSON', 'w=1'],
+    ['keys out of order', '{"l":0,"w":1,"t":0,"n":1,"brier":null,"fortuneHit":"0/0","updated":"x"}'],
+    ['negative count', '{"w":-1,"l":0,"t":0,"n":0,"brier":null,"fortuneHit":"0/0","updated":"x"}'],
+    ['brier as string', '{"w":0,"l":0,"t":0,"n":0,"brier":"0.2","fortuneHit":"0/0","updated":"x"}'],
+    ['bad fortuneHit', '{"w":0,"l":0,"t":0,"n":0,"brier":null,"fortuneHit":"7-11","updated":"x"}'],
+    ['extra key', '{"w":0,"l":0,"t":0,"n":0,"brier":null,"fortuneHit":"0/0","updated":"x","addr":"0x1"}'],
+    ['pretty-printed', '{\n"w":0,"l":0,"t":0,"n":0,"brier":null,"fortuneHit":"0/0","updated":"x"}'],
+  ])('rejects a %s value before any RPC or write', async (_label, value) => {
+    const { walletClient, publicClient, writeContract } = fakeClients()
+    await expect(writeRecord({ walletClient, publicClient, name: NAME, value } as never)).rejects.toThrow(/record/)
+    expect(publicClient.getEnsResolver).not.toHaveBeenCalled()
+    expect(writeContract).not.toHaveBeenCalled()
+  })
+
+  it('accepts the record shape from buildRecordValue, including brier null', () => {
+    expect(() => assertRecordValue(VALUE)).not.toThrow()
+    const empty = buildRecordValue({ record: { w: 0, l: 0, t: 0, n: 0, brier: null }, fortune: { hit: 0, n: 0 }, updated: UPDATED })
+    expect(() => assertRecordValue(empty)).not.toThrow()
   })
 })
 
