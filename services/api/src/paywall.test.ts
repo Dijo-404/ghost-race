@@ -5,18 +5,27 @@ import { loadConfig } from './config.js';
 import type { Ctx } from './ctx.js';
 import { errorHandler, ApiError } from './errors.js';
 import { paywall } from './paywall.js';
-import { parseX402Enabled, paymentRequirements, settle } from './x402.js';
+import { encodeHeader, NETWORK, parseX402Enabled, paymentRequirements, settle } from './x402.js';
 
 const config = loadConfig({});
 const ID_RE = /^free-[0-9a-f-]{36}$/;
+const FEE = '0.0.7162784';
+const PAY = encodeHeader({ x402Version: 2, accepted: {}, payload: { transaction: 'AAAA' } });
+const SUPPORTED = { kinds: [{ x402Version: 2, scheme: 'exact', network: NETWORK, extra: { feePayer: FEE } }] };
 const TX = (n: number) => `0.0.5@1764929110.${String(n).padStart(9, '0')}`;
 
 let txSeq = 0;
 const nextTx = () => TX(++txSeq);
 
+// Answers GET /supported, and every other facilitator URL with reply.
 function facilitator(reply: (url: string) => Response) {
-  return vi.fn(async (input: URL | string) => reply(String(input)));
+  return vi.fn(async (input: URL | string) =>
+    String(input).endsWith('/supported') ? Response.json(SUPPORTED) : reply(String(input)),
+  );
 }
+
+const settleCalls = (fetchFn: ReturnType<typeof vi.fn>) =>
+  fetchFn.mock.calls.filter(([url]) => String(url).endsWith('/settle')) as unknown as [URL, RequestInit][];
 
 function appWith(kind: 'entry' | 'fortune', fetchFn: typeof fetch) {
   const ctx: Ctx = {
@@ -40,7 +49,7 @@ const settledReply = (tx: string) => () =>
   Response.json({
     success: true,
     transaction: tx,
-    network: 'hedera-testnet',
+    network: NETWORK,
     payer: '0.0.123456',
   });
 
@@ -89,38 +98,51 @@ describe('paywall free mode', () => {
 });
 
 describe('paywall x402 mode', () => {
-  it('answers 402 with the accepts entry when no X-PAYMENT header is sent', async () => {
+  it('answers 402 with the v2 accepts entry when no PAYMENT-SIGNATURE header is sent', async () => {
     vi.stubEnv('X402_ENABLED', 'true');
-    const fetchFn = vi.fn();
+    const fetchFn = facilitator(() => new Response('unused', { status: 500 }));
     const app = appWith('entry', fetchFn as unknown as typeof fetch);
     const res = await request(app).post('/api/route');
     expect(res.status).toBe(402);
-    expect(res.body.x402Version).toBe(1);
+    expect(res.body.x402Version).toBe(2);
     expect(res.body.error).toBe('payment required');
-    expect(res.body.accepts[0]).toMatchObject({
+    expect(res.body.resource.url).toMatch(/\/api\/route$/);
+    expect(res.body.accepts[0]).toEqual({
       scheme: 'exact',
-      asset: 'HBAR',
+      network: 'hedera:testnet',
+      asset: '0.0.0',
       payTo: config.GHOST_ACCOUNT_ID,
-      maxAmountRequired: config.ENTRY_FEE_TINYBAR,
+      amount: config.ENTRY_FEE_TINYBAR,
       maxTimeoutSeconds: 60,
+      extra: { feePayer: FEE },
     });
-    expect(res.body.accepts[0].resource).toMatch(/\/api\/route$/);
-    expect(fetchFn).not.toHaveBeenCalled();
+    expect(JSON.parse(Buffer.from(String(res.headers['payment-required']), 'base64').toString())).toEqual(res.body);
+    expect(settleCalls(fetchFn)).toHaveLength(0);
+  });
+
+  it('answers 503 and quotes nothing when the facilitator has no hedera:testnet fee payer', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const fetchFn = vi.fn(async () => Response.json({ kinds: [{ scheme: 'exact', network: 'eip155:80002' }] }));
+    const app = appWith('entry', fetchFn as unknown as typeof fetch);
+    const res = await request(app).post('/api/route');
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+    expect(res.body.accepts).toBeUndefined();
   });
 
   it('quotes the fortune fee for the fortune kind', async () => {
     vi.stubEnv('X402_ENABLED', 'true');
-    const app = appWith('fortune', vi.fn() as unknown as typeof fetch);
+    const app = appWith('fortune', facilitator(() => new Response('unused', { status: 500 })) as unknown as typeof fetch);
     const res = await request(app).post('/api/route');
-    expect(res.body.accepts[0].maxAmountRequired).toBe(config.FORTUNE_FEE_TINYBAR);
+    expect(res.body.accepts[0].amount).toBe(config.FORTUNE_FEE_TINYBAR);
   });
 
-  it('passes the payment when the facilitator settles it and sets X-PAYMENT-RESPONSE', async () => {
+  it('passes the payment when the facilitator settles it and sets PAYMENT-RESPONSE', async () => {
     vi.stubEnv('X402_ENABLED', 'true');
     const tx = nextTx();
     const fetchFn = facilitator(settledReply(tx));
     const app = appWith('entry', fetchFn as unknown as typeof fetch);
-    const res = await request(app).post('/api/route').set('X-PAYMENT', 'payload-1');
+    const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(res.status).toBe(200);
     expect(res.body.payment).toEqual({
       id: tx,
@@ -128,23 +150,29 @@ describe('paywall x402 mode', () => {
       amountTinybar: config.ENTRY_FEE_TINYBAR,
       mode: 'x402',
     });
-    const receipt = JSON.parse(Buffer.from(String(res.headers['x-payment-response']), 'base64').toString());
+    const receipt = JSON.parse(Buffer.from(String(res.headers['payment-response']), 'base64').toString());
     expect(receipt).toMatchObject({
       success: true,
       transaction: tx,
+      network: 'hedera:testnet',
       payer: '0.0.123456',
     });
-    const [url, init] = fetchFn.mock.calls[0] as unknown as [URL, RequestInit];
+    const [url, init] = settleCalls(fetchFn)[0] as [URL, RequestInit];
     expect(String(url)).toBe('http://localhost:4000/settle');
-    expect(JSON.parse(String(init.body)).paymentHeader).toBe('payload-1');
+    const body = JSON.parse(String(init.body));
+    expect(body).toEqual({
+      x402Version: 2,
+      paymentPayload: { x402Version: 2, accepted: {}, payload: { transaction: 'AAAA' } },
+      paymentRequirements: expect.objectContaining({ amount: config.ENTRY_FEE_TINYBAR, asset: '0.0.0', extra: { feePayer: FEE } }),
+    });
   });
 
   it('rejects a replayed payment with 409 and does not pass it on', async () => {
     vi.stubEnv('X402_ENABLED', 'true');
     const tx = nextTx();
     const app = appWith('entry', facilitator(settledReply(tx)) as unknown as typeof fetch);
-    expect((await request(app).post('/api/route').set('X-PAYMENT', 'p')).status).toBe(200);
-    const again = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    expect((await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY)).status).toBe(200);
+    const again = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(again.status).toBe(409);
     expect(again.body.error.code).toBe('PAYMENT_REPLAYED');
     expect(again.body.payment).toBeUndefined();
@@ -158,7 +186,7 @@ describe('paywall x402 mode', () => {
         Response.json({ success: false, errorReason: 'insufficient_funds' }, { status: 400 }),
       ) as unknown as typeof fetch,
     );
-    const res = await request(app).post('/api/route').set('X-PAYMENT', 'bad');
+    const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(res.status).toBe(402);
     expect(res.body.error.code).toBe('PAYMENT_NOT_SETTLED');
     expect(res.body.payment).toBeUndefined();
@@ -174,7 +202,7 @@ describe('paywall x402 mode', () => {
       'entry',
       facilitator(() => Response.json(reply)) as unknown as typeof fetch,
     );
-    const res = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(res.status).toBe(402);
     expect(res.body.error.code).toBe('PAYMENT_NOT_SETTLED');
     expect(res.body.payment).toBeUndefined();
@@ -183,18 +211,22 @@ describe('paywall x402 mode', () => {
   it('keeps a path prefix in FACILITATOR_URL when settling', async () => {
     const tx = nextTx();
     const fetchFn = facilitator(settledReply(tx));
-    const reqs = paymentRequirements('entry', config, 'http://x/api/route');
+    const reqs = paymentRequirements('entry', config, FEE);
     for (const base of ['https://fac.test/v1/x402', 'https://fac.test/v1/x402/']) {
-      await settle(fetchFn as unknown as typeof fetch, base, 'p', reqs);
+      await settle(fetchFn as unknown as typeof fetch, base, PAY, reqs);
     }
     const urls = fetchFn.mock.calls.map(([url]) => String(url));
-    expect(urls).toEqual(['https://fac.test/v1/x402/settle', 'https://fac.test/v1/x402/settle']);
+    expect(urls.filter((u) => u.endsWith('/settle'))).toEqual([
+      'https://fac.test/v1/x402/settle',
+      'https://fac.test/v1/x402/settle',
+    ]);
+    expect(urls.filter((u) => u.endsWith('/supported'))).toEqual([]);
   });
 
   it('answers 503 UPSTREAM_UNAVAILABLE on a facilitator 5xx', async () => {
     vi.stubEnv('X402_ENABLED', 'true');
     const app = appWith('entry', facilitator(() => new Response('oops', { status: 502 })) as unknown as typeof fetch);
-    const res = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
   });
@@ -204,7 +236,7 @@ describe('paywall x402 mode', () => {
     const app = appWith('entry', (async () => {
       throw new TypeError('fetch failed');
     }) as unknown as typeof fetch);
-    const res = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
   });
@@ -215,7 +247,7 @@ describe('paywall x402 mode', () => {
       'entry',
       facilitator(() => Response.json({ success: true, transaction: '0.0.5-1764929110-1' })) as unknown as typeof fetch,
     );
-    const res = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(res.status).toBe(503);
     expect(res.body.payment).toBeUndefined();
   });
@@ -223,9 +255,9 @@ describe('paywall x402 mode', () => {
   it('gives up after 5 s when the facilitator is silent', async () => {
     vi.useFakeTimers();
     const silent = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
-    const reqs = paymentRequirements('entry', config, 'http://x/api/route');
+    const reqs = paymentRequirements('entry', config, FEE);
     let outcome: unknown;
-    const pending = settle(silent, 'http://facilitator.test', 'p', reqs).catch((e: unknown) => {
+    const pending = settle(silent, 'http://facilitator.test', PAY, reqs).catch((e: unknown) => {
       outcome = e;
     });
     await vi.advanceTimersByTimeAsync(4999);

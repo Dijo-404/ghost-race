@@ -6,11 +6,11 @@ export type Kind = 'entry' | 'fortune';
 export interface Requirements {
   scheme: 'exact';
   network: string;
-  asset: 'HBAR';
+  asset: '0.0.0';
   payTo: string;
-  maxAmountRequired: string;
-  resource: string;
+  amount: string;
   maxTimeoutSeconds: 60;
+  extra: { feePayer: string };
 }
 
 export interface Settled {
@@ -19,10 +19,12 @@ export interface Settled {
   amountTinybar: string;
 }
 
-// shortcut: placeholder until the Hedera x402 workshop confirms the network ID, record it in docs/contracts/api.md and replace this
-export const NETWORK = 'hedera-testnet';
+// Confirmed from the facilitator's GET /supported on 2026-12-04, see docs/x402.md
+export const NETWORK = 'hedera:testnet';
+export const HBAR = '0.0.0';
 
 const TX_ID = /^0\.0\.\d+@\d+\.\d{9}$/;
+const FEE_PAYER = /^0\.0\.\d+$/;
 
 export function parseX402Enabled(env: NodeJS.ProcessEnv): boolean {
   const value = env.X402_ENABLED;
@@ -37,17 +39,19 @@ export function parseX402Enabled(env: NodeJS.ProcessEnv): boolean {
   throw new Error(`X402_ENABLED must be "true" or "false", got "${value}".`);
 }
 
-export function paymentRequirements(kind: Kind, config: Config, resource = ''): Requirements {
+export function paymentRequirements(kind: Kind, config: Config, feePayer: string): Requirements {
   return {
     scheme: 'exact',
     network: NETWORK,
-    asset: 'HBAR',
+    asset: HBAR,
     payTo: config.GHOST_ACCOUNT_ID,
-    maxAmountRequired: kind === 'entry' ? config.ENTRY_FEE_TINYBAR : config.FORTUNE_FEE_TINYBAR,
-    resource,
+    amount: kind === 'entry' ? config.ENTRY_FEE_TINYBAR : config.FORTUNE_FEE_TINYBAR,
     maxTimeoutSeconds: 60,
+    extra: { feePayer },
   };
 }
+
+export const encodeHeader = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64');
 
 const notSettled = () =>
   new ApiError(
@@ -65,13 +69,18 @@ const unavailable = () =>
     'Retry in a few seconds.',
   );
 
-export async function settle(
+function endpoint(facilitatorUrl: string, path: string): URL {
+  const base = facilitatorUrl.endsWith('/') ? facilitatorUrl : facilitatorUrl + '/';
+  return new URL(path, base);
+}
+
+// Runs one facilitator call and gives up after timeoutMs, with the request aborted.
+async function call(
   fetchFn: typeof fetch,
-  facilitatorUrl: string,
-  header: string,
-  requirements: Requirements,
-  timeoutMs = 5000,
-): Promise<Settled> {
+  url: URL,
+  init: { method: 'GET' } | { method: 'POST'; body: string },
+  timeoutMs: number,
+): Promise<unknown> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_, reject) => {
@@ -80,41 +89,71 @@ export async function settle(
       reject(unavailable());
     }, timeoutMs);
   });
-
-  const run = async (): Promise<Settled> => {
-    const base = facilitatorUrl.endsWith('/') ? facilitatorUrl : facilitatorUrl + '/';
-    const res = await fetchFn(new URL('settle', base), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        x402Version: 1,
-        paymentHeader: header,
-        paymentRequirements: requirements,
-      }),
+  const run = async (): Promise<{ status: number; ok: boolean; json: unknown }> => {
+    const res = await fetchFn(url, {
+      ...init,
+      headers: init.method === 'POST' ? { 'content-type': 'application/json' } : undefined,
       signal: controller.signal,
     });
+    return { status: res.status, ok: res.ok, json: res.ok ? await res.json() : undefined };
+  };
+  try {
+    const res = await Promise.race([run(), timedOut]);
     if (res.status >= 400 && res.status < 500) throw notSettled();
     if (!res.ok) throw unavailable();
-    const body = (await res.json()) as {
-      success?: unknown;
-      transaction?: unknown;
-      payer?: unknown;
-    };
-    if (body.success !== true) throw notSettled();
-    if (typeof body.transaction !== 'string' || !TX_ID.test(body.transaction)) throw unavailable();
-    return {
-      txId: body.transaction,
-      payer: typeof body.payer === 'string' ? body.payer : null,
-      amountTinybar: requirements.maxAmountRequired,
-    };
-  };
-
-  try {
-    return await Promise.race([run(), timedOut]);
+    return res.json;
   } catch (err) {
     if (err instanceof ApiError) throw err;
     throw unavailable();
   } finally {
     clearTimeout(timer);
   }
+}
+
+// The fee payer goes into every requirement, so a bad or missing one fails closed before any 402 is sent.
+export async function feePayer(fetchFn: typeof fetch, facilitatorUrl: string, timeoutMs = 5000): Promise<string> {
+  const body = (await call(fetchFn, endpoint(facilitatorUrl, 'supported'), { method: 'GET' }, timeoutMs)) as {
+    kinds?: unknown;
+  };
+  const kinds = Array.isArray(body?.kinds) ? body.kinds : [];
+  const kind = kinds.find(
+    (k: { scheme?: unknown; network?: unknown }) => k?.scheme === 'exact' && k?.network === NETWORK,
+  ) as { extra?: { feePayer?: unknown } } | undefined;
+  const payer = kind?.extra?.feePayer;
+  if (typeof payer !== 'string' || !FEE_PAYER.test(payer)) throw unavailable();
+  return payer;
+}
+
+export async function settle(
+  fetchFn: typeof fetch,
+  facilitatorUrl: string,
+  header: string,
+  requirements: Requirements,
+  timeoutMs = 5000,
+): Promise<Settled> {
+  let paymentPayload: unknown;
+  try {
+    paymentPayload = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
+  } catch {
+    throw notSettled();
+  }
+  if (typeof paymentPayload !== 'object' || paymentPayload === null) throw notSettled();
+
+  const body = (await call(
+    fetchFn,
+    endpoint(facilitatorUrl, 'settle'),
+    {
+      method: 'POST',
+      body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: requirements }),
+    },
+    timeoutMs,
+  )) as { success?: unknown; transaction?: unknown; payer?: unknown; network?: unknown };
+  if (body?.success !== true) throw notSettled();
+  if (typeof body.transaction !== 'string' || !TX_ID.test(body.transaction)) throw unavailable();
+  if (body.network !== undefined && body.network !== requirements.network) throw unavailable();
+  return {
+    txId: body.transaction,
+    payer: typeof body.payer === 'string' ? body.payer : null,
+    amountTinybar: requirements.amount,
+  };
 }
