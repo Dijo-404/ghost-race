@@ -1,0 +1,16 @@
+{
+  "name": "@ghost/scripts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "run": "tsx src/run.ts"
+  },
+  "dependencies": {
+    "@ghost/protocol": "*"
+  }
+}
