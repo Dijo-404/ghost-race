@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { zeroAddress } from 'viem'
 import { namehash } from 'viem/ens'
 import type { RoundStat } from '@ghost/protocol/stats'
 import { buildRecordValue, RECORD_KEY, writeRecord } from './ens.js'
@@ -10,11 +11,11 @@ const UPDATED = '2026-12-05T10:00:00.000Z'
 const RESOLVER = '0x00000000000000000000000000000000000000aa'
 const ok = (ghostCorrect: boolean, brier: number): RoundStat => ({ status: 'ok', ghostDir: 'UP', ghostCorrect, brier })
 
-function fakeClients(status: 'success' | 'reverted' = 'success') {
+function fakeClients(status: 'success' | 'reverted' = 'success', resolver: string = RESOLVER) {
   const writeContract = vi.fn<(req: Record<string, unknown>) => Promise<`0x${string}`>>(async () => '0xhash')
   const walletClient = { account: { address: '0x1' }, chain: undefined, writeContract }
   const publicClient = {
-    getEnsResolver: vi.fn(async () => RESOLVER),
+    getEnsResolver: vi.fn(async () => resolver),
     waitForTransactionReceipt: vi.fn(async () => ({ status })),
   }
   return { walletClient, publicClient, writeContract }
@@ -62,6 +63,14 @@ describe('writeRecord', () => {
       /reverted/,
     )
   })
+
+  it('throws without sending when the name has no resolver (zero address)', async () => {
+    const { walletClient, publicClient, writeContract } = fakeClients('success', zeroAddress)
+    await expect(writeRecord({ walletClient, publicClient, name: NAME, value: '{}' } as never)).rejects.toThrow(
+      /no resolver/,
+    )
+    expect(writeContract).not.toHaveBeenCalled()
+  })
 })
 
 function fakeDeps(initial: Snapshot) {
@@ -104,9 +113,26 @@ describe('createRecords', () => {
     const { deps } = fakeDeps(base)
     const tick = createRecords(deps)
     await tick()
+    const lastReads = deps.getKv.mock.calls.filter(([key]) => key === 'ens:last').length
     deps.load.mockClear()
     await tick()
     expect(deps.write).toHaveBeenCalledTimes(1)
+    expect(deps.load).toHaveBeenCalledTimes(1)
+    expect(deps.getKv.mock.calls.filter(([key]) => key === 'ens:last').length).toBe(lastReads)
+    expect(deps.getKv).toHaveBeenCalledWith('ens:last-round')
+  })
+
+  it('skips the write when a newer round leaves the stats unchanged, and advances ens:last-round', async () => {
+    const { deps, kv, setSnap } = fakeDeps(base)
+    const tick = createRecords(deps)
+    await tick()
+    const newest = 'r-2026-12-05T10:05Z'
+    setSnap({ ...base, newest })
+    await tick()
+    expect(deps.write).toHaveBeenCalledTimes(1)
+    expect(deps.setKv).toHaveBeenCalledTimes(3)
+    expect(deps.setKv).toHaveBeenLastCalledWith('ens:last-round', newest)
+    expect(kv.get('ens:last-round')).toBe(newest)
   })
 
   it('retries a failed write on the next run and then records the new value', async () => {
@@ -143,6 +169,23 @@ describe('startRecordsLoop', () => {
     const retries = log.warn.mock.calls.map((call) => (call[1] as { retryMs: number }).retryMs)
     expect(Math.max(...retries)).toBe(5 * 60_000)
     await stop()
+  })
+
+  it('keeps a 10 s rounds timer running while records fails and backs off', async () => {
+    vi.useFakeTimers()
+    const records = vi.fn(async () => {
+      throw new Error('boom')
+    })
+    const rounds = vi.fn(async () => {})
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    const stop = startRecordsLoop(records, log)
+    const roundsTimer = setInterval(() => void rounds(), 10_000)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    clearInterval(roundsTimer)
+    await stop()
+    expect(records).toHaveBeenCalledTimes(4)
+    expect(rounds).toHaveBeenCalledTimes(30)
+    expect(log.warn).toHaveBeenCalledTimes(4)
   })
 })
 

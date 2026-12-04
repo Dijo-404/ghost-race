@@ -1,5 +1,5 @@
 import { namehash, normalize } from 'viem/ens'
-import type { Account, Chain, PublicClient, Transport, WalletClient } from 'viem'
+import { zeroAddress, type Account, type Chain, type PublicClient, type Transport, type WalletClient } from 'viem'
 
 export const RECORD_KEY = 'ghostrace.record'
 
@@ -54,7 +54,7 @@ export async function writeRecord({
 }): Promise<`0x${string}`> {
   const ensName = normalize(name)
   const resolver = await publicClient.getEnsResolver({ name: ensName })
-  if (!resolver) throw new Error(`no resolver for ${ensName}`)
+  if (!resolver || resolver === zeroAddress) throw new Error(`no resolver for ${ensName}`)
   const hash = await walletClient.writeContract({
     account: walletClient.account,
     chain: walletClient.chain,
