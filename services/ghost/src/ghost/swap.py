@@ -43,8 +43,13 @@ class SwapClient:
             response = self._http.post(
                 self._url, json=body, headers={"x-internal-token": self._token}
             )
-        except (httpx.ConnectError, httpx.ConnectTimeout):
-            # The request never left, so settlement did not run the swap.
+        except (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.UnsupportedProtocol,
+            httpx.InvalidURL,
+        ):
+            # Rejected before the request left, so settlement did not run the swap.
             return UNREACHABLE
         except httpx.TransportError:
             # Failed after the request was sent: settlement may have run the swap.
@@ -53,6 +58,9 @@ class SwapClient:
 
 
 def _parse(response: httpx.Response) -> SwapResult:
+    # Settlement rejected the request before it could run the swap (bad token or body).
+    if response.status_code in (400, 401):
+        return UNREACHABLE
     # Settlement answered but the outcome is unclear, so the swap may have run.
     if response.status_code != 200:
         return UNKNOWN
