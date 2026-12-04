@@ -1,14 +1,21 @@
 'use client'
 
 import Link from 'next/link'
-import { useMemo, useRef, type PointerEvent } from 'react'
+import { useMemo, useRef, type MouseEvent, type PointerEvent } from 'react'
 import type { Choice, CurrentRound, HcsRef, RoundState } from '../../lib/api.types'
 import { PriceChart } from '../chart/PriceChart'
 import { countdownParts, hbarFromTinybar, sealedAgo } from './format'
 import { priceSeries, type Samples } from './state'
 import { swipeChoice } from './swipe'
 
-export type PickView = { status: 'idle' | 'sending' | 'sent' | 'failed'; message?: string; hint?: string }
+// paid: HBAR left the wallet, so this round takes no further picks.
+export type PickView = {
+  status: 'idle' | 'sending' | 'sent' | 'failed'
+  message?: string
+  hint?: string
+  paid?: boolean
+  needsWallet?: boolean
+}
 
 type Props = {
   round: CurrentRound | null
@@ -45,12 +52,15 @@ function clock(parts: { minutes: number; seconds: number } | null): string {
 
 export function RaceHome({ round, samples, nowMs, error, pick, onPick, onSit }: Props) {
   const start = useRef<{ x: number; y: number } | null>(null)
-  const open = round?.state === 'entry' && pick.status !== 'sending' && pick.status !== 'sent'
+  // A drag that ends on a target makes the browser also fire click there, so the swipe must not act twice.
+  const swiped = useRef(false)
+  const open = round?.state === 'entry' && !pick.paid && pick.status !== 'sending' && pick.status !== 'sent'
   const quotePrice = round?.openQuote?.price
   // Depends on the round and samples only, not the clock, so the chart does not redraw every tick.
   const price = useMemo(() => priceSeries(samples, round?.openQuote ?? null), [samples, round?.openQuote])
 
   function onDown(e: PointerEvent<HTMLDivElement>) {
+    swiped.current = false
     start.current = { x: e.clientX, y: e.clientY }
   }
 
@@ -59,8 +69,17 @@ export function RaceHome({ round, samples, nowMs, error, pick, onPick, onSit }: 
     start.current = null
     if (!from) return
     const choice = swipeChoice(e.clientX - from.x, e.clientY - from.y)
+    if (!choice) return
+    swiped.current = true
     if (choice === 'SIT') onSit()
-    else if (choice && open) onPick(choice)
+    else if (open) onPick(choice)
+  }
+
+  function skipSwipeClick(e: MouseEvent<HTMLElement>): boolean {
+    if (!swiped.current) return false
+    swiped.current = false
+    e.preventDefault()
+    return true
   }
 
   return (
@@ -80,13 +99,13 @@ export function RaceHome({ round, samples, nowMs, error, pick, onPick, onSit }: 
           {quotePrice && <p className="text-sm text-muted">{`Opening price ${quotePrice} USDC`}</p>}
           <p className="text-sm text-muted">{`Entry fee ${hbarFromTinybar(round.entryFeeTinybar)}`}</p>
           <div className="touch-none space-y-3" onPointerDown={onDown} onPointerUp={onUp} onPointerCancel={() => (start.current = null)}>
-            <button type="button" className={TARGET_CLASS} disabled={!open} onClick={() => onPick('UP')}>
+            <button type="button" className={TARGET_CLASS} disabled={!open} onClick={(e) => !skipSwipeClick(e) && onPick('UP')}>
               UP
             </button>
-            <button type="button" className={TARGET_CLASS} disabled={!open} onClick={() => onPick('DOWN')}>
+            <button type="button" className={TARGET_CLASS} disabled={!open} onClick={(e) => !skipSwipeClick(e) && onPick('DOWN')}>
               DOWN
             </button>
-            <Link href="/live" className={TARGET_CLASS}>
+            <Link href="/live" className={TARGET_CLASS} onClick={skipSwipeClick}>
               SIT
             </Link>
           </div>
@@ -138,6 +157,14 @@ function Status({ round, pick }: { round: CurrentRound; pick: PickView }) {
     return (
       <p role="alert" className="text-sm">
         {pick.message} {pick.hint}
+        {pick.needsWallet && (
+          <>
+            {' '}
+            <Link href="/onboarding" className="underline underline-offset-4">
+              Open onboarding
+            </Link>
+          </>
+        )}
       </p>
     )
   }

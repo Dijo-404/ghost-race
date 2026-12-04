@@ -43,8 +43,22 @@ export function priceSeries(samples: Samples | null, quote: CurrentRound['openQu
   return [{ t: Number(quote.ref.consensusTimestamp.split('.')[0]) * 1000, v: Number(quote.price) }]
 }
 
-export function playerFor(session: WalletSession | null, devAccount: string): string | null {
-  return session?.accountId || devAccount || null
+export const MOCK_PLAYER = '0.0.123456'
+
+export type PlayerDeps = {
+  session: () => WalletSession | null
+  connect: () => Promise<WalletSession>
+  walletConfigured: boolean
+  devAccount: string
+  useMock: boolean
+}
+
+// A dev account only stands in when no wallet is configured, so the body's player is the account that pays.
+export async function resolvePlayer(deps: PlayerDeps): Promise<string | null> {
+  const session = deps.session()
+  if (session) return session.accountId
+  if (deps.walletConfigured) return deps.connect().then((s) => s.accountId, () => null)
+  return deps.devAccount || (deps.useMock ? MOCK_PLAYER : null)
 }
 
 export function pickView(pick: PickState | null, round: CurrentRound | null): PickView {
@@ -53,7 +67,7 @@ export function pickView(pick: PickState | null, round: CurrentRound | null): Pi
 
 export type PickDeps = {
   payEntry: (roundId: string, body: PickRequest, onState: (s: PayState) => void) => Promise<PickResponse>
-  player: () => string | null
+  player: () => Promise<string | null>
 }
 
 const STEP_MESSAGE: Partial<Record<PayStep, string>> = {
@@ -67,23 +81,28 @@ export function createPicker(deps: PickDeps) {
   let busy = false
   return async function choose(round: CurrentRound, choice: Choice, report: (p: PickView) => void): Promise<void> {
     if (round.state !== 'entry' || busy) return
-    const player = deps.player()
-    if (!player) {
-      report({
-        status: 'failed',
-        message: 'No player account.',
-        hint: 'Connect a wallet, or set NEXT_PUBLIC_DEV_PLAYER_ACCOUNT for dev picks.',
-      })
-      return
-    }
     busy = true
-    report({ status: 'sending' })
     let failed = false
+    let paid = false
     try {
+      report({ status: 'sending' })
+      const player = await deps.player()
+      if (!player) {
+        failed = true
+        report({
+          status: 'failed',
+          message: 'No player account.',
+          hint: 'Connect a wallet, then pick again.',
+          needsWallet: true,
+        })
+        return
+      }
       await deps.payEntry(round.id, { choice, player }, (s) => {
+        // 'settling' starts only after HBAR has left the wallet, so a later failure must not allow a second payment.
+        if (s.step === 'settling') paid = true
         if (s.step === 'failed') {
           failed = true
-          report({ status: 'failed', message: s.message ?? 'Could not send your pick.' })
+          report({ status: 'failed', message: s.message ?? 'Could not send your pick.', paid })
         } else if (STEP_MESSAGE[s.step]) {
           report({ status: 'sending', message: STEP_MESSAGE[s.step] })
         }

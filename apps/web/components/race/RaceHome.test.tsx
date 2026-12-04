@@ -81,6 +81,21 @@ describe('RaceHome targets', () => {
     expect(html).toContain('Wait for the next round.')
   })
 
+  it('keeps UP and DOWN disabled after HBAR left the wallet', () => {
+    const html = render({
+      pick: { status: 'failed', message: 'The payment was sent but the API could not confirm it.', hint: 'Do not pay again.', paid: true },
+    })
+    expect(isDisabled(html, 'UP')).toBe(true)
+    expect(isDisabled(html, 'DOWN')).toBe(true)
+    expect(html).toContain('Do not pay again.')
+  })
+
+  it('links to onboarding when no wallet is connected', () => {
+    const html = render({ pick: { status: 'failed', message: 'No player account.', hint: 'Connect a wallet, then pick again.', needsWallet: true } })
+    expect(html).toContain('href="/onboarding"')
+    expect(isEnabled(html, 'UP')).toBe(true)
+  })
+
   it('shows the payment step while a paid pick is in progress', () => {
     const html = render({ pick: { status: 'sending', message: 'Confirm the payment in HashPack.' } })
     expect(html).toContain('Confirm the payment in HashPack.')

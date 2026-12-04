@@ -3,7 +3,7 @@ import { ApiError } from '../../lib/api'
 import type { CurrentRound, PickResponse, Prices } from '../../lib/api.types'
 import { payEntry, type PayState } from '../../lib/pay'
 import type { PickView } from './RaceHome'
-import { createPicker, loadRound, noticeOf, pickView, playerFor, priceSeries } from './state'
+import { createPicker, loadRound, MOCK_PLAYER, noticeOf, pickView, priceSeries, resolvePlayer } from './state'
 
 const QUOTE = {
   price: '61234.5',
@@ -98,17 +98,40 @@ describe('priceSeries', () => {
   })
 })
 
-describe('playerFor', () => {
-  it('uses the connected wallet first', () => {
-    expect(playerFor({ accountId: '0.0.1234' }, '0.0.9999')).toBe('0.0.1234')
+describe('resolvePlayer', () => {
+  const base = {
+    session: () => null,
+    connect: async () => ({ accountId: '0.0.42' }),
+    walletConfigured: false,
+    devAccount: '',
+    useMock: false,
+  }
+
+  it('uses the connected wallet first', async () => {
+    expect(await resolvePlayer({ ...base, session: () => ({ accountId: '0.0.1234' }), devAccount: '0.0.9999' })).toBe('0.0.1234')
   })
 
-  it('falls back to the dev player account without a wallet', () => {
-    expect(playerFor(null, '0.0.9999')).toBe('0.0.9999')
+  it('connects the wallet before the pick when one is configured, so the payer is the player', async () => {
+    expect(await resolvePlayer({ ...base, walletConfigured: true, devAccount: '0.0.9999' })).toBe('0.0.42')
   })
 
-  it('returns null when neither is set', () => {
-    expect(playerFor(null, '')).toBeNull()
+  it('returns null when the wallet connect fails, even with a dev account set', async () => {
+    const connect = async () => {
+      throw new Error('rejected')
+    }
+    expect(await resolvePlayer({ ...base, walletConfigured: true, connect, devAccount: '0.0.9999' })).toBeNull()
+  })
+
+  it('uses the dev player account when no wallet is configured', async () => {
+    expect(await resolvePlayer({ ...base, devAccount: '0.0.9999' })).toBe('0.0.9999')
+  })
+
+  it('uses the mock player in mock mode without a dev account', async () => {
+    expect(await resolvePlayer({ ...base, useMock: true })).toBe(MOCK_PLAYER)
+  })
+
+  it('returns null when nothing is set', async () => {
+    expect(await resolvePlayer(base)).toBeNull()
   })
 })
 
@@ -155,7 +178,7 @@ describe('createPicker', () => {
       onState({ step: 'settled', message: null })
       return { pick: { id: 'p', player: '0.0.1', choice: 'UP', paymentTx: 'tx' } }
     })
-    const choose = createPicker({ payEntry, player: () => '0.0.1' })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
     const { seen, report } = recorder()
     await choose(round(), 'UP', report)
     expect(payEntry).toHaveBeenCalledWith('r-2026-12-05T10:55Z', { choice: 'UP', player: '0.0.1' }, expect.any(Function))
@@ -169,16 +192,59 @@ describe('createPicker', () => {
 
   it('refuses to pay without a player account', async () => {
     const payEntry = vi.fn()
-    const choose = createPicker({ payEntry, player: () => null })
+    const choose = createPicker({ payEntry, player: async () => null })
     const { seen, report } = recorder()
     await choose(round(), 'DOWN', report)
     expect(payEntry).not.toHaveBeenCalled()
-    expect(seen).toEqual([expect.objectContaining({ status: 'failed', message: 'No player account.' })])
+    expect(seen.at(-1)).toEqual(expect.objectContaining({ status: 'failed', message: 'No player account.', needsWallet: true }))
+  })
+
+  it('reaches pickRound on the first tap in mock mode', async () => {
+    const pickRound = vi.fn(async (_id: string, _body: unknown, _header?: string): Promise<PickResponse> => {
+      throw apiError(402, 'UNKNOWN', 'The API returned HTTP 402.', 'Payment is required.')
+    })
+    const connectWallet = async () => {
+      throw new Error('no wallet in test')
+    }
+    const player = () =>
+      resolvePlayer({ session: () => null, connect: connectWallet, walletConfigured: false, devAccount: '', useMock: true })
+    const choose = createPicker({
+      payEntry: (id, body, onState) => payEntry(id, body, onState, { pickRound, connectWallet }),
+      player,
+    })
+    await choose(round(), 'UP', () => {})
+    expect(pickRound).toHaveBeenCalledTimes(1)
+    expect(pickRound.mock.calls[0]?.[1]).toEqual({ choice: 'UP', player: MOCK_PLAYER })
+  })
+
+  it('keeps the round locked after HBAR left the wallet and the API failed to confirm', async () => {
+    const payEntry = vi.fn(async (_id: string, _body: unknown, onState: (s: PayState) => void): Promise<PickResponse> => {
+      onState({ step: 'signing', message: null })
+      onState({ step: 'settling', message: null })
+      onState({ step: 'failed', message: 'The payment was sent but the API could not confirm it. Do not pay again.' })
+      throw new Error('unconfirmed')
+    })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(seen.at(-1)).toEqual(expect.objectContaining({ status: 'failed', paid: true }))
+    expect(payEntry).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not mark a failure before the payment as paid', async () => {
+    const payEntry = vi.fn(async (_id: string, _body: unknown, onState: (s: PayState) => void): Promise<PickResponse> => {
+      onState({ step: 'failed', message: 'You cancelled the payment in HashPack. Nothing was charged.' })
+      throw new Error('cancelled')
+    })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(seen.at(-1)?.paid).toBe(false)
   })
 
   it('does nothing outside the entry window', async () => {
     const payEntry = vi.fn()
-    const choose = createPicker({ payEntry, player: () => '0.0.1' })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
     await choose(round({ state: 'racing' }), 'UP', () => {})
     expect(payEntry).not.toHaveBeenCalled()
   })
@@ -191,7 +257,7 @@ describe('createPicker', () => {
           finish = () => resolve({ pick: { id: 'p', player: '0.0.1', choice: 'UP', paymentTx: 'tx' } })
         }),
     )
-    const choose = createPicker({ payEntry, player: () => '0.0.1' })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
     const first = choose(round(), 'UP', () => {})
     await choose(round(), 'DOWN', () => {})
     expect(payEntry).toHaveBeenCalledTimes(1)
@@ -208,11 +274,11 @@ describe('createPicker', () => {
     }
     const choose = createPicker({
       payEntry: (id, body, onState) => payEntry(id, body, onState, { pickRound }),
-      player: () => '0.0.1',
+      player: async () => '0.0.1',
     })
     const { seen, report } = recorder()
     await choose(round(), 'UP', report)
-    expect(seen.at(-1)).toEqual({ status: 'failed', message: 'The payment request was refused. Nothing was charged.' })
+    expect(seen.at(-1)).toEqual(expect.objectContaining({ status: 'failed', message: 'The payment request was refused. Nothing was charged.' }))
   })
 
   it('turns a closed entry window into a plain-words message', async () => {
@@ -221,10 +287,10 @@ describe('createPicker', () => {
     }
     const choose = createPicker({
       payEntry: (id, body, onState) => payEntry(id, body, onState, { pickRound }),
-      player: () => '0.0.1',
+      player: async () => '0.0.1',
     })
     const { seen, report } = recorder()
     await choose(round(), 'UP', report)
-    expect(seen.at(-1)).toEqual({ status: 'failed', message: 'The entry window closed. Wait for the next round.' })
+    expect(seen.at(-1)).toEqual(expect.objectContaining({ status: 'failed', message: 'The entry window closed. Wait for the next round.' }))
   })
 })

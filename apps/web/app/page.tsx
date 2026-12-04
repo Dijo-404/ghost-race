@@ -6,16 +6,23 @@ import { getCurrentRound, getPrices } from '@/lib/api'
 import type { Choice, CurrentRound, Prices } from '@/lib/api.types'
 import { env } from '@/lib/env'
 import { payEntry } from '@/lib/pay'
-import { getWalletSession } from '@/lib/wallet'
+import { connectWallet, getWalletSession } from '@/lib/wallet'
 import { RaceHome } from '@/components/race/RaceHome'
-import { createPicker, loadRound, noticeOf, pickView, playerFor, type Notice, type PickState } from '@/components/race/state'
+import { createPicker, loadRound, noticeOf, pickView, resolvePlayer, type Notice, type PickState } from '@/components/race/state'
 
 const POLL_MS = 5000
 const TICK_MS = 1000
 
 const choose = createPicker({
   payEntry,
-  player: () => playerFor(getWalletSession(), env.devPlayerAccount),
+  player: () =>
+    resolvePlayer({
+      session: getWalletSession,
+      connect: connectWallet,
+      walletConfigured: Boolean(env.walletConnectProjectId),
+      devAccount: env.devPlayerAccount,
+      useMock: env.useMock,
+    }),
 })
 
 export default function RacePage() {
