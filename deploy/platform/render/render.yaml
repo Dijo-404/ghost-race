@@ -6,13 +6,14 @@ databases:
     plan: basic-256mb
     ipAllowList: []
 
-# ghost and settlement are pserv: reachable only from services on the Render private network, never public.
+# ghost and settlement are web (public HTTPS) so GitHub Actions can check /health. Their other routes need x-internal-token.
 services:
-  - type: pserv
+  - type: web
     name: ghost
     runtime: docker
     dockerContext: .
     dockerfilePath: ./deploy/docker/ghost.Dockerfile
+    healthCheckPath: /health
     numInstances: 1
     plan: starter
     region: oregon
@@ -44,11 +45,12 @@ services:
       - key: TEAM_ACCOUNTS
         sync: false
 
-  - type: pserv
+  - type: web
     name: settlement
     runtime: docker
     dockerContext: .
     dockerfilePath: ./deploy/docker/settlement.Dockerfile
+    healthCheckPath: /health
     numInstances: 1
     plan: starter
     region: oregon
