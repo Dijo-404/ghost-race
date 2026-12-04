@@ -194,27 +194,28 @@ describe('round steps', () => {
 })
 
 describe('deadlines and restarts', () => {
-  it('commits nothing after openAt and voids ghost_paused', async () => {
-    const h = harness()
+  it('asks the ghost once after openAt, and voids through refund-needed on TOO_LATE with no publish', async () => {
+    const h = harness({ commit: async () => Promise.reject(new GhostError(409, 'TOO_LATE')) })
     await h.tickAt('10:05:00')
-    expect(h.commitCalls()).toHaveLength(0)
+    await h.tickAt('10:06:00')
+    expect(h.commitCalls()).toHaveLength(1)
     expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
     expect(h.quotesFor(ID)).toHaveLength(0)
-    expect(h.results()).toMatchObject([{ status: 'void', reason: 'ghost_paused' }])
-    expect(h.store.get(`scored:${ID}`)).toBe(true)
+    expect(h.messages()).toHaveLength(0)
+    expect(h.store.has(`scored:${ID}`)).toBe(false)
   })
 
-  it('voids a commit that TOO_LATE rejects, without a quote', async () => {
+  it('voids a commit that TOO_LATE rejects, without a quote or a publish', async () => {
     const h = harness({ commit: async () => Promise.reject(new GhostError(409, 'TOO_LATE')) })
     await h.tickAt('10:04:00')
     await h.tickAt('10:04:30')
     expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
     expect(h.quotesFor(ID)).toHaveLength(0)
     expect(h.commitCalls()).toHaveLength(1)
-    expect(h.results()).toMatchObject([{ status: 'void', reason: 'ghost_paused' }])
+    expect(h.messages()).toHaveLength(0)
   })
 
-  it('keeps retrying a 503 commit until openAt, then voids', async () => {
+  it('keeps retrying a 503 commit until openAt, then makes one last attempt and voids on failure', async () => {
     const h = harness({ commit: async () => Promise.reject(new GhostError(503, 'UPSTREAM_UNAVAILABLE')) })
     await h.tickAt('10:04:00')
     await h.tickAt('10:04:30')
@@ -222,31 +223,44 @@ describe('deadlines and restarts', () => {
     expect(h.store.has(`refund-needed:${ID}`)).toBe(false)
     await h.tickAt('10:05:00')
     expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
-    expect(h.commitCalls()).toHaveLength(2)
+    expect(h.commitCalls()).toHaveLength(3)
     await h.tickAt('10:05:30')
-    expect(h.results()).toMatchObject([{ status: 'void', reason: 'ghost_paused' }])
+    expect(h.commitCalls()).toHaveLength(3)
+    expect(h.messages()).toHaveLength(0)
   })
 
-  it('a cold start at 10:04 voids the 09:55 and 10:00 rounds whose commit can no longer land', async () => {
-    const h = harness()
+  it('a cold start at 10:04 flags the 09:55 and 10:00 rounds for refund without publishing, and asks the ghost once for each', async () => {
+    const h = harness({ commit: async (input) => (input.id === ID ? {} : Promise.reject(new GhostError(409, 'TOO_LATE'))) })
     await h.tickAt('10:04:00')
     expect(h.store.get('refund-needed:r-2026-12-05T10:00Z')).toEqual({ reason: 'ghost_paused' })
     expect(h.store.get('refund-needed:r-2026-12-05T09:55Z')).toEqual({ reason: 'ghost_paused' })
-    expect(h.commitCalls('r-2026-12-05T10:00Z' as RaceId)).toHaveLength(0)
+    expect(h.commitCalls('r-2026-12-05T10:00Z' as RaceId)).toHaveLength(1)
     expect(h.quotesFor('r-2026-12-05T10:00Z' as RaceId)).toHaveLength(0)
     expect(h.commitCalls()).toHaveLength(1)
+    expect(h.messages()).toHaveLength(0)
   })
 
-  it('a cold start at 10:12 takes no commit, quote or reveal for the 10:05 round, and voids it once', async () => {
-    const h = harness()
+  it('a cold start at 10:12 flags the 10:05 round for refund, takes no quote or reveal, and publishes nothing', async () => {
+    const h = harness({ commit: async () => Promise.reject(new GhostError(409, 'TOO_LATE')) })
     await h.tickAt('10:12:00')
-    expect(h.commitCalls()).toHaveLength(0)
-    expect(h.messages()).toMatchObject([{ type: 'result', status: 'void', reason: 'ghost_paused' }])
+    expect(h.commitCalls()).toHaveLength(1)
     expect(h.quote).not.toHaveBeenCalled()
     expect(h.revealCalls()).toHaveLength(0)
     expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
     await h.tickAt('10:12:30')
-    expect(h.results()).toHaveLength(1)
+    expect(h.messages()).toHaveLength(0)
+  })
+
+  it('a commit that landed while its record write failed is not voided after openAt', async () => {
+    const h = harness()
+    h.failNextWriteIf((key, value) => key === `round:${ID}` && (value as { commit?: boolean }).commit === true)
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:05:00')
+    expect(h.commitCalls()).toHaveLength(2)
+    expect(h.store.get(`round:${ID}`)).toMatchObject({ commit: true })
+    expect(h.store.has(`refund-needed:${ID}`)).toBe(false)
+    expect(h.store.has(`scored:${ID}`)).toBe(false)
+    expect(h.quotesFor(ID)).toMatchObject([{ phase: 'open' }])
   })
 
   it('a restart at 10:11 with commit recorded takes no open or close quote, and reveals once', async () => {
@@ -276,7 +290,8 @@ describe('deadlines and restarts', () => {
     expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'quote_unavailable' })
     await h.tickAt('10:05:01')
     await h.tickAt('10:10:00')
-    expect(h.quote).toHaveBeenCalledTimes(1)
+    // One failing open quote for ID, plus the next round's open quote at 10:10.
+    expect(h.quote).toHaveBeenCalledTimes(2)
     expect(h.messages()).toHaveLength(0)
     expect(h.revealCalls()).toHaveLength(1)
   })
@@ -302,19 +317,20 @@ describe('failure paths', () => {
     await h.tickAt('10:04:00')
     await h.tickAt('10:05:00')
     for (const hms of ['10:06:00', '10:07:00', '10:08:00', '10:10:00', '10:21:00']) await h.tickAt(hms)
-    expect(h.quote).toHaveBeenCalledTimes(1)
+    // One failing open quote for ID, plus the next round's open quote at 10:10.
+    expect(h.quote).toHaveBeenCalledTimes(2)
     expect(h.messages()).toHaveLength(0)
   })
 
-  it('voids with ghost_paused on a 423 commit, publishing one result, with no quote and no reveal', async () => {
+  it('voids through refund-needed on a 423 commit, publishing nothing, with no quote and no reveal', async () => {
     const h = harness({ commit: async () => Promise.reject(new GhostError(423, 'GHOST_PAUSED')) })
     await h.tickAt('10:04:00')
     await h.tickAt('10:05:00')
     await h.tickAt('10:10:00')
     await h.tickAt('10:30:00')
     expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
-    expect(h.store.get(`scored:${ID}`)).toBe(true)
-    expect(h.messages()).toEqual([{ v: 1, type: 'result', id: ID, status: 'void', reason: 'ghost_paused' }])
+    expect(h.store.has(`scored:${ID}`)).toBe(false)
+    expect(h.messages()).toHaveLength(0)
     expect(h.quotesFor(ID)).toHaveLength(0)
     expect(h.revealCalls()).toHaveLength(0)
     expect(h.commitCalls()).toHaveLength(1)
@@ -395,7 +411,8 @@ describe('reveal retries and quote replays', () => {
     expect(h.store.get(`round:${ID}`)).toMatchObject({ open: { quoteId: 'q1', amountOut: '3412550000' } })
     await h.tickAt('10:10:00')
     expect(h.quotesFor(ID).filter((m) => m.type === 'quote' && m.phase === 'close')).toHaveLength(1)
-    expect(h.quote).toHaveBeenCalledTimes(2)
+    // ID open, ID close, and the next round's open at 10:10.
+    expect(h.quote).toHaveBeenCalledTimes(3)
   })
 })
 

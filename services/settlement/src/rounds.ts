@@ -4,7 +4,6 @@ import type { Message, RaceId, VoidReason } from '@ghost/protocol/types'
 import { GhostError, type GhostClient } from './ghostclient.js'
 import type { HcsPublisher } from './hcs.js'
 import type { Logger } from './log.js'
-import { buildVoidResult } from './scoring.js'
 import type { Quote, UniswapClient } from './uniswap.js'
 
 export const TICK_MS = 1000
@@ -52,7 +51,6 @@ export type Lease = Pick<PoolClient, 'on' | 'release'>
 const iso = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z')
 const key = (id: RaceId) => `round:${id}`
 const refundKey = (id: RaceId) => `refund-needed:${id}`
-const scoredKey = (id: RaceId) => `scored:${id}`
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export function roundIdAt(date: Date): RaceId {
@@ -105,12 +103,6 @@ export function createRounds(deps: RoundDeps) {
     await patch(id, { voided: reason })
   }
 
-  // Only for a round the indexer has no row for (no commit landed), so the results job never scores it.
-  async function publishPaused(id: RaceId): Promise<void> {
-    await hcs.publish('rounds', buildVoidResult({ id, reason: 'ghost_paused', picks: [] }).result)
-    await kv.set(scoredKey(id), true)
-  }
-
   // Detached so a slow reveal (swap plus retries) never delays commits or quotes.
   function startReveal(id: RaceId): void {
     if (revealing.has(id)) return
@@ -132,21 +124,14 @@ export function createRounds(deps: RoundDeps) {
       const voided = needed?.reason ?? state.voided
       const now = clock().getTime()
 
-      if (voided === 'ghost_paused' && !(await kv.get(scoredKey(id)))) {
-        await publishPaused(id)
-        continue
-      }
-
       if (!voided && !state.commit) {
         if (now < times.commitAt.getTime()) return
-        if (now >= times.openAt.getTime()) {
-          await voidRound(id, 'ghost_paused')
-          continue
-        }
         try {
           await ghost.commit({ game: 'race', id, opensAt: iso(times.openAt), closesAt: iso(times.closeAt) })
         } catch (err) {
-          if (err instanceof GhostError && (err.status === 423 || err.code === 'TOO_LATE')) {
+          // After openAt a failed commit may still have landed with picks, so void it for the results job to refund.
+          const refused = err instanceof GhostError && (err.status === 423 || err.code === 'TOO_LATE')
+          if (refused || now >= times.openAt.getTime()) {
             await voidRound(id, 'ghost_paused')
             continue
           }
