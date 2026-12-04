@@ -11,6 +11,7 @@ from ghost.config import Settings, get_settings
 from ghost.db import init_schema, make_engine, secrets
 from ghost.hcs import FakeHcs, HcsError, get_publisher
 from ghost.prices import FakePriceClient, Sample, get_prices
+from ghost.routes import rounds
 from ghost.routes.rounds import get_model, get_now
 from ghost.seal import commitment_of
 from ghost.swap import SwapClient, SwapResult, get_swap_client
@@ -40,8 +41,14 @@ class FlakyHcs(FakeHcs):
     def __init__(self) -> None:
         super().__init__()
         self.fail_next = False
+        self.hold: threading.Event | None = None
+        self.publishes = 0
 
     def publish(self, topic_id, body):
+        self.publishes += 1
+        if self.hold is not None:
+            hold, self.hold = self.hold, None
+            hold.wait(5)
         if self.fail_next:
             self.fail_next = False
             raise HcsError("network down")
@@ -62,6 +69,37 @@ class FakeSwap:
             self.entered.set()
             self.release.wait(5)
         return self.result
+
+
+class LockGate:
+    # Sets `waiting` when the second request reaches the round lock, just before it blocks on it.
+    def __init__(self) -> None:
+        self.requests = 0
+        self.waiting = threading.Event()
+        self._guard = threading.Lock()
+        self._real = rounds._round_lock
+
+    def __call__(self, round_id: str) -> "GatedLock":
+        return GatedLock(self._real(round_id), self)
+
+    def arrive(self) -> None:
+        with self._guard:
+            self.requests += 1
+            if self.requests == 2:
+                self.waiting.set()
+
+
+class GatedLock:
+    def __init__(self, lock: threading.Lock, gate: LockGate) -> None:
+        self._lock = lock
+        self._gate = gate
+
+    def __enter__(self) -> None:
+        self._gate.arrive()
+        self._lock.acquire()
+
+    def __exit__(self, *exc) -> None:
+        self._lock.release()
 
 
 class StubModel:
@@ -153,8 +191,12 @@ def test_failed_publish_is_republished_with_stored_plan() -> None:
     assert rig.vault.get(ROUND).salt == stored.salt
 
 
-def test_concurrent_commits_publish_once() -> None:
+def test_concurrent_commits_publish_once(monkeypatch) -> None:
     rig = Rig()
+    gate = LockGate()
+    monkeypatch.setattr(rounds, "_round_lock", gate)
+    hold = threading.Event()
+    rig.hcs.hold = hold
     results = []
 
     def call():
@@ -163,6 +205,10 @@ def test_concurrent_commits_publish_once() -> None:
     threads = [threading.Thread(target=call) for _ in range(2)]
     for thread in threads:
         thread.start()
+    assert gate.waiting.wait(5)
+    threads[1].join(0.2)
+    assert rig.hcs.publishes == 1
+    hold.set()
     for thread in threads:
         thread.join()
     assert [r.status_code for r in results] == [200, 200]
@@ -294,11 +340,13 @@ def test_sequential_reveals_swap_once() -> None:
     assert len(rig.commit_topic()) == 2
 
 
-def test_concurrent_reveals_swap_once_while_swap_blocks() -> None:
+def test_concurrent_reveals_swap_once_while_swap_blocks(monkeypatch) -> None:
     rig = Rig()
     rig.commit()
     rig.clock.now = AFTER_CLOSE
     rig.swap.block = True
+    gate = LockGate()
+    monkeypatch.setattr(rounds, "_round_lock", gate)
     results = []
 
     def call():
@@ -309,6 +357,9 @@ def test_concurrent_reveals_swap_once_while_swap_blocks() -> None:
     assert rig.swap.entered.wait(5)
     second = threading.Thread(target=call)
     second.start()
+    assert gate.waiting.wait(5)
+    second.join(0.2)
+    assert rig.swap.calls == 1
     rig.swap.release.set()
     first.join()
     second.join()
@@ -409,12 +460,12 @@ def test_attempt_without_result_is_swap_outcome_unknown() -> None:
     assert rig.swap.calls == 0
 
 
-def test_empty_swap_answer_stores_no_swap_result() -> None:
+def test_empty_swap_answer_is_swap_outcome_unknown() -> None:
     rig = Rig()
     rig.swap.result = SwapResult(None, None, False)
     rig.commit()
     rig.clock.now = AFTER_CLOSE
-    assert rig.reveal().json()["swapError"] == "no_swap_result"
+    assert rig.reveal().json()["swapError"] == "swap_outcome_unknown"
 
 
 def test_reveal_without_token_is_401() -> None:
@@ -432,18 +483,21 @@ def test_swap_client_rejects_non_200_as_unknown() -> None:
     assert client.execute(ROUND, "UP", 4.0, 50) == SwapResult(None, "swap_outcome_unknown", False)
 
 
+TX = "0x" + "ab" * 32
+
+
 def test_swap_client_parses_answer_and_sends_token() -> None:
     seen = {}
 
     def answer(request: httpx.Request) -> httpx.Response:
         seen["token"] = request.headers["x-internal-token"]
         seen["body"] = request.read().decode()
-        return httpx.Response(200, json={"swapTx": "0xdef", "error": None, "vetoed": False})
+        return httpx.Response(200, json={"swapTx": TX, "error": None, "vetoed": False})
 
     client = SwapClient(
         "http://settlement.test/", TOKEN, httpx.Client(transport=httpx.MockTransport(answer))
     )
-    assert client.execute(ROUND, "DOWN", 2.5, 40) == SwapResult("0xdef", None, False)
+    assert client.execute(ROUND, "DOWN", 2.5, 40) == SwapResult(TX, None, False)
     assert seen["token"] == TOKEN
     assert '"dir":"DOWN"' in seen["body"]
 
@@ -455,3 +509,44 @@ def test_swap_client_rejects_malformed_answer() -> None:
         httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={}))),
     )
     assert client.execute(ROUND, "UP", 4.0, 50).error == "swap_outcome_unknown"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"swapTx": None, "error": "x" * 900, "vetoed": True},
+        {"swapTx": None, "error": "Over Cap", "vetoed": True},
+        {"swapTx": None, "error": "a" * 65, "vetoed": True},
+        {"swapTx": "0x" + "ab" * 31, "error": None, "vetoed": False},
+        {"swapTx": "0x" + "zz" * 32, "error": None, "vetoed": False},
+        {"swapTx": None, "error": None, "vetoed": False},
+    ],
+)
+def test_swap_client_rejects_unsafe_answer_as_unknown(answer: dict) -> None:
+    client = SwapClient(
+        "http://settlement.test",
+        TOKEN,
+        httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=answer))),
+    )
+    assert client.execute(ROUND, "UP", 4.0, 50) == SwapResult(None, "swap_outcome_unknown", False)
+
+
+@pytest.mark.parametrize(
+    "exc, code",
+    [
+        (httpx.ConnectError, "settlement_unreachable"),
+        (httpx.ConnectTimeout, "settlement_unreachable"),
+        (httpx.ReadTimeout, "swap_outcome_unknown"),
+        (httpx.ReadError, "swap_outcome_unknown"),
+        (httpx.WriteError, "swap_outcome_unknown"),
+        (httpx.RemoteProtocolError, "swap_outcome_unknown"),
+    ],
+)
+def test_swap_client_transport_failure_code(exc: type[httpx.TransportError], code: str) -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise exc("failed", request=request)
+
+    client = SwapClient(
+        "http://settlement.test", TOKEN, httpx.Client(transport=httpx.MockTransport(fail))
+    )
+    assert client.execute(ROUND, "UP", 4.0, 50) == SwapResult(None, code, False)
