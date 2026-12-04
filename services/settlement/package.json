@@ -20,8 +20,10 @@
   "dependencies": {
     "@ghost/protocol": "*",
     "@ghost/store": "*",
+    "@hashgraph/sdk": "^2.81.0",
     "express": "^5.3.0",
     "pg": "^8.23.1",
+    "viem": "^2.58.8",
     "zod": "^4.6.7"
   }
 }

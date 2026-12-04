@@ -27,6 +27,11 @@ const schema = z.object({
         .filter(Boolean),
     ),
   ENS_NAME: z.string().default('ghost.localhost'),
+  HEDERA_NETWORK: z.enum(['testnet', 'mainnet', 'previewnet']).default('testnet'),
+  X402_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
 });
 
 export type Config = z.infer<typeof schema>;

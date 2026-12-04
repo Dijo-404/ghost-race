@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     settlement_url: str = "http://localhost:8002"
     internal_token: str = ""
     ghost_paused: bool = False
+    entry_fee_tinybar: str = "50000000"
+    fortune_fee_tinybar: str = "100000000"
+    max_swap_usd: float = 5.0
+    max_daily_usd: float = 50.0
+    team_accounts: str = ""
+    fortune_llm: bool = False
     seal_lead_seconds: int = 60
     entry_window_seconds: int = 60
     round_seconds: int = 300

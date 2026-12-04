@@ -36,6 +36,9 @@ export const configSchema = z.object({
   ENS_HOT_KEY: text,
   ENS_OWNER_KEY: text,
 
+  ENTRY_FEE_TINYBAR: z.string().regex(/^\d+$/).default('50000000'),
+  FORTUNE_FEE_TINYBAR: z.string().regex(/^\d+$/).default('100000000'),
+
   MAX_SWAP_USD: z.coerce.number().nonnegative().default(5),
   MAX_DAILY_USD: z.coerce.number().nonnegative().default(50),
   GHOST_PAUSED: flag,

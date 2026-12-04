@@ -4,6 +4,10 @@ export type Env = {
   ensName: string
   sepoliaRpcUrl: string
   walletConnectProjectId: string
+  useMock: boolean
+  mockRoundState: string
+  devPlayerAccount: string
+  payerMode: 'wallet' | 'server'
 }
 
 export type PublicEnv = {
@@ -12,6 +16,10 @@ export type PublicEnv = {
   NEXT_PUBLIC_ENS_NAME?: string
   NEXT_PUBLIC_SEPOLIA_RPC_URL?: string
   NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID?: string
+  NEXT_PUBLIC_USE_MOCK?: string
+  NEXT_PUBLIC_MOCK_ROUND_STATE?: string
+  NEXT_PUBLIC_DEV_PLAYER_ACCOUNT?: string
+  NEXT_PUBLIC_PAYER_MODE?: string
 }
 
 const DEFAULTS: Env = {
@@ -20,6 +28,10 @@ const DEFAULTS: Env = {
   ensName: '',
   sepoliaRpcUrl: '',
   walletConnectProjectId: '',
+  useMock: false,
+  mockRoundState: 'entry',
+  devPlayerAccount: '',
+  payerMode: 'wallet',
 }
 
 export function readEnv(source: PublicEnv): Env {
@@ -30,6 +42,10 @@ export function readEnv(source: PublicEnv): Env {
     sepoliaRpcUrl: source.NEXT_PUBLIC_SEPOLIA_RPC_URL || DEFAULTS.sepoliaRpcUrl,
     walletConnectProjectId:
       source.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || DEFAULTS.walletConnectProjectId,
+    useMock: source.NEXT_PUBLIC_USE_MOCK === 'true',
+    mockRoundState: source.NEXT_PUBLIC_MOCK_ROUND_STATE || DEFAULTS.mockRoundState,
+    devPlayerAccount: source.NEXT_PUBLIC_DEV_PLAYER_ACCOUNT || DEFAULTS.devPlayerAccount,
+    payerMode: source.NEXT_PUBLIC_PAYER_MODE === 'server' ? 'server' : 'wallet',
   }
 }
 
@@ -40,4 +56,8 @@ export const env: Env = readEnv({
   NEXT_PUBLIC_ENS_NAME: process.env.NEXT_PUBLIC_ENS_NAME,
   NEXT_PUBLIC_SEPOLIA_RPC_URL: process.env.NEXT_PUBLIC_SEPOLIA_RPC_URL,
   NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID,
+  NEXT_PUBLIC_USE_MOCK: process.env.NEXT_PUBLIC_USE_MOCK,
+  NEXT_PUBLIC_MOCK_ROUND_STATE: process.env.NEXT_PUBLIC_MOCK_ROUND_STATE,
+  NEXT_PUBLIC_DEV_PLAYER_ACCOUNT: process.env.NEXT_PUBLIC_DEV_PLAYER_ACCOUNT,
+  NEXT_PUBLIC_PAYER_MODE: process.env.NEXT_PUBLIC_PAYER_MODE,
 })

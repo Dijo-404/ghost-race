@@ -6,8 +6,12 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.1",
+    "hiero-sdk-python>=0.3.0",
     "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.4",
+    "rfc8785>=0.1.4",
+    "sqlalchemy>=2",
     "uvicorn>=0.55.0",
 ]
 
