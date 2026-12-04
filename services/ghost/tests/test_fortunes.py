@@ -84,12 +84,18 @@ def settings() -> Settings:
 
 @pytest.fixture
 def make_rig(settings: Settings):
-    def build(p_up: float = 0.7, paused: bool = False) -> Rig:
+    def build(
+        p_up: float = 0.7,
+        paused: bool = False,
+        real_claim: bool = False,
+        samples: list[Sample] | None = None,
+    ) -> Rig:
         engine = make_engine("sqlite:///:memory:")
         init_schema(engine)
         vault, hcs, clock = Vault(engine), FlakyHcs(), Clock()
         prices = FakePriceClient(
-            [
+            samples
+            or [
                 Sample("2026-12-05T10:05:00Z", Decimal("3400.00"), "q1"),
                 Sample("2026-12-05T10:07:00Z", Decimal("3412.55"), "q2"),
             ]
@@ -100,7 +106,8 @@ def make_rig(settings: Settings):
         app.dependency_overrides[get_vault] = lambda: vault
         app.dependency_overrides[get_publisher] = lambda: hcs
         app.dependency_overrides[get_model] = lambda: FakeModel(p_up)
-        app.dependency_overrides[get_claim_builder] = lambda: fake_claim
+        if not real_claim:
+            app.dependency_overrides[get_claim_builder] = lambda: fake_claim
         app.dependency_overrides[get_now] = lambda: clock.now
         app.dependency_overrides[get_prices] = lambda: prices
         return Rig(TestClient(app), vault, hcs, clock, prices)
@@ -176,11 +183,58 @@ def test_failed_publish_leaves_row_without_commit_then_republishes(rig: Rig) -> 
 
 
 @pytest.mark.parametrize("p_up", [0.0, 1.0])
-def test_extreme_p_up_still_seals(make_rig, p_up: float) -> None:
-    rig = make_rig(p_up=p_up)
+def test_extreme_p_up_seals_real_claim_and_reveal_verifies(make_rig, p_up: float) -> None:
+    rig = make_rig(p_up=p_up, real_claim=True)
     response = seal(rig)
     assert response.status_code == 200
-    assert len(commit_bodies(rig.hcs)) == 1
+    assert response.json()["deadline"] == (NOW + timedelta(seconds=86400)).strftime(STAMP)
+    commits = commit_bodies(rig.hcs)
+    assert len(commits) == 1
+    rig.clock.now = NOW + timedelta(seconds=86400)
+    revealed = reveal(rig).json()
+    assert commitment_of(revealed["plan"], revealed["salt"]) == commits[0]["commitment"]
+
+
+def test_nonpositive_price_is_503_and_writes_nothing(make_rig) -> None:
+    rig = make_rig(
+        real_claim=True,
+        samples=[
+            Sample("2026-12-05T10:05:00Z", Decimal("3400.00"), "q1"),
+            Sample("2026-12-05T10:07:00Z", Decimal("0"), "q2"),
+        ],
+    )
+    response = seal(rig)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+    assert rig.vault.get(FORTUNE) is None
+    assert rig.hcs.messages(COMMITS) == []
+
+
+def test_retry_after_deadline_is_503_and_publishes_nothing(make_rig) -> None:
+    rig = make_rig(real_claim=True)
+    rig.hcs.fail_next = True
+    assert seal(rig, seal_body(horizonSeconds=600)).status_code == 503
+    rig.clock.now = NOW + timedelta(seconds=900)
+    response = seal(rig, seal_body(horizonSeconds=600))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+    assert rig.vault.get(FORTUNE).commit_seq is None
+    assert commit_bodies(rig.hcs) == []
+
+
+def test_retry_before_deadline_republishes_original_window(make_rig) -> None:
+    rig = make_rig(real_claim=True)
+    rig.hcs.fail_next = True
+    assert seal(rig, seal_body(horizonSeconds=600)).status_code == 503
+    rig.clock.now = NOW + timedelta(seconds=300)
+    response = seal(rig, seal_body(horizonSeconds=600))
+    assert response.status_code == 200
+    commit = commit_bodies(rig.hcs)[0]
+    assert commit["opensAt"] == NOW.strftime(STAMP)
+    assert commit["closesAt"] == response.json()["deadline"]
+    opens = datetime.strptime(commit["opensAt"], STAMP)
+    closes = datetime.strptime(commit["closesAt"], STAMP)
+    assert closes - opens == timedelta(seconds=600)
 
 
 def test_response_hides_claim_and_salt(rig: Rig) -> None:
@@ -193,7 +247,8 @@ def test_response_hides_claim_and_salt(rig: Rig) -> None:
 
 
 @pytest.mark.parametrize("horizon", [600, 86400])
-def test_deadline_is_opens_plus_horizon(rig: Rig, horizon: int) -> None:
+def test_deadline_is_opens_plus_horizon(make_rig, horizon: int) -> None:
+    rig = make_rig(real_claim=True)
     response = seal(rig, seal_body(horizonSeconds=horizon))
     assert response.status_code == 200
     assert response.json()["deadline"] == (NOW + timedelta(seconds=horizon)).strftime(STAMP)

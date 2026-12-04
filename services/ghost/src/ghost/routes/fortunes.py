@@ -2,7 +2,7 @@ import json
 import re
 import threading
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -85,7 +85,10 @@ def _new_row(
         p_up = model.predict_p_up(samples)
     except ValueError as exc:
         raise ApiError(503, "UPSTREAM_UNAVAILABLE", "prices unavailable") from exc
-    claim = build_claim(samples[-1].price, p_up, horizon, now)
+    try:
+        claim = build_claim(samples[-1].price, p_up, horizon, now)
+    except ValueError as exc:
+        raise ApiError(503, "UPSTREAM_UNAVAILABLE", "prices unavailable") from exc
     rec, _ = vault.put_if_absent(
         SecretRecord(
             id=fortune_id,
@@ -148,6 +151,11 @@ def seal(
         plan = json.loads(rec.plan_json)
         if not settings.ens_name:
             raise ApiError(500, "INTERNAL", "ENS_NAME is not configured")
+        deadline = datetime.fromisoformat(plan["deadline"])
+        if now >= deadline:
+            raise ApiError(503, "UPSTREAM_UNAVAILABLE", "commit window has closed")
+        # shortcut: opensAt = deadline - horizon until #10 stores it
+        opens_at = deadline - timedelta(seconds=body.horizonSeconds)
         published = _publish(
             publisher,
             settings.topic_commits,
@@ -158,7 +166,7 @@ def seal(
                 "id": body.id,
                 "ghost": settings.ens_name,
                 "commitment": commitment_of(plan, rec.salt),
-                "opensAt": now.strftime(STAMP),
+                "opensAt": opens_at.strftime(STAMP),
                 "closesAt": plan["deadline"],
             },
         )
