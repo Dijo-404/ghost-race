@@ -13,8 +13,8 @@ Rules that apply to every host:
 
 | Service | Dockerfile | Health path | Port | Instances |
 | --- | --- | --- | --- | --- |
-| ghost (private) | `deploy/docker/ghost.Dockerfile` | `/health`, checked from the api shell | 8001 | 1 |
-| settlement (private) | `deploy/docker/settlement.Dockerfile` | `/health`, checked from the api shell | 8002 | 1, no autoscaling |
+| ghost | `deploy/docker/ghost.Dockerfile` | `/health` (Render health check, uptime.yml) | 8001 | 1 |
+| settlement | `deploy/docker/settlement.Dockerfile` | `/health` (Render health check, uptime.yml) | 8002 | 1, no autoscaling |
 | api | `deploy/docker/api.Dockerfile` | `/api/health` | 8003 | 1 |
 | web | Vercel, Next.js | `/` | n/a | Vercel managed |
 
@@ -30,13 +30,13 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | --- | --- | --- | --- | --- | --- | --- |
 | `API_PORT` | - | - | optional | - | - | api host (`PORT` in Blueprint) |
 | `API_PUBLIC_URL` | - | - | - | - | required | operator shell for ENS setup; public https URL of api, no `/api` suffix |
-| `API_URL` | - | - | - | - | required | operator shell for scripts; GitHub repository variable for `uptime.yml`; api public URL |
+| `API_URL` | - | - | - | - | optional | operator shell for scripts (default `http://localhost:8003`; `e2e` requires it); GitHub repository variable for `uptime.yml`; api public URL |
 | `CORS_ORIGIN` | - | - | required | - | - | api host: the Vercel URL |
 | `DATABASE_URL` | - | required | required | - | - | Blueprint `fromDatabase` (`ghost_race`) |
 | `DEMO_PAYER_ENABLED` | - | - | optional | - | - | api host; `false` in production |
-| `ENS_HOT_KEY` | - | required | - | - | - | settlement host secret |
-| `ENS_NAME` | required | required | required | - | - | ghost, settlement, api hosts |
-| `ENS_OWNER_KEY` | - | empty | - | - | - | never on a host; setup only, kept offline |
+| `ENS_HOT_KEY` | - | required | - | - | required | settlement host secret; operator shell for ENS and negative setup |
+| `ENS_NAME` | required | required | required | - | required | ghost, settlement, api hosts; operator shell for the negative demo (required) and live report (optional) |
+| `ENS_OWNER_KEY` | - | empty | - | - | required | never on a host; setup only, kept offline; operator shell for ENS setup |
 | `ENS_PARENT` | - | - | - | - | required | operator shell for ENS setup only; ENS parent name |
 | `ENS_SCOPE_MECHANISM` | - | - | - | - | required | operator shell for ENS setup only; `per-key` or `per-type` |
 | `ENTRY_FEE_TINYBAR` | optional | optional | optional | - | optional | ghost, settlement, api hosts |
@@ -52,7 +52,7 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `GHOST_PAUSED` | optional | optional | - | - | - | ghost and settlement hosts; kill switch |
 | `GHOST_PRIVATE_KEY` | required | - | - | - | required | ghost host secret |
 | `GHOST_TEST_DATABASE_URL` | - | - | - | - | - | local test runs only |
-| `GHOST_URL` | optional | required | required | - | required | each host's own internal URL; GitHub repository variable for `uptime.yml` (public URL, see open decision) |
+| `GHOST_URL` | optional | required | required | - | required | each host's own internal URL; GitHub repository variable for `uptime.yml` (public URL) |
 | `HEDERA_NETWORK` | optional | optional | optional | - | optional | Blueprint (`testnet`) |
 | `INTERNAL_TOKEN` | required | required | required | - | - | ghost, settlement, api hosts; same value on all three |
 | `MAX_DAILY_USD` | optional | optional | - | - | - | ghost and settlement hosts |
@@ -75,9 +75,9 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `QUOTE_CHAIN_ID` | - | optional | - | - | optional | settlement host |
 | `ROUND_SECONDS` | optional | optional | - | - | optional | ghost, settlement hosts |
 | `SEAL_LEAD_SECONDS` | optional | optional | - | - | - | ghost, settlement hosts |
-| `SEPOLIA_RPC_URL` | - | required | - | - | - | settlement host secret |
+| `SEPOLIA_RPC_URL` | - | required | - | - | required | settlement host secret; operator shell for ENS and negative setup |
 | `SETTLEMENT_PORT` | - | optional | - | - | - | settlement host (`PORT` in Blueprint) |
-| `SETTLEMENT_URL` | required | - | required | - | required | ghost and api hosts; GitHub repository variable for `uptime.yml` (public URL, see open decision) |
+| `SETTLEMENT_URL` | required | - | required | - | required | ghost and api hosts; GitHub repository variable for `uptime.yml` (public URL) |
 | `SWAP_CHAIN_ID` | - | optional | - | - | optional | settlement host |
 | `TEAM_ACCOUNTS` | required | required | required | - | optional | ghost, settlement, api hosts; team wallets excluded from revenue |
 | `TOPIC_COMMITS` | required | required | required | - | required | ghost, settlement, api hosts; GitHub repository variable for `uptime.yml` |
@@ -108,14 +108,9 @@ Human step. The Blueprint is not validated by this repo, so check it on first de
 1. In Render, create a Blueprint from this repo and set the Blueprint file path to `deploy/platform/render/render.yaml`.
 2. Enter every `sync: false` value in the dashboard. Use the matrix above to choose the value for each name.
 3. Create the `ghost_vault` database (see Postgres) and set `GHOST_DATABASE_URL` on ghost.
-4. Confirm ghost and settlement are private services (no public URL) and all three show one instance.
+4. Confirm ghost and settlement show a public URL, a passing `/health` check, and one instance each.
 
-**Open decision (blocks #61).** ghost and settlement are private (`pserv`), so they have no public URL and no Render health check. `.github/workflows/uptime.yml` (#61) runs on GitHub Actions and requests `${GHOST_URL}/health` and `${SETTLEMENT_URL}/health` from outside Render, so those requests cannot reach private services and the watch job fails every 5 minutes until this is resolved. Options:
-
-1. Make ghost and settlement `web` services with `healthCheckPath: /health`. Their other routes already require `x-internal-token`.
-2. Keep them private and change #61 so a public route (for example on api) reports their health.
-
-Not decided. The team owner picks one; the choice must then be written here and on #60 and #61. Spec "Deployment" says "with health checks", which option 2 does not satisfy on the Render side.
+**Health decision (#60, #61).** ghost and settlement are `web` services with `healthCheckPath: /health` in the Blueprint. Render checks `/health` on each deploy, and `.github/workflows/uptime.yml` checks `${GHOST_URL}/health` and `${SETTLEMENT_URL}/health` from GitHub Actions. This gives both services a public HTTPS URL. Only `/health` is public: ghost and settlement mount every other route behind `x-internal-token`. The alternative, a private `pserv` with no health check, cannot satisfy the spec's "with health checks" or the external uptime checks.
 
 ## Vercel setup
 
@@ -135,17 +130,15 @@ Order matters: each service needs the ones before it.
 4. api: deploy with `X402_ENABLED=true`, then smoke check.
 5. web: deploy on Vercel, then open the app and load a round.
 
-Smoke checks. ghost and settlement are private, so they have no public URL and cannot be curled from outside. Run their checks from a Render shell on api, using the private hostnames (confirm each name in the Render dashboard on first deploy):
+Smoke checks, from anywhere:
 
 ```bash
-# in the api shell
-curl -fsS http://ghost:8001/health
-curl -fsS http://settlement:8002/health
-# from anywhere
+curl -fsS https://<ghost-host>/health
+curl -fsS https://<settlement-host>/health
 curl -fsS https://<api-host>/api/health
 ```
 
-Each must return 200. The api body should show `"ok":true`. Private services have no Render health check (`healthCheckPath` is web-only), so a failed deploy is caught by these checks, not by Render.
+Each must return 200. The api body should show `"ok":true`. Render uses the `/health` check to decide whether a deploy is live, and uptime.yml repeats these checks every 5 minutes.
 
 Pausing: set `GHOST_PAUSED` to `true` on ghost and settlement in the dashboards and restart both. The ghost stops new commits and swaps, and rounds still settle on quotes. Set it back to `false` to resume.
 
