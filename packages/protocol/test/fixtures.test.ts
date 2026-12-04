@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { build } from '../fixtures/build.mjs'
+import { parseMessage } from '../src/messages.js'
 
 const fixtures = new URL('../fixtures/', import.meta.url)
 const vectors = JSON.parse(readFileSync(new URL('../../../docs/test-vectors.json', import.meta.url), 'utf8')) as {
@@ -112,6 +113,7 @@ describe('fixture set', () => {
           expect(bytes.toString('base64'), n).toBe(m.message)
           expect(bytes.length, n).toBeLessThanOrEqual(1024)
           expect(JSON.parse(bytes.toString('utf8')).v, n).toBe(1)
+          expect(parseMessage(new Uint8Array(bytes)).ok, n).toBe(true)
         }
       }
     }
