@@ -1,9 +1,14 @@
+import { commitmentOf } from './hash.js'
+import { brierScore, evaluateClaim, isFlat, moveBps, priceOf, sideCorrect } from './score.js'
 import type {
   CommitMessage,
   Dir,
+  FortunePlan,
   GameId,
   HcsRef,
   QuoteMessage,
+  RacePlan,
+  RaceRevealMessage,
   ResultMessage,
   RevealMessage,
 } from './types.js'
@@ -54,6 +59,165 @@ export interface VerifyReport {
   rules: RuleResult[]
 }
 
-export function verifyRound(input: VerifyInput): Promise<VerifyReport> {
-  throw new Error('not implemented')
+const SALT = /^[0-9a-f]{64}$/
+const CONSENSUS = /^(\d+)\.(\d{9})$/
+
+function consensusNs(ts: string): bigint {
+  const m = CONSENSUS.exec(ts)
+  if (!m) throw new Error(`bad consensus timestamp: ${ts}`)
+  return BigInt(m[1]!) * 1_000_000_000n + BigInt(m[2]!)
+}
+
+function isoNs(iso: string): bigint {
+  return BigInt(Date.parse(iso)) * 1_000_000n
+}
+
+const pass = (rule: RuleName, evidence: Evidence = {}, reason = 'ok'): RuleResult => ({
+  rule,
+  ok: true,
+  reason,
+  evidence,
+})
+
+const fail = (rule: RuleName, reason: string, evidence: Evidence = {}): RuleResult => ({
+  rule,
+  ok: false,
+  reason,
+  evidence,
+})
+
+async function guard(rule: RuleName, check: () => RuleResult | Promise<RuleResult>): Promise<RuleResult> {
+  try {
+    return await check()
+  } catch (err) {
+    return fail(rule, 'invalid_input', { error: String(err) })
+  }
+}
+
+function singleCommit(commits: ConsensusMessage<CommitMessage>[]): RuleResult {
+  const evidence = { count: commits.length, sequences: commits.map((c) => c.ref.sequence) }
+  if (commits.length === 1) return pass('single_commit', evidence)
+  return fail('single_commit', commits.length === 0 ? 'no_commit' : 'duplicate_commit', evidence)
+}
+
+function commitBeforeOpen(race: boolean, commit: ConsensusMessage<CommitMessage> | undefined): RuleResult {
+  const rule = 'commit_before_open'
+  if (!commit) return fail(rule, 'no_commit')
+  const limit = race ? commit.message.opensAt : commit.message.closesAt
+  const evidence = { consensus: commit.ref.consensusTimestamp, limit }
+  if (consensusNs(commit.ref.consensusTimestamp) < isoNs(limit)) return pass(rule, evidence)
+  return fail(rule, race ? 'commit_after_open' : 'commit_after_close', evidence)
+}
+
+async function commitmentMatches(
+  commit: ConsensusMessage<CommitMessage> | undefined,
+  reveal: ConsensusMessage<RevealMessage> | null,
+): Promise<RuleResult> {
+  const rule = 'commitment_matches'
+  if (!commit) return fail(rule, 'no_commit')
+  if (!reveal) return pass(rule, { checked: false }, 'not_revealed')
+  const { plan, salt } = reveal.message
+  if (!SALT.test(salt)) return fail(rule, 'salt_format')
+  const computed = await commitmentOf(plan, salt)
+  const evidence = { commitment: commit.message.commitment, computed }
+  return computed === commit.message.commitment ? pass(rule, evidence) : fail(rule, 'commitment_mismatch', evidence)
+}
+
+function revealAfterClose(
+  commit: ConsensusMessage<CommitMessage> | undefined,
+  reveal: ConsensusMessage<RevealMessage> | null,
+): RuleResult {
+  const rule = 'reveal_after_close'
+  if (!commit) return fail(rule, 'no_commit')
+  if (!reveal) return fail(rule, 'reveal_missing')
+  const evidence = { consensus: reveal.ref.consensusTimestamp, closesAt: commit.message.closesAt }
+  if (consensusNs(reveal.ref.consensusTimestamp) > isoNs(commit.message.closesAt)) return pass(rule, evidence)
+  return fail(rule, 'reveal_before_close', evidence)
+}
+
+function quotesMatchResult(
+  input: VerifyInput,
+  race: boolean,
+  reveal: ConsensusMessage<RevealMessage> | null,
+): RuleResult {
+  const rule = 'quotes_match_result'
+  if (!input.result) return fail(rule, 'no_result')
+  const result = input.result.message
+  if (result.status === 'void') return pass(rule, { void: result.reason })
+
+  const quoteOf = (phase: QuoteMessage['phase']) => input.quotes.find((q) => q.message.phase === phase)?.message
+  const close = quoteOf('close')
+  if (!close) return fail(rule, 'quote_missing', { phase: 'close' })
+  const closePrice = priceOf(close.amountIn, close.amountOut)
+
+  if (race) {
+    const open = quoteOf('open')
+    if (!open) return fail(rule, 'quote_missing', { phase: 'open' })
+    if (!('moveBps' in result)) return fail(rule, 'result_mismatch', { expected: 'race result' })
+    const move = moveBps(priceOf(open.amountIn, open.amountOut), closePrice)
+    const evidence: Evidence = {
+      moveBps: move,
+      flat: isFlat(move),
+      shown: { moveBps: result.moveBps, flat: result.flat },
+    }
+    if (result.moveBps !== move || result.flat !== isFlat(move)) return fail(rule, 'quote_mismatch', evidence)
+    if (!reveal) return pass(rule, { ...evidence, ghost: 'not_revealed' })
+    const { dir, pUp } = reveal.message.plan as RacePlan
+    const correct = sideCorrect(dir, move)
+    const brier = Number(brierScore(pUp, move).toFixed(4))
+    const ghostEvidence = { ...evidence, ghostDir: dir, ghostCorrect: correct, brier }
+    const ghostMatches = result.ghostDir === dir && result.ghostCorrect === correct && result.brier === brier
+    return ghostMatches ? pass(rule, ghostEvidence) : fail(rule, 'result_mismatch', ghostEvidence)
+  }
+
+  if (!('hit' in result)) return fail(rule, 'result_mismatch', { expected: 'fortune result' })
+  const evidence: Evidence = { price: closePrice, shown: result.price }
+  if (result.price !== closePrice) return fail(rule, 'quote_mismatch', evidence)
+  if (!reveal) return pass(rule, { ...evidence, hit: 'not_revealed' })
+  const { cmp, threshold } = reveal.message.plan as FortunePlan
+  const hit = evaluateClaim(cmp, threshold, closePrice)
+  const hitEvidence = { ...evidence, hit }
+  return result.hit === hit ? pass(rule, hitEvidence) : fail(rule, 'result_mismatch', hitEvidence)
+}
+
+function swapMatchesPlan(
+  swap: SwapObservation | null,
+  race: boolean,
+  reveal: ConsensusMessage<RevealMessage> | null,
+): RuleResult {
+  const rule = 'swap_matches_plan'
+  if (!race) return pass(rule, {}, 'race_only')
+  if (!reveal) return pass(rule, { checked: false }, 'not_revealed')
+  const { plan, swapTx, swapError } = reveal.message as RaceRevealMessage
+  if (swapTx === null) return pass(rule, { swapError }, 'swap_skipped')
+  if (!swap) return fail(rule, 'swap_missing', { swapTx })
+  if (swap.hash !== swapTx) return fail(rule, 'swap_hash_mismatch', { swapTx, observed: swap.hash })
+  if (!swap.found) return fail(rule, 'swap_not_found', { swapTx })
+  const dir = plan.dir === 'FLAT' ? null : plan.dir
+  const evidence = { swapTx, dir, sizeUsd: plan.sizeUsd, maxSlipBps: plan.maxSlipBps, observed: swap }
+  if (swap.direction !== dir) return fail(rule, 'swap_direction_mismatch', evidence)
+  if (swap.sizeUsd !== plan.sizeUsd) return fail(rule, 'swap_size_mismatch', evidence)
+  if (swap.slippageBps === null) return fail(rule, 'swap_slippage_missing', evidence)
+  if (swap.slippageBps > plan.maxSlipBps) return fail(rule, 'swap_slippage_exceeded', evidence)
+  return pass(rule, evidence)
+}
+
+export async function verifyRound(input: VerifyInput): Promise<VerifyReport> {
+  const race = input.id.startsWith('r-')
+  const commits = input.commits.filter((c) => c.message.id === input.id && c.message.ghost === input.ghost)
+  const commit = commits[0]
+  const { reveal } = input
+  const rules = [
+    await guard('single_commit', () => singleCommit(commits)),
+    await guard('commit_before_open', () => commitBeforeOpen(race, commit)),
+    await guard('commitment_matches', () => commitmentMatches(commit, reveal)),
+  ]
+  // Rules 5 and 6 read plan fields only once the plan is proven against the commitment.
+  const verified = rules[2]!.ok ? reveal : null
+  rules.push(
+    await guard('reveal_after_close', () => revealAfterClose(commit, reveal)),
+    await guard('quotes_match_result', () => quotesMatchResult(input, race, verified)),
+    await guard('swap_matches_plan', () => swapMatchesPlan(input.swap, race, verified)),
+  )
+  return { id: input.id, ok: rules.every((r) => r.ok), rules }
 }
