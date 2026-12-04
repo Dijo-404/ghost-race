@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EcdsaAccount } from './accounts.js'
-import { parseSeedArgs, runSeed, type SeedDeps } from './seed.js'
+import { payPick } from './pay.js'
+import { defaultSignFor, parseSeedArgs, runSeed, type SeedDeps } from './seed.js'
 
 const ROUND = 'r-2026-12-05T10:05Z'
 const GHOST = '0.0.900'
@@ -66,6 +67,7 @@ beforeEach(() => {
   vi.stubEnv('GHOST_ACCOUNT_ID', GHOST)
   vi.stubEnv('API_URL', 'http://api.test')
   vi.stubEnv('TEAM_ACCOUNTS', '0.0.111,0.0.222')
+  vi.stubEnv('ENTRY_FEE_TINYBAR', '100000000')
 })
 
 afterEach(() => {
@@ -190,19 +192,49 @@ describe('runSeed', () => {
     expect(logs.join('\n')).toContain('ENTRY_CLOSED')
   })
 
-  it('does not sign a payment to an address other than GHOST_ACCOUNT_ID', async () => {
-    const seenPayTo: string[] = []
-    const pick: SeedDeps['pick'] = async (d) => {
-      await d.signPayment({ x402Version: 1, scheme: 'exact', network: 'n', asset: 'HBAR', payTo: '0.0.777', maxAmountRequired: '1', resource: '/api/rounds/r/pick', maxTimeoutSeconds: 60 })
-      return { id: ROUND, player: d.player, choice: d.choice, paymentTx: 'x' }
-    }
-    const signFor: SeedDeps['signFor'] = (ghost) => async (req) => {
-      seenPayTo.push(req.payTo)
-      if (req.payTo !== ghost) throw new Error(`refusing to pay ${req.payTo}: not GHOST_ACCOUNT_ID`)
+  it('refuses before creating any account when the signer is not wired', async () => {
+    const { d, create } = deps({ signFor: defaultSignFor })
+    await expect(runSeed(['--accounts', '2', '--picks', '1'], d)).rejects.toThrow('x402 signing is not wired yet')
+    expect(create.calls).toHaveLength(0)
+    expect(existsSync(envFile)).toBe(false)
+  })
+
+  it('refuses before creating any account when ENTRY_FEE_TINYBAR is unset', async () => {
+    vi.stubEnv('ENTRY_FEE_TINYBAR', '')
+    const { d, create } = deps()
+    await expect(runSeed(['--accounts', '2', '--picks', '1'], d)).rejects.toThrow('Missing ENTRY_FEE_TINYBAR')
+    expect(create.calls).toHaveLength(0)
+    expect(existsSync(envFile)).toBe(false)
+  })
+
+  it('still creates accounts with --picks 0 when the signer is not wired', async () => {
+    const { d, create } = deps({ signFor: defaultSignFor })
+    await runSeed(['--accounts', '1', '--picks', '0'], d)
+    expect(create.calls).toHaveLength(1)
+  })
+
+  it('production signer refuses a payTo other than GHOST_ACCOUNT_ID and never returns a header', async () => {
+    const req = { x402Version: 1, scheme: 'exact', network: 'n', asset: 'HBAR', payTo: '0.0.777', maxAmountRequired: '1', resource: '/api/rounds/r/pick', maxTimeoutSeconds: 60 }
+    await expect(defaultSignFor(GHOST)(req)).rejects.toThrow('refusing to pay 0.0.777: not GHOST_ACCOUNT_ID')
+    await expect(defaultSignFor(GHOST)({ ...req, payTo: GHOST })).rejects.toThrow('x402 signing is not wired yet')
+  })
+
+  it('does not sign when the 402 names a payTo other than GHOST_ACCOUNT_ID', async () => {
+    const signed: string[] = []
+    const fetch402 = (async () =>
+      new Response(
+        JSON.stringify({
+          x402Version: 1,
+          accepts: [{ scheme: 'exact', network: 'hedera-testnet', asset: 'HBAR', payTo: '0.0.777', maxAmountRequired: '1', resource: '/x', maxTimeoutSeconds: 60 }],
+        }),
+        { status: 402 },
+      )) as typeof fetch
+    const signFor: SeedDeps['signFor'] = () => async (req) => {
+      signed.push(req.payTo)
       return 'hdr'
     }
-    const { d } = deps({ pick, signFor })
+    const { d } = deps({ pick: payPick, fetch: fetch402, signFor })
     await expect(runSeed(['--accounts', '1', '--picks', '1', '--round', ROUND], d)).rejects.toThrow('1 of 1 seeded picks failed')
-    expect(seenPayTo).toEqual(['0.0.777'])
+    expect(signed).toEqual([])
   })
 })
