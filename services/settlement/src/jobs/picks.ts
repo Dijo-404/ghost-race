@@ -1,13 +1,13 @@
 import type { Pool } from 'pg'
 import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
+import { decodeMirrorMessage, encodeMessage } from '@ghost/protocol/messages'
 import type { PickMessage, RaceId } from '@ghost/protocol/types'
 import type { PicksRow, RoundsRow } from '@ghost/store'
 import { getKv, setKv } from '@ghost/store/kv'
-import { fetchTopicMessages } from '@ghost/protocol/mirror'
 import { listPendingPicks, setPickHcsSeq, setPickOutcome } from '@ghost/store/picks'
 import { getRound } from '@ghost/store/rounds'
 import type { Config } from '../config.js'
-import type { Context, Job } from '../ctx.js'
+import type { Job } from '../ctx.js'
 import { recordEntryRevenue } from '../ledger.js'
 import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher, type HcsReceipt } from '../hcs.js'
@@ -16,6 +16,10 @@ import { verifyPayment } from '../payments.js'
 import { runScheduler, type Lease } from '../rounds.js'
 
 const REJECT_GRACE_MS = 60_000
+// Past the reveal grace, a publish claim with no pick message is abandoned: results.ts then marks the pick late.
+export const PUBLISH_LIMIT_MS = 10 * 60_000
+// A pick sent this recently may not be visible on the Mirror yet, so it is not sent again.
+const PUBLISH_LAG_MS = 60_000
 
 export type PaymentWindow = {
   payee: string
@@ -59,6 +63,17 @@ export type PickDeps = {
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 const claimKey = (pickId: string) => `pick-claim:${pickId}`
 const sentKey = (pickId: string) => `pick-sent:${pickId}`
+const attemptKey = (pickId: string) => `pick-attempt:${pickId}`
+
+// The protocol refuses some pick messages (a free pick's paymentTx), so they must never be claimed for publish.
+function sendError(message: PickMessage): string | null {
+  try {
+    encodeMessage(message)
+    return null
+  } catch (err) {
+    return errorText(err)
+  }
+}
 
 export async function claimKv(pool: Pool, key: string, value: Claim): Promise<ClaimResult> {
   const { rowCount } = await pool.query(
@@ -172,30 +187,38 @@ export function createPicks(deps: PickDeps) {
       const round = await store.round(row.round_id)
       if (!round) throw new Error(`round ${row.round_id} not found`)
       const graceEnd = round.closes_at.getTime() + graceMs
+      const message: PickMessage = {
+        v: 1,
+        type: 'pick',
+        id: row.round_id as RaceId,
+        player: row.player_account,
+        choice: row.choice,
+        paymentTx: row.payment_tx,
+      }
 
       let want = await store.getKv<Claim>(claimKey(row.id))
       if (want === null) {
         const verdict = await vet(row, round, graceEnd)
         if (verdict === 'wait' || verdict === 'rejected') return
+        const unsendable = sendError(message)
+        if (unsendable) log.error('pick message cannot be sent, pick claimed late', { pick: row.id, error: unsendable })
         // Read the clock again: verification can run past the deadline after vet checked it.
-        want = verdict === 'late' || clock().getTime() >= graceEnd ? 'late' : 'publish'
+        want = verdict === 'late' || unsendable !== null || clock().getTime() >= graceEnd ? 'late' : 'publish'
       }
       const claim = await store.claim(claimKey(row.id), want)
       if (claim.value === 'late') {
         await refundLate(row)
         return
       }
-      // A publish claim that was already there means a crash may have sent the message: look for it before sending again.
-      if (!claim.inserted) sent = await findSent(round, row.payment_tx)
+      if (clock().getTime() >= graceEnd + PUBLISH_LIMIT_MS) return
+      // A publish claim that was already there means a crash may have sent the message: look for it, and wait out the Mirror lag before sending again.
+      if (!claim.inserted) {
+        sent = await findSent(round, row.payment_tx)
+        const attempt = await store.getKv<number>(attemptKey(row.id))
+        if (!sent && attempt !== null && clock().getTime() < attempt + PUBLISH_LAG_MS) return
+      }
       if (!sent) {
-        const message: PickMessage = {
-          v: 1,
-          type: 'pick',
-          id: row.round_id as RaceId,
-          player: row.player_account,
-          choice: row.choice,
-          paymentTx: row.payment_tx,
-        }
+        await store.setKv(attemptKey(row.id), clock().getTime())
         const receipt = await hcs.publish('rounds', message)
         sent = { hcsSeq: String(receipt.sequence), hcsTs: receipt.consensusTimestamp }
       }
@@ -263,17 +286,49 @@ function poolStore(pool: Pool): PickStore {
   }
 }
 
-async function findRoundsSent(ctx: Context, round: RoundsRow, paymentTx: string): Promise<Hcs | null> {
-  // shortcut: a pick message the Mirror has not shown yet is sent again, readers dedupe on paymentTx; add a retry here if that happens
-  const messages = await fetchTopicMessages(ctx.config.MIRROR_NODE_URL, ctx.config.TOPIC_ROUNDS, {
-    afterSequence: Number(round.commit_seq ?? 0),
-    fetch: ctx.fetch,
-  })
-  const found = messages.find((m) => {
-    const body = m.body as { type?: unknown; id?: unknown; paymentTx?: unknown } | null
-    return body?.type === 'pick' && body.id === round.id && body.paymentTx === paymentTx
-  })
-  return found ? { hcsSeq: String(found.sequence), hcsTs: found.consensusTimestamp } : null
+type MirrorRecord = { sequence_number?: unknown; consensus_timestamp?: unknown; message?: unknown }
+
+function pickBody(message: unknown): { type?: unknown; id?: unknown; paymentTx?: unknown } | null {
+  if (typeof message !== 'string') return null
+  try {
+    return JSON.parse(new TextDecoder().decode(decodeMirrorMessage(message)))
+  } catch {
+    return null
+  }
+}
+
+// Scans the rounds topic from the round's open. The commit sequence belongs to the commits topic, so it cannot bound this scan.
+export async function findRoundsSent(
+  ctx: { config: Pick<Config, 'MIRROR_NODE_URL' | 'TOPIC_ROUNDS'>; fetch: typeof fetch },
+  round: Pick<RoundsRow, 'id' | 'opens_at'>,
+  paymentTx: string,
+): Promise<Hcs | null> {
+  const base = ctx.config.MIRROR_NODE_URL.replace(/\/+$/, '')
+  const path = `/api/v1/topics/${ctx.config.TOPIC_ROUNDS}/messages`
+  const since = Math.floor(round.opens_at.getTime() / 1000)
+  let url: string | null = `${base}${path}?order=asc&limit=100&timestamp=gte:${since}.000000000`
+  const seen = new Set<string>()
+  while (url !== null) {
+    if (seen.has(url)) throw new Error('mirror links.next repeats a page')
+    seen.add(url)
+    const res = await ctx.fetch(url)
+    if (!res.ok) throw new Error(`mirror returned ${res.status} for the rounds topic`)
+    const page = (await res.json()) as { messages?: MirrorRecord[]; links?: { next?: unknown } | null }
+    for (const m of page.messages ?? []) {
+      const body = pickBody(m.message)
+      if (body?.type !== 'pick' || body.id !== round.id || body.paymentTx !== paymentTx) continue
+      if (typeof m.sequence_number !== 'number' || typeof m.consensus_timestamp !== 'string') continue
+      return { hcsSeq: String(m.sequence_number), hcsTs: m.consensus_timestamp }
+    }
+    const next = page.links?.next
+    if (typeof next !== 'string') break
+    const link = new URL(next, base + '/')
+    if (link.origin !== new URL(base).origin || !link.pathname.startsWith(path)) {
+      throw new Error('mirror links.next leaves the rounds topic')
+    }
+    url = link.toString()
+  }
+  return null
 }
 
 const picks: Job = {
