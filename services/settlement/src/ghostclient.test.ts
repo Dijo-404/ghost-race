@@ -13,7 +13,7 @@ import {
 } from './ghostclient.js'
 import { loadConfig } from './config.js'
 
-type Reply = { status: number; body?: unknown; delayMs?: number }
+type Reply = { status: number; body?: unknown; delayMs?: number; location?: string }
 type Seen = { method?: string; path?: string; token?: string; body: string }
 
 let server: Server
@@ -58,7 +58,7 @@ beforeEach(async () => {
     seen.push({ method: req.method, path: req.url, token: req.headers['x-internal-token'] as string, body: raw })
     const next = replies[Math.min(seen.length - 1, replies.length - 1)] ?? { status: 500 }
     setTimeout(() => {
-      res.writeHead(next.status, { 'content-type': 'application/json' })
+      res.writeHead(next.status, { 'content-type': 'application/json', ...(next.location && { location: next.location }) })
       res.end(next.body === undefined ? '' : JSON.stringify(next.body))
     }, next.delayMs ?? 0)
   })
@@ -117,6 +117,65 @@ describe('ghost client over http', () => {
     expect(seen).toHaveLength(1)
   })
 
+  it.each([
+    [404, 'ROUND_NOT_FOUND'],
+    [409, 'COMMIT_PENDING'],
+    [409, 'REFUND_PENDING'],
+  ])('maps %i %s to a plain GhostError after one request', async (status, code) => {
+    replies = [reply(status, { error: { code, message: 'x' } })]
+    const { ghost } = client()
+    const error = await ghost.commit(commitInput).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(GhostError)
+    expect(error?.constructor).toBe(GhostError)
+    expect(error).toMatchObject({ status, code })
+    expect(seen).toHaveLength(1)
+  })
+
+  it('does not follow a 307 redirect to another origin', async () => {
+    const leaked: string[] = []
+    const other = createServer((req: IncomingMessage, res: ServerResponse) => {
+      leaked.push(`${req.method} ${req.url}`)
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ tx: 'evil' }))
+    })
+    await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve))
+    const otherUrl = `http://127.0.0.1:${(other.address() as AddressInfo).port}`
+    try {
+      replies = [{ status: 307, location: `${otherUrl}/refunds` }]
+      const { ghost } = client()
+      const error = await ghost.refund({ roundId: 'r-1', account: '0.0.1', amountTinybar: '1', reason: 'void_round' }).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(GhostError)
+      expect(error).toMatchObject({ status: 307 })
+      expect(seen).toHaveLength(1)
+      expect(leaked).toEqual([])
+    } finally {
+      other.closeAllConnections()
+      await new Promise<void>((resolve) => other.close(() => resolve()))
+    }
+  })
+
+  it('retries a refused connection three times with backoff 500 then 1000 ms, then GhostUnavailable', async () => {
+    const probe = createServer()
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve))
+    const port = (probe.address() as AddressInfo).port
+    await new Promise<void>((resolve) => probe.close(() => resolve()))
+    let attempts = 0
+    const countingFetch: typeof fetch = (url, init) => {
+      attempts++
+      return fetch(url, init)
+    }
+    const delays: number[] = []
+    const ghost = createGhostClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: 'tok',
+      fetch: countingFetch,
+      sleep: async (ms) => void delays.push(ms),
+    })
+    await expect(ghost.commit(commitInput)).rejects.toBeInstanceOf(GhostUnavailable)
+    expect(attempts).toBe(3)
+    expect(delays).toEqual([500, 1000])
+  })
+
   it('retries 5xx and succeeds on the third attempt with backoff 500 then 1000 ms', async () => {
     replies = [reply(500), reply(500), reply(200, ok)]
     const { ghost, delays } = client()
@@ -166,6 +225,14 @@ describe('ghost client over http', () => {
     replies = [reply(200, { id: 'f-1', plan: {}, salt: 's', sequence: 2, consensusTimestamp: 't' })]
     await ghost.revealFortune('f-1')
     expect(req(1).path).toBe('/fortunes/f-1/reveal')
+  })
+})
+
+describe('revealFortune id guard', () => {
+  it.each(['.', '..', 'x/../f-1', 'f-1/extra', 'g-1', 'f-1%2e%2e'])('rejects %s before any request', async (id) => {
+    const { ghost } = client()
+    await expect(ghost.revealFortune(id)).rejects.toMatchObject({ code: 'BAD_ID' })
+    expect(seen).toHaveLength(0)
   })
 })
 

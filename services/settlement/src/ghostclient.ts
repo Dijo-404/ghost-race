@@ -95,6 +95,7 @@ export type GhostClientOptions = {
 
 const MAX_ATTEMPTS = 3
 const REVEAL_TIMEOUT_MS = 60_000
+const FORTUNE_ID = /^f-[0-9a-z-]+$/
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -109,6 +110,7 @@ export function createGhostClient(options: GhostClientOptions) {
         method: 'POST',
         headers: { 'x-internal-token': token, 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: 'manual',
         signal: controller.signal,
       })
       const text = await res.text()
@@ -152,8 +154,10 @@ export function createGhostClient(options: GhostClientOptions) {
       horizonSeconds: number
     }): Promise<SealFortuneResult> => call('/fortunes', sealFortuneSchema, input),
 
-    revealFortune: (id: string): Promise<RevealFortuneResult> =>
-      call(`/fortunes/${encodeURIComponent(id)}/reveal`, revealFortuneSchema),
+    revealFortune: async (id: string): Promise<RevealFortuneResult> => {
+      if (!FORTUNE_ID.test(id)) throw new GhostError(400, 'BAD_ID', 'fortune id is malformed')
+      return call(`/fortunes/${encodeURIComponent(id)}/reveal`, revealFortuneSchema)
+    },
 
     refund: (input: {
       roundId: string
