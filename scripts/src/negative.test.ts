@@ -1,0 +1,126 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { encodeFunctionData, type Hex } from 'viem'
+import { namehash } from 'viem/ens'
+import { resolverAbi } from './ens.js'
+import { need } from './env.js'
+import { SET_ADDR_GAS, runNegative, type Chain } from './negative.js'
+
+const KEY = `0x${'01'.repeat(32)}` as Hex
+const NAME = 'moth.ghostrace.eth'
+const TEXT_HASH = `0x${'aa'.repeat(32)}` as Hex
+const REVERT_HASH = `0x${'bb'.repeat(32)}` as Hex
+
+type Opts = {
+  textStatus?: 'success' | 'reverted'
+  simulateReverts?: boolean
+  broadcastStatus?: 'success' | 'reverted'
+}
+
+function fakeChain(opts: Opts = {}) {
+  const { textStatus = 'success', simulateReverts = true, broadcastStatus = 'reverted' } = opts
+  const methods: string[] = []
+  const sent: { data: Hex; gas?: bigint }[] = []
+  const chain: Chain = {
+    readContract: async () => {
+      methods.push('readContract')
+      return 'old-value'
+    },
+    call: async () => {
+      methods.push('call')
+      if (simulateReverts) throw new Error('execution reverted: not authorised')
+    },
+    sendTransaction: async ({ data, gas }) => {
+      methods.push('sendTransaction')
+      sent.push({ data, gas })
+      return sent.length === 1 ? TEXT_HASH : REVERT_HASH
+    },
+    waitForTransactionReceipt: async ({ hash }) => {
+      methods.push('waitForTransactionReceipt')
+      const status = hash === TEXT_HASH ? textStatus : broadcastStatus
+      return { status, blockNumber: 4242n }
+    },
+  }
+  return { chain, methods, sent }
+}
+
+const SET_ADDR = encodeFunctionData({
+  abi: resolverAbi,
+  functionName: 'setAddr',
+  args: [namehash(NAME), '0x000000000000000000000000000000000000dEaD'],
+})
+
+function deps(chain: Chain, lines: string[]) {
+  return {
+    hotKey: () => KEY,
+    ensName: () => NAME,
+    chain: () => chain,
+    log: (line: string) => lines.push(line),
+  }
+}
+
+describe('negative script', () => {
+  const savedKey = process.env.ENS_HOT_KEY
+
+  afterEach(() => {
+    if (savedKey === undefined) delete process.env.ENS_HOT_KEY
+    else process.env.ENS_HOT_KEY = savedKey
+  })
+
+  it('prints the reverted setAddr hash and README block when setText succeeds and setAddr reverts', async () => {
+    const { chain, sent } = fakeChain()
+    const lines: string[] = []
+    await runNegative(deps(chain, lines))
+    expect(sent).toHaveLength(2)
+    expect(lines).toContain(`setAddr tx (reverted): ${REVERT_HASH}`)
+    expect(lines).toContain(`https://sepolia.etherscan.io/tx/${REVERT_HASH}`)
+    expect(lines).toContain(`setText ghostrace.record tx: ${TEXT_HASH}`)
+    expect(lines).toContain('block: 4242')
+    expect(lines).toContain('revert reason: execution reverted: not authorised')
+    expect(lines).toContain(`  Failed setAddr (ghost hot key, reverted): ${REVERT_HASH}`)
+  })
+
+  it('stops before any setAddr call when the setText receipt is reverted', async () => {
+    const { chain, methods, sent } = fakeChain({ textStatus: 'reverted' })
+    await expect(runNegative(deps(chain, []))).rejects.toThrow(/setText ghostrace\.record receipt is reverted/)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.data).not.toBe(SET_ADDR)
+    expect(methods.filter((m) => m === 'call')).toHaveLength(0)
+  })
+
+  it('fails with the scope message and broadcasts no setAddr when the simulation succeeds', async () => {
+    const { chain, sent } = fakeChain({ simulateReverts: false })
+    await expect(runNegative(deps(chain, []))).rejects.toThrow('payout address changed: scope not enforced')
+    expect(sent).toHaveLength(1)
+  })
+
+  it('fails when the setAddr broadcast does not end reverted', async () => {
+    const { chain } = fakeChain({ broadcastStatus: 'success' })
+    await expect(runNegative(deps(chain, []))).rejects.toThrow(/expected reverted/)
+  })
+
+  it('broadcasts setAddr with the fixed gas limit and never estimates gas', async () => {
+    const { chain, methods, sent } = fakeChain()
+    await runNegative(deps(chain, []))
+    expect(sent[1]).toEqual({ data: SET_ADDR, gas: SET_ADDR_GAS })
+    expect(methods).not.toContain('estimateGas')
+  })
+
+  it('throws Missing ENS_HOT_KEY before any chain client is created', async () => {
+    delete process.env.ENS_HOT_KEY
+    const { chain, methods } = fakeChain()
+    let chainMade = false
+    await expect(
+      runNegative({
+        hotKey: () => need('ENS_HOT_KEY') as Hex,
+        ensName: () => NAME,
+        chain: () => {
+          chainMade = true
+          return chain
+        },
+        log: () => {},
+      }),
+    ).rejects.toThrow(/Missing ENS_HOT_KEY/)
+    expect(chainMade).toBe(false)
+    expect(methods).toHaveLength(0)
+  })
+})
