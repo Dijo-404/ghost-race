@@ -18,6 +18,13 @@ function render(ledger: Ledger) {
   return renderToString(<LedgerView ledger={ledger} error={null} />)
 }
 
+// The row's <li> is the chunk that holds its HashScan link.
+function rowOf(html: string, url: string): string {
+  const row = html.split('<li ').find((chunk) => chunk.includes(`href="${url}"`))
+  if (!row) throw new Error(`no row links ${url}`)
+  return row
+}
+
 describe('LedgerView', () => {
   it('shows the empty-state text when there are no entries', () => {
     const ledger = copy()
@@ -29,11 +36,23 @@ describe('LedgerView', () => {
 
   it('labels a team row "Team, excluded" and dims it', () => {
     const ledger = copy()
-    firstEntry(ledger).isTeam = true
+    ledger.teamAccounts = []
+    ledger.entries.forEach((entry, i) => (entry.isTeam = i === 0))
+    const entry = firstEntry(ledger)
+    const row = rowOf(render(ledger), entry.url)
+
+    expect(row).toContain('>Team, excluded<')
+    expect(row).toContain('opacity-50')
+  })
+
+  it('shows no row label or dimming when no entry is a team row', () => {
+    const ledger = copy()
+    ledger.teamAccounts = []
+    ledger.entries.forEach((entry) => (entry.isTeam = false))
     const html = render(ledger)
 
-    expect(html).toContain('Team, excluded')
-    expect(html).toContain('opacity-50')
+    expect(html).not.toContain('Team, excluded')
+    expect(html).not.toContain('opacity-50')
   })
 
   it('links each row to HashScan with the entry url exactly', () => {
