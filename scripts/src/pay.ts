@@ -12,7 +12,18 @@ export type Pick = { id: string; player: string; choice: string; paymentTx: stri
 export type Fortune = { id: string; commit: unknown; deadline: string }
 export type Row = { label: string; pass: boolean; detail: string }
 export type Net = { apiUrl: string; fetch?: typeof fetch }
-export type Ctx = Net & { payer: string; ghost: string; signPayment: Signer }
+export type Terms = { ghost: string; network: string; maxTinybar: string }
+export type Ctx = Net & {
+  payer: string
+  ghost: string
+  network: string
+  entryTinybar: string
+  fortuneTinybar: string
+  signPayment: Signer
+}
+
+// Same value as services/api x402.ts NETWORK; a placeholder until #31 confirms the ID.
+export const EXPECTED_NETWORK = 'hedera-testnet'
 
 type Reply = { status: number; body: unknown }
 
@@ -88,31 +99,50 @@ function fortuneOf(body: unknown): Fortune {
   return { id, commit: f.commit, deadline }
 }
 
-// Pays once. Sends no payment first, expects 402, signs, sends the paid request once. Never retries.
-async function paid(d: Net, path: string, body: unknown, signPayment: Signer): Promise<Reply> {
+// Refuses a 402 that names another payee, asset, network, or more than the expected fee.
+function checkTerms(req: PaymentRequirements, t: Terms): void {
+  if (req.asset !== 'HBAR') throw new Error(`asset ${req.asset}, expected HBAR`)
+  if (req.payTo !== t.ghost) throw new Error(`payTo ${req.payTo} differs from GHOST_ACCOUNT_ID ${t.ghost}`)
+  if (req.network !== t.network) throw new Error(`network ${req.network}, expected ${t.network}`)
+  if (BigInt(req.maxAmountRequired) > BigInt(t.maxTinybar)) {
+    throw new Error(`amount ${req.maxAmountRequired} exceeds expected fee ${t.maxTinybar} tinybar`)
+  }
+}
+
+export function termsFor(ctx: Ctx, maxTinybar: string): Terms {
+  return { ghost: ctx.ghost, network: ctx.network, maxTinybar }
+}
+
+// Pays once. Sends no payment first, expects 402, checks the terms, signs, sends the paid request once. Never retries.
+async function paid(d: Net, path: string, body: unknown, signPayment: Signer, terms: Terms | undefined): Promise<Reply> {
+  if (terms === undefined) throw new Error('refusing to pay: no expected payee, network or fee')
   const first = await call(d, path, body)
   if (first.status !== 402) throw new Error(`expected 402 before payment, got ${failure(first)}`)
-  const header = await signPayment(parseRequirements(first.body))
+  const req = parseRequirements(first.body)
+  checkTerms(req, terms)
+  const header = await signPayment(req)
   return call(d, path, body, header)
 }
 
-export async function payPick(d: Net & { roundId: string; choice: Choice; player: string; signPayment: Signer }): Promise<Pick> {
-  const reply = await paid(d, `/api/rounds/${encodeURIComponent(d.roundId)}/pick`, { choice: d.choice, player: d.player }, d.signPayment)
+export async function payPick(
+  d: Net & { roundId: string; choice: Choice; player: string; signPayment: Signer; terms?: Terms },
+): Promise<Pick> {
+  const reply = await paid(d, `/api/rounds/${encodeURIComponent(d.roundId)}/pick`, { choice: d.choice, player: d.player }, d.signPayment, d.terms)
   const pick = reply.status === 200 ? pickOf(reply.body) : undefined
   if (pick === undefined) throw new Error(`paid pick failed: ${failure(reply)}`)
   return pick
 }
 
-export async function payFortune(d: Net & { buyer: string; horizon?: string; signPayment: Signer }): Promise<Fortune> {
+export async function payFortune(d: Net & { buyer: string; horizon?: string; signPayment: Signer; terms?: Terms }): Promise<Fortune> {
   const body = d.horizon === undefined ? { buyer: d.buyer } : { buyer: d.buyer, horizon: d.horizon }
-  const reply = await paid(d, '/api/fortunes', body, d.signPayment)
+  const reply = await paid(d, '/api/fortunes', body, d.signPayment, d.terms)
   if (reply.status !== 200) throw new Error(`paid fortune failed: ${failure(reply)}`)
   return fortuneOf(reply.body)
 }
 
 // Each row is a check. Only a failed 402 stops the run; a failed paid retry skips the replay row.
 export async function payCheck(
-  d: Net & { roundId: string; choice: Choice; player: string; ghost: string; signPayment: Signer },
+  d: Net & { roundId: string; choice: Choice; player: string; signPayment: Signer; terms: Terms },
 ): Promise<Row[]> {
   const path = `/api/rounds/${encodeURIComponent(d.roundId)}/pick`
   const body = { choice: d.choice, player: d.player }
@@ -123,8 +153,7 @@ export async function payCheck(
   try {
     if (first.status !== 402) throw new Error(`expected 402, got ${failure(first)}`)
     req = parseRequirements(first.body)
-    if (req.asset !== 'HBAR') throw new Error(`asset ${req.asset}, expected HBAR`)
-    if (req.payTo !== d.ghost) throw new Error(`payTo ${req.payTo} differs from GHOST_ACCOUNT_ID ${d.ghost}`)
+    checkTerms(req, d.terms)
   } catch (err) {
     rows.push({ label: '402 unpaid', pass: false, detail: (err as Error).message })
     rows.push({ label: 'paid retry 200', pass: false, detail: 'skipped: no valid 402' })
@@ -174,16 +203,16 @@ export async function runPay(argv: string[], load: () => Ctx): Promise<number> {
   try {
     const ctx = load()
     if (cmd.kind === 'fortune') {
-      const f = await payFortune({ ...ctx, buyer: ctx.payer, horizon: cmd.horizon, signPayment: ctx.signPayment })
+      const f = await payFortune({ ...ctx, buyer: ctx.payer, horizon: cmd.horizon, terms: termsFor(ctx, ctx.fortuneTinybar) })
       console.log(`id: ${f.id}\ncommit: ${JSON.stringify(f.commit)}\ndeadline: ${f.deadline}`)
       return 0
     }
     if (cmd.kind === 'pick') {
-      const p = await payPick({ ...ctx, roundId: cmd.roundId, choice: cmd.choice, player: ctx.payer, signPayment: ctx.signPayment })
+      const p = await payPick({ ...ctx, roundId: cmd.roundId, choice: cmd.choice, player: ctx.payer, terms: termsFor(ctx, ctx.entryTinybar) })
       console.log(`id: ${p.id}\nplayer: ${p.player}\npaymentTx: ${p.paymentTx}`)
       return 0
     }
-    const rows = await payCheck({ ...ctx, roundId: cmd.roundId, choice: cmd.choice, player: ctx.payer, ghost: ctx.ghost, signPayment: ctx.signPayment })
+    const rows = await payCheck({ ...ctx, roundId: cmd.roundId, choice: cmd.choice, player: ctx.payer, terms: termsFor(ctx, ctx.entryTinybar) })
     for (const row of rows) console.log(`${row.pass ? 'PASS' : 'FAIL'}  ${row.label}  ${row.detail}`)
     return rows.every((row) => row.pass) ? 0 : 1
   } catch (err) {
@@ -199,15 +228,14 @@ const unwired: Signer = async () => {
 
 export function liveCtx(): Ctx {
   need('PAYER_PRIVATE_KEY')
-  const ghost = need('GHOST_ACCOUNT_ID')
   return {
     apiUrl: opt('API_URL', 'http://localhost:8003'),
     payer: need('PAYER_ACCOUNT_ID'),
-    ghost,
-    signPayment: async (req) => {
-      if (req.payTo !== ghost) throw new Error(`refusing to pay ${req.payTo}: not GHOST_ACCOUNT_ID`)
-      return unwired(req)
-    },
+    ghost: need('GHOST_ACCOUNT_ID'),
+    network: EXPECTED_NETWORK,
+    entryTinybar: need('ENTRY_FEE_TINYBAR'),
+    fortuneTinybar: need('FORTUNE_FEE_TINYBAR'),
+    signPayment: unwired,
   }
 }
 
