@@ -37,6 +37,7 @@ const KNOWN_CODES: Record<ErrorCode, true> = {
   FORTUNE_NOT_FOUND: true,
   INVALID_CHOICE: true,
   INVALID_PLAYER: true,
+  ALREADY_PICKED: true,
   INVALID_HORIZON: true,
   PAYMENT_REPLAYED: true,
   PAYMENT_NOT_SETTLED: true,
