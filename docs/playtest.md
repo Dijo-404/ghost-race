@@ -20,6 +20,7 @@ Testnet only. No real money is taken, sent or refunded.
 
 Read this to each player, word for word. Facilitator reads the bold lines aloud.
 
+0. **"Can we note your steps, timings and your testnet account ID? We don't take names or contact details. Yes or no?"** Ask this first. Record yes or no in the private notes. On no, log nothing for this player and move on. Start the timer only after a yes.
 1. **"This is a testnet demo. It uses test HBAR with no value. Nothing you do here costs real money."**
 2. **"Step one: get a testnet account and free test HBAR from the Hedera faucet. The link is on the onboarding screen. Create the account in your own wallet app. I won't ask for your key or your seed phrase, and I won't touch your wallet."**
 3. **"Step two: connect HashPack. Tap Connect on the onboarding screen and approve the connection in HashPack. Only you approve anything in your wallet."**
@@ -40,7 +41,7 @@ Steps 1 to 3 are the onboarding. Step 3 includes the first paid pick. Stop there
 
 ## What to observe
 
-- **Seconds to first swipe.** Goal: 10 seconds or less from opening the app. Time it from page load. Record it in the First swipe column of the session's first row.
+- **Seconds to first swipe.** Goal: 10 seconds or less from opening the app. Time it from page load, after consent. Record it in the First swipe column of the session's first row.
 - **Hesitation.** Each step where the player pauses for more than 5 seconds. Record the step name and the actual seconds, not yes or no.
 - **Error codes shown.** Copy the code from the screen: `ENTRY_CLOSED`, `PAYMENT_NOT_SETTLED`, `PAYMENT_REPLAYED`, `GHOST_PAUSED`, `UPSTREAM_UNAVAILABLE`, or any other code.
 - **Words of confusion.** Quote what the player says, word for word, in the private notes under the session number.
@@ -50,6 +51,7 @@ Steps 1 to 3 are the onboarding. Step 3 includes the first paid pick. Stop there
 
 One table, kept in the team's private store, never in git. Rules:
 
+- Consent comes first. Write yes or no for each session in the private notes before its first row. On no, write no rows for that session.
 - One row per step where the player paused for more than 5 seconds. Repeat the session number on every row for that session.
 - A session with no pause gets one row, with the last step reached and Hesitation left empty.
 - Each new attempt is a new row with the same session number.
