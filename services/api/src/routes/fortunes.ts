@@ -73,9 +73,10 @@ async function revealOf(ctx: Ctx, row: FortunesRow) {
 }
 
 function outcomeOf(row: FortunesRow) {
+  if (row.outcome === null) return null;
   const quote = row.close_quote as { price?: unknown } | null;
   return {
-    hit: row.outcome === null ? null : row.outcome === 'hit',
+    hit: row.outcome === 'hit',
     price: typeof quote?.price === 'string' ? quote.price : null,
     closeQuote: row.close_quote,
     ref: null,

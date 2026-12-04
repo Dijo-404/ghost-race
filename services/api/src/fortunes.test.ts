@@ -381,6 +381,31 @@ describe('GET /api/fortunes/:id', () => {
     expect(res.body.outcome).toEqual({ hit: true, price: '3380.12', closeQuote: close, ref: null });
   });
 
+  it('shows a revealed fortune with no scored outcome as outcome null', async () => {
+    await insertFortune(db.pool, {
+      id: 'f-5e6f7081',
+      buyer_account: null,
+      payment_tx: PAYMENT,
+      commit_seq: '131',
+      commit_ts: '1764929110.123456789',
+      deadline: new Date(DEADLINE),
+    });
+    await updateFortune(db.pool, 'f-5e6f7081', { status: 'revealed', reveal_seq: '132' });
+    const plan = { asset: 'ETH', cmp: 'lt' as const, threshold: '3400.00', deadline: DEADLINE, text: 'secret claim' };
+    const message: FortuneRevealMessage = { v: 1, type: 'reveal', game: 'fortune', id: 'f-5e6f7081', plan, salt: HEX };
+    mirror = () =>
+      Response.json({
+        sequence_number: 132,
+        consensus_timestamp: '1764929200.000000001',
+        message: Buffer.from(encodeMessage(message)).toString('base64'),
+      });
+    const res = await request(appWith()).get('/api/fortunes/f-5e6f7081');
+    expect(res.status).toBe(200);
+    expect(res.body.state).toBe('revealed');
+    expect(res.body.reveal.plan).toEqual(plan);
+    expect(res.body.outcome).toBeNull();
+  });
+
   it('returns 503 when the reveal cannot be read from the mirror', async () => {
     await insertFortune(db.pool, {
       id: 'f-4d5e6f70',
