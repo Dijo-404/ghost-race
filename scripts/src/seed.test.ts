@@ -193,7 +193,7 @@ describe('runSeed', () => {
   it('does not sign a payment to an address other than GHOST_ACCOUNT_ID', async () => {
     const seenPayTo: string[] = []
     const pick: SeedDeps['pick'] = async (d) => {
-      await d.signPayment({ network: 'n', asset: 'HBAR', payTo: '0.0.777', maxAmountRequired: '1' })
+      await d.signPayment({ x402Version: 1, scheme: 'exact', network: 'n', asset: 'HBAR', payTo: '0.0.777', maxAmountRequired: '1', resource: '/api/rounds/r/pick', maxTimeoutSeconds: 60 })
       return { id: ROUND, player: d.player, choice: d.choice, paymentTx: 'x' }
     }
     const signFor: SeedDeps['signFor'] = (ghost) => async (req) => {
