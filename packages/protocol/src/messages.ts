@@ -19,7 +19,7 @@ type Rec = Record<string, unknown>
 
 const DIRS = ['UP', 'DOWN', 'FLAT'] as const
 const CHOICES = ['UP', 'DOWN'] as const
-const OUTCOMES = ['player_beats_ghost', 'tie', 'ghost_wins', 'both_lose'] as const
+const OUTCOMES = ['player_beats_ghost', 'tie', 'ghost_wins', 'both_lose', 'void'] as const
 const VOID_REASONS = ['quote_unavailable', 'duplicate_commit', 'ghost_paused', 'missing_reveal'] as const
 const LEDGER_KINDS = ['revenue', 'cost', 'veto'] as const
 const LEDGER_SOURCES = ['entry', 'fortune', 'refund', 'hcs', 'gas', 'input', 'guardrail'] as const
@@ -56,8 +56,8 @@ function text(v: unknown, name: string): string {
 function isoZ(v: unknown): v is string {
   return (
     typeof v === 'string' &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v) &&
-    new Date(v).toISOString() === v.replace('Z', '.000Z')
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(v) &&
+    new Date(v).toISOString() === (v.includes('.') ? v : v.replace('Z', '.000Z'))
   )
 }
 
@@ -241,9 +241,10 @@ function result(o: Rec): ResultMessage {
 function settle(o: Rec): SettleMessage {
   const outcome = oneOf(o.outcome, 'outcome', OUTCOMES)
   const refundTx =
-    outcome === 'player_beats_ghost'
+    outcome === 'player_beats_ghost' || outcome === 'void'
       ? txId(o.refundTx, 'refundTx')
-      : nullable(o.refundTx, () => fail('refundTx', 'must be null unless outcome is player_beats_ghost'))
+      : nullable(o.refundTx, () => fail('refundTx', 'must be null unless outcome is player_beats_ghost or void'))
+  // shortcut: types.ts Outcome lacks 'void' (outside this issue's owned paths), drop the cast once that line gains it
   return {
     v: 1,
     type: 'settle',
@@ -251,7 +252,7 @@ function settle(o: Rec): SettleMessage {
     player: account(o.player, 'player'),
     outcome,
     refundTx,
-  }
+  } as SettleMessage
 }
 
 function ledger(o: Rec): LedgerMessage {
