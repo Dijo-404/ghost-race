@@ -1,6 +1,7 @@
 import { Router, type RequestHandler } from 'express';
 import { ENTRY_WINDOW_SECONDS } from '@ghost/protocol/constants';
 import type { Pool } from 'pg';
+import { getKv } from '@ghost/store/kv';
 import { insertPick, PaymentReplayedError, type NewPick } from '@ghost/store/picks';
 import { getRound } from '@ghost/store/rounds';
 import type { RoundsRow } from '@ghost/store';
@@ -12,6 +13,20 @@ const WINDOW_MS = ENTRY_WINDOW_SECONDS * 1000;
 const PLAYER = /^0\.0\.\d+$/;
 
 type Clock = () => Date;
+
+// Settlement sets refund-needed as soon as it voids a round, before the indexer mirrors the result.
+export async function isVoid(pool: Pool, round: RoundsRow): Promise<boolean> {
+  return round.void_reason !== null || (await getKv(pool, `refund-needed:${round.id}`)) !== null;
+}
+
+function voidError(): ApiError {
+  return new ApiError(
+    409,
+    'ENTRY_CLOSED',
+    'The round is void, so it takes no entries.',
+    'No payment was taken. The round is refunded. Wait for the next round.',
+  );
+}
 
 function windowError(opens: Date, now: Date): ApiError | null {
   const t = now.getTime() - opens.getTime();
@@ -56,6 +71,7 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
       }
       const closed = windowError(round.opens_at, clock());
       if (closed) throw closed;
+      if (await isVoid(ctx.pool(), round)) throw voidError();
       res.locals.round = round;
       res.locals.pick = { choice: body.choice, player: body.player };
       next();
@@ -65,11 +81,20 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
       const ctx = ctxOf(req);
       const round = res.locals.round as RoundsRow;
       const { choice, player } = res.locals.pick as { choice: 'UP' | 'DOWN'; player: string };
-      const payment = res.locals.payment as { id: string; payer: string | null };
-      // The facilitator's payer is the account that paid; the body value is only a fallback when it is missing.
-      const account = payment.payer ?? player;
+      const payment = res.locals.payment as { id: string; payer: string | null; mode: string };
+      // With x402 the body player is never used: a settled payment with no valid payer cannot be attributed.
+      const account = payment.mode === 'x402' ? payment.payer : player;
       const now = clock();
       const late = windowError(round.opens_at, now);
+      if (!account || !PLAYER.test(account)) {
+        console.error(JSON.stringify({ event: 'paid_unattributed', round_id: round.id, payment_tx: payment.id }));
+        throw new ApiError(
+          500,
+          'INTERNAL',
+          'The payment settled but its paying account is unknown, so the pick was not saved.',
+          'Do not retry: the payment settled. An operator refunds it from the paid_unattributed log entry.',
+        );
+      }
       const pick = { round_id: round.id, player_account: account, choice, payment_tx: payment.id, paid_at: now.toISOString() };
 
       if (late) {

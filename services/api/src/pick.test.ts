@@ -1,6 +1,7 @@
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setKv } from '@ghost/store/kv';
 import { upsertRound } from '@ghost/store/rounds';
 import { startTestDb, type TestDb } from '@ghost/store/testing';
 import { loadConfig } from './config.js';
@@ -26,7 +27,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.pool.query('truncate rounds, picks');
+  await db.pool.query('truncate rounds, picks, kv');
   await upsertRound(db.pool, { id: ID, opens_at: OPEN, closes_at: new Date(OPEN.getTime() + 300_000) });
   now = new Date(OPEN.getTime() + 10_000);
   calls = 0;
@@ -156,5 +157,47 @@ describe('POST /rounds/:id/pick', () => {
     expect(second.status).toBe(409);
     expect(second.body.error.code).toBe('PAYMENT_REPLAYED');
     expect(await rows()).toHaveLength(1);
+  });
+
+  it('refuses a round voided by the indexer before taking payment', async () => {
+    await db.pool.query("update rounds set void_reason = 'ghost_paused' where id = $1", [ID]);
+    const res = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(res.body.error.message).toBe('The round is void, so it takes no entries.');
+    expect(calls).toBe(0);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('refuses a round settlement has marked refund-needed before taking payment', async () => {
+    await setKv(db.pool, `refund-needed:${ID}`, 'void_round');
+    const res = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(calls).toBe(0);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('never records a body player when a settled x402 payment has no payer', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const noPayer: RequestHandler = (_req, res, next) => {
+      res.locals.payment = { id: PAYMENT, payer: null, amountTinybar: '50000000', mode: 'x402' };
+      next();
+    };
+    const res = await request(appWith(noPayer)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe('INTERNAL');
+    expect(res.body.error.hint).toMatch(/Do not retry/);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('keeps the body player in free mode', async () => {
+    const free: RequestHandler = (_req, res, next) => {
+      res.locals.payment = { id: 'free-1', payer: '0.0.999999', amountTinybar: '0', mode: 'free' };
+      next();
+    };
+    const res = await request(appWith(free)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(200);
+    expect(res.body.pick.player).toBe('0.0.123456');
   });
 });
