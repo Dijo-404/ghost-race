@@ -38,7 +38,7 @@ export async function failPendingRefund(pool: Pool, id: string, error: string, n
     `update pending_refunds
        set attempts = attempts + 1,
            last_error = $2,
-           next_attempt_at = $3::timestamptz + least(interval '1 minute' * power(2, attempts), interval '1 hour')
+           next_attempt_at = $3::timestamptz + least(interval '1 minute' * power(2, least(attempts, 6)), interval '1 hour')
      where id = $1 and status = 'pending'`,
     [id, error, now],
   )

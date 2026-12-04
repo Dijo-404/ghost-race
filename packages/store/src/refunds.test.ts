@@ -102,6 +102,17 @@ describe('failPendingRefund', () => {
     expect(Number(rows[0]?.gap)).toBe(3600)
   })
 
+  it('keeps counting and stays capped at one hour after many failures', async () => {
+    const row = await recordPendingRefund(db.pool, refund('0.0.1@1'))
+    for (let i = 0; i < 100; i++) await failPendingRefund(db.pool, row.id, 'down', EARLY)
+    const { rows } = await db.pool.query<{ attempts: number; gap: string }>(
+      'select attempts, extract(epoch from next_attempt_at - $1::timestamptz)::text as gap from pending_refunds where id = $2',
+      [EARLY, row.id],
+    )
+    expect(rows[0]?.attempts).toBe(100)
+    expect(Number(rows[0]?.gap)).toBe(3600)
+  })
+
   it('does not change a row already done', async () => {
     const row = await recordPendingRefund(db.pool, refund('0.0.1@1'))
     await markRefundDone(db.pool, row.id, EARLY)
