@@ -43,7 +43,7 @@ const REASONS: Record<string, string> = {
   swap_not_found: 'The swap transaction is not found on Sepolia.',
   swap_direction_mismatch: 'The swap went the other way from the plan.',
   swap_size_mismatch: 'The swap size differs from the plan.',
-  swap_slippage_missing: 'The receipt does not show slippage.',
+  swap_slippage_missing: 'Slippage cannot be checked from chain data.',
   swap_slippage_exceeded: 'The swap slipped past the plan cap.',
   invalid_input: 'The round data could not be parsed.',
 }
@@ -76,6 +76,7 @@ export function closesAtMs(input: VerifyInput): number | null {
 function stateOf(r: RuleResult, now: number, closesMs: number | null, note: SwapNote): RowState {
   if (r.ok && UNCHECKED.has(r.reason)) return 'unchecked'
   if (r.ok) return 'ok'
+  if (r.rule === 'swap_matches_plan' && r.reason === 'swap_slippage_missing') return 'unchecked'
   if (r.rule === 'reveal_after_close' && r.reason === 'reveal_missing' && closesMs !== null)
     return now < closesMs + REVEAL_GRACE_SECONDS * 1000 ? 'waiting' : 'fail'
   if (r.rule === 'swap_matches_plan' && r.reason === 'swap_missing' && note) return 'waiting'
@@ -143,6 +144,8 @@ export function headerOf(rows: Row[]): Header {
   if (failed) return { tone: 'fail', text: `Verify failed: ${failed.reason}` }
   const waiting = rows.find((r) => r.state === 'waiting')
   if (waiting) return { tone: 'neutral', text: `Waiting: ${waiting.reason}` }
+  if (rows.some((r) => r.rule === 'swap_matches_plan' && r.state === 'unchecked'))
+    return { tone: 'neutral', text: 'Not fully checked: slippage cannot be checked from chain data.' }
   if (rows.some((r) => r.state === 'unchecked')) return { tone: 'neutral', text: 'Not fully checked: no proven reveal.' }
   return { tone: 'ok', text: 'Verified: all checks pass' }
 }

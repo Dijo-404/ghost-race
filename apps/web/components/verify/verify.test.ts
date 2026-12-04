@@ -162,6 +162,19 @@ describe('rule 6 swap', () => {
     expect(row.state).toBe('fail')
   })
 
+  it('a real swap whose receipt has no slippage is unchecked, never green', async () => {
+    const input = withSwapTx(inputOf(raw(valid)), HASH)
+    const check = await checkRound(input, { tamper: false, swapOf: swapOf({ slippageBps: null }) })
+    const rows = buildRows(input, check, 0)
+    const row = rows.find((r) => r.rule === 'swap_matches_plan')!
+    expect(row.state).toBe('unchecked')
+    expect(row.reason).toBe('Slippage cannot be checked from chain data.')
+    expect(headerOf(rows)).toEqual({
+      tone: 'neutral',
+      text: 'Not fully checked: slippage cannot be checked from chain data.',
+    })
+  })
+
   it('a missing RPC shows waiting with the RPC note and no red', async () => {
     const input = withSwapTx(inputOf(raw(valid)), HASH)
     const check = await checkRound(input, { tamper: false, swapOf: null })

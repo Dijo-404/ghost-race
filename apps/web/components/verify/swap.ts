@@ -61,6 +61,7 @@ export async function buildSwapObservation(
   const usdc = transfers.find((t) => t.token === USDC && (t.from === addr || t.to === addr))
   const direction = weth ? (weth.to === addr ? 'UP' : 'DOWN') : null
   const sizeUsd = usdc ? Number(usdc.value) / 1e6 : null
+  // shortcut: slippage needs the quote's reference price, which the receipt lacks; rule 6 reports unchecked, upgrade if a price source is added.
   return { hash, found, direction: found ? direction : null, sizeUsd: found ? sizeUsd : null, slippageBps: null }
 }
 
