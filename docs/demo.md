@@ -41,8 +41,8 @@ The tamper control changes the first character of the salt (`apps/web/components
 ## Judge questions
 
 1. **Can the ghost pick after seeing the price?** No. The ghost posts `sha256(plan + salt)` to the commits topic before the round opens. Verify rule 2 checks that the commit's consensus time is before `opensAt`. The plan and salt stay hidden until the reveal.
-2. **Is the profit real?** Scoring uses two logged Uniswap quotes, not testnet swap profit or loss. Testnet swap P&L is never shown as performance. Sample sizes are small; the ghost stats show `n`.
-3. **Why trust the browser?** Verify reads Mirror Node data and recomputes the hash locally. The tamper control shows a failing check on purpose. The ghost's ENS hot key is meant to write `ghostrace.record` only; the `setAddr` refusal is **pending** a live run.
+2. **Is the profit real?** Scoring uses two logged Uniswap quotes, not testnet swap profit or loss. Testnet swap P&L is never shown as performance. Sample sizes are small; the ghost stats show `n`. (spec "Uniswap API integration" and "Ghost brain" honesty rules.)
+3. **Why trust the browser?** Verify reads Mirror Node data and recomputes the hash locally. The tamper control shows a failing check on purpose. The ghost's ENS hot key is meant to write `ghostrace.record` only; the `setAddr` refusal is **pending** a live run. (verify rule 3, commitment equals the revealed hash; spec "ENSv2 identity and scoped key" and "Frontend and UX".)
 
 ## Backup plan
 
@@ -53,6 +53,9 @@ The tamper control changes the first character of the salt (`apps/web/components
 ## Recording checklist
 
 - [ ] Laptop browser at 100% zoom, notifications off.
+- [ ] Laptop, not phone. 1080p preferred, 720p minimum. Headset microphone and a real voice.
+- [ ] No speed-up. Cuts only where marked. Export as MP4.
+- [ ] The fortune segment shows its horizon label on screen ("speed, 10 min").
 - [ ] Testnet account funded before the take. Onboarding is at `/onboarding`.
 - [ ] Speed cookie bought at least 12 minutes before the take, and its reveal has landed.
 - [ ] Take is 180 s; the export must be between 150 and 210 s.
