@@ -1,68 +1,47 @@
-import { createPublicClient, createWalletClient, encodePacked, http, isAddress, keccak256, zeroAddress, type Address, type Hex } from 'viem'
+import {
+  createPublicClient,
+  createWalletClient,
+  encodeFunctionData,
+  encodePacked,
+  http,
+  isAddress,
+  keccak256,
+  stringToHex,
+  toHex,
+  type Address,
+  type Hex,
+} from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { sepolia } from 'viem/chains'
-import { labelhash, namehash } from 'viem/ens'
+import { normalize, packetToBytes } from 'viem/ens'
 import { need, opt } from './env.js'
 
-// shortcut: placeholders until the ENS workshop confirms ENSv2 Sepolia addresses, ABIs and the setText role bit, then a real run fails fast on zeroAddress.
-export const ENS_CONTRACTS = { registry: zeroAddress, resolver: zeroAddress } as const
-
-const SET_TEXT_ROLE = 1n
-
-export const registryAbi = [
-  { type: 'function', name: 'owner', stateMutability: 'view', inputs: [{ name: 'node', type: 'bytes32' }], outputs: [{ name: '', type: 'address' }] },
-  {
-    type: 'function',
-    name: 'setSubnodeOwner',
-    stateMutability: 'nonpayable',
-    inputs: [
-      { name: 'node', type: 'bytes32' },
-      { name: 'label', type: 'bytes32' },
-      { name: 'owner', type: 'address' },
-    ],
-    outputs: [{ name: '', type: 'bytes32' }],
-  },
-  {
-    type: 'function',
-    name: 'setResolver',
-    stateMutability: 'nonpayable',
-    inputs: [
-      { name: 'node', type: 'bytes32' },
-      { name: 'resolver', type: 'address' },
-    ],
-    outputs: [],
-  },
-  { type: 'function', name: 'resolver', stateMutability: 'view', inputs: [{ name: 'node', type: 'bytes32' }], outputs: [{ name: '', type: 'address' }] },
-] as const
+// Live PermissionedResolver on Sepolia (ENSv2 beta). moth.<parent> resolves here by wildcard, so no registry write is needed.
+export const ENS_CONTRACTS: { resolver: Address } = { resolver: '0xadFf96815051fD1Cb5C0f5c68b98F60eE747E149' }
+export const ENS_OWNER: Address = '0xce29dF297bB33A73a4D1FC6F4A81Da979A356861'
+export const RECORD_KEY = 'ghostrace.record'
+export const ROLE_SET_ADDR = 1n
+export const ROLE_SET_TEXT = 0x10n
+export const COIN_ETH = 60n
 
 export const resolverAbi = [
-  { type: 'function', name: 'addr', stateMutability: 'view', inputs: [{ name: 'node', type: 'bytes32' }], outputs: [{ name: '', type: 'address' }] },
   {
     type: 'function',
-    name: 'setAddr',
+    name: 'setAddress',
     stateMutability: 'nonpayable',
     inputs: [
-      { name: 'node', type: 'bytes32' },
-      { name: 'a', type: 'address' },
+      { name: 'name', type: 'bytes' },
+      { name: 'coinType', type: 'uint256' },
+      { name: 'addressBytes', type: 'bytes' },
     ],
     outputs: [],
-  },
-  {
-    type: 'function',
-    name: 'text',
-    stateMutability: 'view',
-    inputs: [
-      { name: 'node', type: 'bytes32' },
-      { name: 'key', type: 'string' },
-    ],
-    outputs: [{ name: '', type: 'string' }],
   },
   {
     type: 'function',
     name: 'setText',
     stateMutability: 'nonpayable',
     inputs: [
-      { name: 'node', type: 'bytes32' },
+      { name: 'name', type: 'bytes' },
       { name: 'key', type: 'string' },
       { name: 'value', type: 'string' },
     ],
@@ -70,11 +49,10 @@ export const resolverAbi = [
   },
   {
     type: 'function',
-    name: 'grantRoles',
+    name: 'grantSetterRoles',
     stateMutability: 'nonpayable',
     inputs: [
-      { name: 'resource', type: 'bytes32' },
-      { name: 'roleBitmap', type: 'uint256' },
+      { name: 'setter', type: 'bytes' },
       { name: 'account', type: 'address' },
     ],
     outputs: [{ name: '', type: 'bool' }],
@@ -84,38 +62,52 @@ export const resolverAbi = [
     name: 'hasRoles',
     stateMutability: 'view',
     inputs: [
-      { name: 'resource', type: 'bytes32' },
+      { name: 'resource', type: 'uint256' },
       { name: 'roleBitmap', type: 'uint256' },
       { name: 'account', type: 'address' },
     ],
     outputs: [{ name: '', type: 'bool' }],
   },
+  {
+    type: 'error',
+    name: 'EACUnauthorizedAccountRoles',
+    inputs: [
+      { name: 'resource', type: 'uint256' },
+      { name: 'roleBitmap', type: 'uint256' },
+      { name: 'account', type: 'address' },
+    ],
+  },
 ] as const
 
 export const AGENT_CONTEXT =
   'Race ghost: seals one UP, DOWN or FLAT move per 5-minute ETH/USDC round on Hedera before the round opens, then reveals plan and salt. Players verify it in the browser.'
-const RECORD_KEY = 'ghostrace.record'
 const HEDERA_ID = /^0\.0\.\d+$/
 const ENS_NAME = /^[a-z0-9-]+(\.[a-z0-9-]+)*$/
 
-export type Mechanism = 'per-key' | 'per-type'
-export type Grant = { mechanism: 'per-key'; key: string } | { mechanism: 'per-type' }
+export const dnsName = (name: string): Hex => toHex(packetToBytes(normalize(name)))
+// Enhanced Access Control keys a text grant by keccak256 of the record key, with no name node.
+export const textResource = (key: string): bigint => BigInt(keccak256(stringToHex(key)))
+export const addrResource = (): bigint => BigInt(keccak256(encodePacked(['uint256'], [COIN_ETH])))
+// The setter is setText calldata; the resolver reads only its selector and key.
+export const setterFor = (key: string): Hex => encodeFunctionData({ abi: resolverAbi, functionName: 'setText', args: ['0x', key, ''] })
+
+export function parseScope(value: string): 'per-key' | 'not-expressible' {
+  return value === 'per-key' ? 'per-key' : 'not-expressible'
+}
 
 export type EnsPort = {
-  owner(name: string): Promise<string>
-  createSubname(parent: string, label: string, owner: string): Promise<void>
-  resolverOf(name: string): Promise<string>
-  setResolver(name: string): Promise<void>
-  addr(name: string): Promise<string>
-  setAddr(name: string, addr: string): Promise<void>
-  text(name: string, key: string): Promise<string>
-  setText(name: string, key: string, value: string): Promise<void>
-  hasGrant(name: string, grant: Grant, account: string): Promise<boolean>
-  grantSetText(name: string, grant: Grant, account: string): Promise<void>
+  resolverOf(name: string): Promise<string | null>
+  addr(name: string): Promise<string | null>
+  setAddr(name: string, addr: Hex): Promise<Hex>
+  text(name: string, key: string): Promise<string | null>
+  setText(name: string, key: string, value: string): Promise<Hex>
+  hasRole(resource: bigint, role: bigint, account: string): Promise<boolean>
+  grantSetter(key: string, account: string): Promise<Hex>
+  simulateSetText(name: string, key: string, value: string): Promise<void>
+  simulateGrant(key: string, account: string): Promise<void>
 }
 
 export type Plan = {
-  parent: string
   name: string
   ghostAddr: string
   apiUrl: string
@@ -124,31 +116,13 @@ export type Plan = {
   now: string
 }
 
-export function parseMechanism(value: string): Mechanism | 'not-expressible' {
-  return value === 'per-key' || value === 'per-type' ? value : 'not-expressible'
-}
-
-export function grantFor(mechanism: Mechanism): Grant {
-  return mechanism === 'per-key' ? { mechanism, key: RECORD_KEY } : { mechanism }
-}
-
-const README: Record<Mechanism, string> = {
-  'per-key': 'README: the ghost hot key can call setText on ghostrace.record only. It cannot write addr or any other record.',
-  'per-type':
-    'README: the ghost hot key can call setText on text records only, so it cannot write addr. ENS scopes this per record type, not per key.',
-}
-
-const LABEL = 'moth'
-
-export function buildPlan(env: (name: string) => string, now: Date): Plan {
-  const parent = env('ENS_PARENT')
+export function buildPlan(read: (name: string) => string, now: Date): Plan {
   return {
-    parent,
-    name: `${LABEL}.${parent}`,
-    ghostAddr: env('GHOST_EVM_ADDRESS'),
-    apiUrl: env('API_PUBLIC_URL').replace(/\/+$/, ''),
-    account: env('GHOST_ACCOUNT_ID'),
-    topics: { commits: env('TOPIC_COMMITS'), rounds: env('TOPIC_ROUNDS'), ledger: env('TOPIC_LEDGER') },
+    name: read('ENS_NAME'),
+    ghostAddr: read('GHOST_EVM_ADDRESS'),
+    apiUrl: read('API_PUBLIC_URL').replace(/\/+$/, ''),
+    account: read('GHOST_ACCOUNT_ID'),
+    topics: { commits: read('TOPIC_COMMITS'), rounds: read('TOPIC_ROUNDS'), ledger: read('TOPIC_LEDGER') },
     now: now.toISOString(),
   }
 }
@@ -173,7 +147,7 @@ function publicUrlOk(value: string): boolean {
 
 export function checkPlan(plan: Plan): void {
   const bad: string[] = []
-  if (!ENS_NAME.test(plan.parent)) bad.push('ENS_PARENT must be a lowercase ENS name, for example ghostrace.eth')
+  if (!ENS_NAME.test(plan.name)) bad.push('ENS_NAME must be a lowercase ENS name, for example moth.ghostrace.eth')
   if (!isAddress(plan.ghostAddr)) bad.push('GHOST_EVM_ADDRESS must be a 0x EVM address')
   if (!publicUrlOk(plan.apiUrl)) bad.push('API_PUBLIC_URL must be an https URL on a public host, with no query, fragment or trailing /api')
   if (!HEDERA_ID.test(plan.account)) bad.push('GHOST_ACCOUNT_ID must look like 0.0.N')
@@ -183,11 +157,20 @@ export function checkPlan(plan: Plan): void {
   if (bad.length > 0) throw new Error(bad.join('\n'))
 }
 
-type Ctx = { plan: Plan; owner: string; hot: string; mechanism: Mechanism }
+export const topicsJson = (plan: Plan) => JSON.stringify({ commits: plan.topics.commits, rounds: plan.topics.rounds, ledger: plan.topics.ledger })
+export const recordJson = (plan: Plan) => JSON.stringify({ w: 0, l: 0, t: 0, n: 0, brier: null, fortuneHit: '0/0', updated: plan.now })
+
+export function requireOwner(address: string): void {
+  if (address.toLowerCase() !== ENS_OWNER.toLowerCase()) {
+    throw new Error(`ENS_OWNER_KEY derives to ${address}, expected ${ENS_OWNER}. Refusing to run.`)
+  }
+}
+
+type Ctx = { plan: Plan; hot: string }
 type Step = {
   name: string
-  detail: (plan: Plan, mechanism: Mechanism | 'not-expressible') => string
-  run: (port: EnsPort, ctx: Ctx) => Promise<boolean>
+  detail: (plan: Plan) => string
+  run: (port: EnsPort, ctx: Ctx) => Promise<Hex | null>
 }
 
 function textStep(name: string, key: string, value: (plan: Plan) => string): Step {
@@ -196,40 +179,30 @@ function textStep(name: string, key: string, value: (plan: Plan) => string): Ste
     detail: (plan) => `${key} = ${value(plan)}`,
     run: async (port, { plan }) => {
       const want = value(plan)
-      if ((await port.text(plan.name, key)) === want) return false
-      await port.setText(plan.name, key, want)
-      return true
+      if ((await port.text(plan.name, key)) === want) return null
+      return port.setText(plan.name, key, want)
     },
   }
 }
 
-const topicsJson = (plan: Plan) => JSON.stringify({ commits: plan.topics.commits, rounds: plan.topics.rounds, ledger: plan.topics.ledger })
-const recordJson = (plan: Plan) => JSON.stringify({ w: 0, l: 0, t: 0, n: 0, brier: null, fortuneHit: '0/0', updated: plan.now })
-
 export const steps: Step[] = [
   {
-    name: 'create-subname',
-    detail: (plan) => `${plan.name} owned by ENS_OWNER_KEY, resolver set to ENS_CONTRACTS.resolver`,
-    run: async (port, { plan, owner }) => {
-      let wrote = false
-      if ((await port.owner(plan.name)).toLowerCase() !== owner.toLowerCase()) {
-        await port.createSubname(plan.parent, LABEL, owner)
-        wrote = true
+    name: 'resolver',
+    detail: () => 'ENS_NAME resolves to ENS_CONTRACTS.resolver by wildcard, no transaction',
+    run: async (port, { plan }) => {
+      const resolver = await port.resolverOf(plan.name)
+      if (resolver?.toLowerCase() !== ENS_CONTRACTS.resolver.toLowerCase()) {
+        throw new Error(`${plan.name} resolves to ${resolver}, not ENS_CONTRACTS.resolver. Refusing to write.`)
       }
-      if ((await port.resolverOf(plan.name)).toLowerCase() !== ENS_CONTRACTS.resolver.toLowerCase()) {
-        await port.setResolver(plan.name)
-        wrote = true
-      }
-      return wrote
+      return null
     },
   },
   {
     name: 'addr',
-    detail: (plan) => `addr = ${plan.ghostAddr}`,
+    detail: (plan) => `addr(60) = ${plan.ghostAddr}`,
     run: async (port, { plan }) => {
-      if ((await port.addr(plan.name)).toLowerCase() === plan.ghostAddr.toLowerCase()) return false
-      await port.setAddr(plan.name, plan.ghostAddr)
-      return true
+      if ((await port.addr(plan.name))?.toLowerCase() === plan.ghostAddr.toLowerCase()) return null
+      return port.setAddr(plan.name, plan.ghostAddr as Hex)
     },
   },
   textStep('agent-context', 'agent-context', () => AGENT_CONTEXT),
@@ -240,25 +213,23 @@ export const steps: Step[] = [
     name: 'ghostrace-record',
     detail: (plan) => `${RECORD_KEY} = ${recordJson(plan)} when absent`,
     run: async (port, { plan }) => {
-      if ((await port.text(plan.name, RECORD_KEY)) !== '') return false
-      await port.setText(plan.name, RECORD_KEY, recordJson(plan))
-      return true
+      if (await port.text(plan.name, RECORD_KEY)) return null
+      return port.setText(plan.name, RECORD_KEY, recordJson(plan))
     },
   },
   {
     name: 'grant-hot-key',
-    detail: (_plan, mechanism) =>
-      mechanism === 'not-expressible'
-        ? 'blocked: scope=not-expressible, no grant sent'
-        : mechanism === 'per-key'
-          ? 'hot key gets setText on ghostrace.record only'
-          : 'hot key gets setText on text records only',
-    run: async (port, { plan, hot, mechanism }) => {
-      const grant = grantFor(mechanism)
-      if (await port.hasGrant(plan.name, grant, hot)) return false
-      await port.grantSetText(plan.name, grant, hot)
-      if (!(await port.hasGrant(plan.name, grant, hot))) throw new Error('grant read-back shows no setText role for the hot key')
-      return true
+    detail: () => `hot key gets setText on ${RECORD_KEY} only (per-key), no addr role`,
+    run: async (port, { hot }) => {
+      if (await port.hasRole(addrResource(), ROLE_SET_ADDR, hot)) {
+        throw new Error('hot key already holds the addr role. Refusing to grant.')
+      }
+      if (await port.hasRole(textResource(RECORD_KEY), ROLE_SET_TEXT, hot)) return null
+      const hash = await port.grantSetter(RECORD_KEY, hot)
+      if (!(await port.hasRole(textResource(RECORD_KEY), ROLE_SET_TEXT, hot))) {
+        throw new Error('grant read-back shows no setText role for the hot key')
+      }
+      return hash
     },
   },
 ]
@@ -275,82 +246,92 @@ const READ_KEYS = ['agent-context', 'agent-endpoint[x402]', 'hedera.account', 'h
 
 export async function runEns(argv: string[], deps: EnsDeps): Promise<void> {
   const dry = argv.includes('--dry-run')
-  const mechanism = parseMechanism(deps.env('ENS_SCOPE_MECHANISM'))
-  const env = (name: string): string => {
+  const scope = parseScope(deps.env('ENS_SCOPE_MECHANISM'))
+  const strict = (name: string): string => {
     const value = deps.env(name)
-    if (value !== '') return value
-    if (dry) return `<${name}>`
-    throw new Error(`Missing ${name}. Set it in the repo-root .env (copy .env.example and fill in the value).`)
+    if (value === '') throw new Error(`Missing ${name}. Set it in the repo-root .env (copy .env.example and fill in the value).`)
+    return value
   }
 
   if (dry) {
-    const plan = buildPlan(env, deps.now())
-    steps.forEach((step, i) => deps.log(`${i + 1}. ${step.name}: ${step.detail(plan, mechanism)}`))
-    deps.log(`scope=${mechanism}`)
+    const shown = buildPlan((name) => deps.env(name) || `<${name}>`, deps.now())
+    steps.forEach((step, i) => deps.log(`${i + 1}. ${step.name}: ${step.detail(shown)}`))
+    deps.log(`scope=${scope}`)
+    if (deps.env('ENS_SIMULATE') !== '1') return
+    const plan = buildPlan(strict, deps.now())
+    checkPlan(plan)
+    requireOwner(deps.keyAddress('ENS_OWNER_KEY'))
+    const hot = deps.keyAddress('ENS_HOT_KEY')
+    const port = deps.port()
+    await port.simulateSetText(plan.name, RECORD_KEY, recordJson(plan))
+    deps.log(`simulate setText ${RECORD_KEY}: ok`)
+    await port.simulateGrant(RECORD_KEY, hot)
+    deps.log(`simulate grant setText ${RECORD_KEY} to hot key: ok`)
     return
   }
 
-  if (mechanism === 'not-expressible') {
+  if (scope !== 'per-key') {
     deps.log('scope=not-expressible')
-    throw new Error('ENS_SCOPE_MECHANISM must be per-key or per-type (from the ENS workshop). Nothing was written or granted.')
+    throw new Error('ENS_SCOPE_MECHANISM must be per-key, the only scope this resolver enforces. Nothing was written or granted.')
   }
 
-  const plan = buildPlan(env, deps.now())
+  const plan = buildPlan(strict, deps.now())
   checkPlan(plan)
-  const ctx: Ctx = { plan, owner: deps.keyAddress('ENS_OWNER_KEY'), hot: deps.keyAddress('ENS_HOT_KEY'), mechanism }
+  const owner = deps.keyAddress('ENS_OWNER_KEY')
+  requireOwner(owner)
+  const hot = deps.keyAddress('ENS_HOT_KEY')
+  if (hot.toLowerCase() === owner.toLowerCase()) throw new Error('ENS_HOT_KEY must differ from ENS_OWNER_KEY')
   const port = deps.port()
+  const ctx: Ctx = { plan, hot }
 
   for (const step of steps) {
-    const wrote = await step.run(port, ctx)
-    deps.log(`${step.name}: ${wrote ? 'written' : 'skipped'}`)
+    const hash = await step.run(port, ctx)
+    deps.log(`${step.name}: ${hash === null ? 'skipped' : `written ${hash}`}`)
   }
 
   deps.log(`read-back ${plan.name}:`)
   const resolver = await port.resolverOf(plan.name)
-  if (resolver.toLowerCase() !== ENS_CONTRACTS.resolver.toLowerCase()) {
-    throw new Error(`registry resolver for ${plan.name} is ${resolver}, not ENS_CONTRACTS.resolver`)
-  }
   deps.log(`  resolver=${resolver}`)
   deps.log(`  addr=${await port.addr(plan.name)}`)
   for (const key of READ_KEYS) deps.log(`  text[${key}]=${await port.text(plan.name, key)}`)
-  deps.log(`  hot key setText grant=${await port.hasGrant(plan.name, grantFor(mechanism), ctx.hot)}`)
-  deps.log(`scope=${mechanism}`)
-  deps.log(README[mechanism])
-}
-
-export async function sendAndWait(hash: Promise<Hex>, wait: (tx: Hex) => Promise<{ status: string }>): Promise<void> {
-  const tx = await hash
-  const receipt = await wait(tx)
-  if (receipt.status !== 'success') throw new Error(`transaction ${tx} reverted`)
+  if (await port.hasRole(addrResource(), ROLE_SET_ADDR, hot)) throw new Error('hot key holds the addr role after the run')
+  deps.log(`  hot key setText ${RECORD_KEY} grant=${await port.hasRole(textResource(RECORD_KEY), ROLE_SET_TEXT, hot)}`)
+  deps.log(`  hot key addr grant=false`)
+  deps.log(`scope=${scope}`)
+  deps.log(`README: the ghost hot key can call setText on ${RECORD_KEY} only, resolver-wide. It cannot write addr.`)
 }
 
 export function viemPort(rpcUrl: string, ownerKey: Hex): EnsPort {
-  if (ENS_CONTRACTS.registry === zeroAddress || ENS_CONTRACTS.resolver === zeroAddress) {
-    throw new Error('ENS_CONTRACTS still holds placeholder addresses. Set the ENSv2 Sepolia addresses confirmed at the workshop first.')
-  }
-  const { registry, resolver } = ENS_CONTRACTS
   const transport = http(rpcUrl)
+  const account = privateKeyToAccount(ownerKey)
   const pub = createPublicClient({ chain: sepolia, transport })
-  const wallet = createWalletClient({ account: privateKeyToAccount(ownerKey), chain: sepolia, transport })
-  const send = (hash: Promise<Hex>) => sendAndWait(hash, (tx) => pub.waitForTransactionReceipt({ hash: tx }))
-  const resourceOf = (name: string, grant: Grant): Hex =>
-    keccak256(encodePacked(['bytes32', 'string'], [namehash(name), grant.mechanism === 'per-key' ? `text:${grant.key}` : 'text']))
+  const wallet = createWalletClient({ account, chain: sepolia, transport })
+  const address = ENS_CONTRACTS.resolver
+  const send = async (hash: Promise<Hex>): Promise<Hex> => {
+    const tx = await hash
+    const receipt = await pub.waitForTransactionReceipt({ hash: tx })
+    if (receipt.status !== 'success') throw new Error(`transaction ${tx} reverted`)
+    return tx
+  }
 
   return {
-    owner: async (name) => (await pub.readContract({ address: registry, abi: registryAbi, functionName: 'owner', args: [namehash(name)] })).toLowerCase(),
-    createSubname: (parent, label, owner) =>
-      send(wallet.writeContract({ address: registry, abi: registryAbi, functionName: 'setSubnodeOwner', args: [namehash(parent), labelhash(label), owner as Address] })),
-    resolverOf: async (name) =>
-      (await pub.readContract({ address: registry, abi: registryAbi, functionName: 'resolver', args: [namehash(name)] })).toLowerCase(),
-    setResolver: (name) => send(wallet.writeContract({ address: registry, abi: registryAbi, functionName: 'setResolver', args: [namehash(name), resolver] })),
-    addr: (name) => pub.readContract({ address: resolver, abi: resolverAbi, functionName: 'addr', args: [namehash(name)] }),
-    setAddr: (name, addr) => send(wallet.writeContract({ address: resolver, abi: resolverAbi, functionName: 'setAddr', args: [namehash(name), addr as Address] })),
-    text: (name, key) => pub.readContract({ address: resolver, abi: resolverAbi, functionName: 'text', args: [namehash(name), key] }),
-    setText: (name, key, value) => send(wallet.writeContract({ address: resolver, abi: resolverAbi, functionName: 'setText', args: [namehash(name), key, value] })),
-    hasGrant: (name, grant, account) =>
-      pub.readContract({ address: resolver, abi: resolverAbi, functionName: 'hasRoles', args: [resourceOf(name, grant), SET_TEXT_ROLE, account as Address] }),
-    grantSetText: (name, grant, account) =>
-      send(wallet.writeContract({ address: resolver, abi: resolverAbi, functionName: 'grantRoles', args: [resourceOf(name, grant), SET_TEXT_ROLE, account as Address] })),
+    resolverOf: async (name) => (await pub.getEnsResolver({ name: normalize(name) })) ?? null,
+    addr: (name) => pub.getEnsAddress({ name: normalize(name) }),
+    setAddr: (name, addr) =>
+      send(wallet.writeContract({ chain: sepolia, account, address, abi: resolverAbi, functionName: 'setAddress', args: [dnsName(name), COIN_ETH, addr] })),
+    text: (name, key) => pub.getEnsText({ name: normalize(name), key }),
+    setText: (name, key, value) =>
+      send(wallet.writeContract({ chain: sepolia, account, address, abi: resolverAbi, functionName: 'setText', args: [dnsName(name), key, value] })),
+    hasRole: (resource, role, acct) =>
+      pub.readContract({ address, abi: resolverAbi, functionName: 'hasRoles', args: [resource, role, acct as Address] }),
+    grantSetter: (key, acct) =>
+      send(wallet.writeContract({ chain: sepolia, account, address, abi: resolverAbi, functionName: 'grantSetterRoles', args: [setterFor(key), acct as Address] })),
+    simulateSetText: async (name, key, value) => {
+      await pub.simulateContract({ address, abi: resolverAbi, functionName: 'setText', args: [dnsName(name), key, value], account: account.address })
+    },
+    simulateGrant: async (key, acct) => {
+      await pub.simulateContract({ address, abi: resolverAbi, functionName: 'grantSetterRoles', args: [setterFor(key), acct as Address], account: account.address })
+    },
   }
 }
 
