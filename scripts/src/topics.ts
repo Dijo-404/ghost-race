@@ -4,6 +4,7 @@ import { need, opt } from './env.js'
 
 export type Env = Record<string, string | undefined>
 export type TopicClient = { createTopic(memo: string, submitKey: Key): Promise<string> }
+export type TopicConnect = (network: string, payerId: string, payerKey: string) => TopicClient & { close(): void }
 export type Keys = { ghost: () => PublicKey; operator: () => PublicKey }
 export type Row = {
   name: string
@@ -13,6 +14,8 @@ export type Row = {
   id: string | null
   status: 'created' | 'exists' | 'planned'
 }
+
+const FLAGS = ['--dry-run', '--force']
 
 const SPECS = [
   { name: 'commits', envVar: 'TOPIC_COMMITS', holder: 'Ghost (ghost key)', key: (k: Keys) => k.ghost() },
@@ -47,7 +50,8 @@ export async function ensureTopics(
   return rows
 }
 
-function hederaTopics(client: Client): TopicClient {
+function connectTopics(network: string, payerId: string, payerKey: string): TopicClient & { close(): void } {
+  const client = Client.forName(network).setOperator(payerId, payerKey)
   return {
     async createTopic(memo, submitKey) {
       const response = await new TopicCreateTransaction().setTopicMemo(memo).setSubmitKey(submitKey).execute(client)
@@ -55,27 +59,40 @@ function hederaTopics(client: Client): TopicClient {
       if (!receipt.topicId) throw new Error('Topic create receipt has no topic ID')
       return receipt.topicId.toString()
     },
+    close: () => client.close(),
   }
 }
 
-export default async function (argv: string[]) {
+export async function runTopics(argv: string[], connect: TopicConnect = connectTopics): Promise<Row[]> {
+  const unknown = argv.filter((arg) => !FLAGS.includes(arg))
+  if (unknown.length > 0) throw new Error(`Unknown flag ${unknown.join(', ')}. Allowed: ${FLAGS.join(', ')}`)
   const dryRun = argv.includes('--dry-run')
   const force = argv.includes('--force')
   const network = opt('HEDERA_NETWORK', 'testnet')
-  const client = dryRun
-    ? null
-    : hederaTopics(Client.forName(network).setOperator(need('OPERATOR_ACCOUNT_ID'), need('OPERATOR_PRIVATE_KEY')))
+  const payer = dryRun ? null : { id: need('OPERATOR_ACCOUNT_ID'), key: need('OPERATOR_PRIVATE_KEY') }
   const keys: Keys = {
     ghost: () => PrivateKey.fromStringECDSA(need('GHOST_PRIVATE_KEY')).publicKey,
     operator: () => PrivateKey.fromString(need('OPERATOR_PRIVATE_KEY')).publicKey,
   }
-  const rows = await ensureTopics(client, process.env, keys, force, (row) => {
-    if (row.id !== null) console.log(`${row.envVar}=${row.id}`)
-  })
+  const needsClient = SPECS.some((spec) => force || !process.env[spec.envVar])
+  const client = payer !== null && needsClient ? connect(network, payer.id, payer.key) : null
+  let rows: Row[]
+  try {
+    rows = await ensureTopics(client, process.env, keys, force, (row) => {
+      if (row.id !== null) console.log(`${row.envVar}=${row.id}`)
+    })
+  } finally {
+    client?.close()
+  }
   console.log('\n| Topic | ID | Submit key holder | HashScan |\n| --- | --- | --- | --- |')
   for (const row of rows) {
     const id = row.id ?? '(planned)'
     const link = row.id === null ? '' : `https://hashscan.io/${network}/topic/${row.id}`
     console.log(`| ${row.name} | ${id} | ${row.holder} | ${link} |`)
   }
+  return rows
+}
+
+export default async function (argv: string[]) {
+  await runTopics(argv)
 }
