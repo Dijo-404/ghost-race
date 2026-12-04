@@ -1,0 +1,12 @@
+.git
+.env*
+!.env.example
+**/node_modules
+**/dist
+**/.next
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/*.db
+**/coverage
