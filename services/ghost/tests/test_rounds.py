@@ -1,3 +1,4 @@
+import json
 import threading
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -233,6 +234,20 @@ def test_paused_with_stored_commit_returns_that_commit() -> None:
     assert response.json() == original
 
 
+def test_paused_recovery_republishes_stored_commit() -> None:
+    rig = Rig()
+    rig.hcs.fail_next = True
+    assert rig.commit().status_code == 503
+    stored = rig.vault.get(ROUND)
+    rig.settings.ghost_paused = True
+
+    response = rig.commit()
+    assert response.status_code == 200
+    assert len(rig.commit_topic()) == 1
+    assert response.json()["commitment"] == commitment_of(json.loads(stored.plan_json), stored.salt)
+    assert rig.vault.get(ROUND).salt == stored.salt
+
+
 def test_commit_at_or_after_open_is_too_late() -> None:
     rig = Rig()
     rig.clock.now = datetime(2026, 12, 5, 10, 5, tzinfo=UTC)
@@ -240,6 +255,19 @@ def test_commit_at_or_after_open_is_too_late() -> None:
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "TOO_LATE"
     assert rig.commit_topic() == []
+
+
+def test_stored_commit_without_seq_after_open_is_too_late_and_unpublished() -> None:
+    rig = Rig()
+    rig.hcs.fail_next = True
+    assert rig.commit().status_code == 503
+    rig.clock.now = datetime(2026, 12, 5, 10, 5, tzinfo=UTC)
+
+    response = rig.commit()
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "TOO_LATE"
+    assert rig.commit_topic() == []
+    assert rig.vault.get(ROUND).commit_seq is None
 
 
 def test_empty_ens_name_is_500_before_publish() -> None:
