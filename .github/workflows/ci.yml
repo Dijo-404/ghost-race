@@ -33,12 +33,13 @@ jobs:
             "timeout": "10s"
           }
           EOF
-          npx -y markdown-link-check@3 -q -c "$RUNNER_TEMP/mlc.json" README.md $(find docs -name '*.md')
+          npx -y markdown-link-check@3 -q -c "$RUNNER_TEMP/mlc.json" README.md CONTRIBUTING.md AGENTS.md AI_USAGE.md CHANGELOG.md $(find docs .github -name '*.md')
       - name: Render Mermaid diagrams
         run: |
           mkdir -p "$RUNNER_TEMP/mermaid"
-          for f in README.md $(find docs -name '*.md'); do
-            npx -y @mermaid-js/mermaid-cli@11 -i "$f" -o "$RUNNER_TEMP/mermaid/$(echo "$f" | tr / _)"
+          echo '{"args":["--no-sandbox"]}' > "$RUNNER_TEMP/pptr.json"
+          for f in README.md CONTRIBUTING.md AGENTS.md AI_USAGE.md CHANGELOG.md $(find docs .github -name '*.md'); do
+            npx -y @mermaid-js/mermaid-cli@11 -p "$RUNNER_TEMP/pptr.json" -i "$f" -o "$RUNNER_TEMP/mermaid/$(echo "$f" | tr / _)"
           done
 
   python:
