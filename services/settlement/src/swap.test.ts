@@ -1,9 +1,10 @@
-import { InsufficientFundsError, NonceTooLowError, custom, keccak256, type Address, type Hex } from 'viem'
+import { HttpRequestError, InsufficientFundsError, NonceTooLowError, custom, encodeFunctionData, erc20Abi, keccak256, maxUint256, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import type { Context } from './ctx.js'
-import { buildWallet, createSwapRouter } from './internal/swap.js'
+import { createFakeHcs } from './hcs.js'
+import { buildWallet, createSwapRouter, executorClient, vetoRecorder } from './internal/swap.js'
 import { createServer } from './server.js'
 import { ROUTERS, executeSwap, type Receipt, type SwapDeps } from './swap.js'
 import { UniswapError } from './uniswap.js'
@@ -11,6 +12,7 @@ import { UniswapError } from './uniswap.js'
 const WALLET = '0x1111111111111111111111111111111111111111' as Address
 const WETH = '0x2222222222222222222222222222222222222222' as Address
 const ROUTER = ROUTERS[11155111]!
+const PERMIT2 = '0x000000000022D473030F116dDEE9F6B43aC78BA3' as Address
 const OTHER = '0x3333333333333333333333333333333333333333' as Address
 const RAW = ('0x02' + 'ee'.repeat(40)) as Hex
 const HASH = keccak256(RAW)
@@ -28,13 +30,15 @@ function quoteFor(chainId = 11155111, raw: Record<string, unknown> = {}) {
     quoteId: 'q-1',
     chainId,
     amountIn: '1',
-    amountOut: '2',
+    amountOut: '5000000',
     requestedAt: '2026-12-05T10:00:00Z',
     raw: { quote: { quoteId: 'q-1', slippage: 0.5 }, ...raw },
   }
 }
 
-const approvalTx = { to: WETH, data: '0x095ea7b3', value: '0' }
+const approveData = (spender: Address, amount: bigint) =>
+  encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [spender, amount] })
+const approvalTx = { to: WETH, data: approveData(PERMIT2, maxUint256), value: '0' }
 const swapTx = { to: ROUTER, data: '0xdead', value: '0' }
 
 function makeDeps(over: Partial<SwapDeps> = {}) {
@@ -204,7 +208,10 @@ describe('executeSwap', () => {
     ['ETH value', { ...approvalTx, value: '100' }],
     ['empty calldata', { ...approvalTx, data: '0x' }],
     ['another chain', { ...approvalTx, chainId: 1 }],
-  ])('refuses an approval to %s with no send', async (_name, tx) => {
+    ['an unknown spender', { ...approvalTx, data: approveData(OTHER, maxUint256) }],
+    ['an amount below the swap', { ...approvalTx, data: approveData(PERMIT2, 1n) }],
+    ['a call that is not approve', { ...approvalTx, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [OTHER, maxUint256] }) }],
+  ])('refuses an approval with %s and no send', async (_name, tx) => {
     const deps = makeDeps()
     vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: tx })
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'approval_failed', vetoed: false })
@@ -238,6 +245,23 @@ describe('executeSwap', () => {
   it('accepts slippage equal to maxSlipBps / 100', async () => {
     const deps = makeDeps()
     expect((await executeSwap(deps, { ...REQ, maxSlipBps: 50 })).swapTx).toBe(HASH)
+  })
+
+  it('asks the quote for the slippage tolerance in percent', async () => {
+    const deps = makeDeps()
+    await executeSwap(deps, REQ)
+    expect(deps.uniswap.quote).toHaveBeenCalledWith(expect.objectContaining({ slippageTolerance: 0.5 }), { priority: 'score' })
+  })
+
+  it('vetoes a quote whose output is below the floor at the latest price, and accepts one at the floor', async () => {
+    const low = makeDeps()
+    vi.mocked(low.uniswap.quote).mockResolvedValueOnce({ ...quoteFor(), amountOut: '4974999' })
+    expect(await executeSwap(low, REQ)).toEqual({ swapTx: null, error: 'slippage_too_high', vetoed: true })
+    expect(low.wallet.sendRawTransaction).not.toHaveBeenCalled()
+
+    const atFloor = makeDeps()
+    vi.mocked(atFloor.uniswap.quote).mockResolvedValueOnce({ ...quoteFor(), amountOut: '4975000' })
+    expect((await executeSwap(atFloor, REQ)).swapTx).toBe(HASH)
   })
 
   it('does not send the swap when the budget ran out during the approval', async () => {
@@ -326,22 +350,51 @@ describe('executeSwap', () => {
     expect(deps.waitForReceipt).not.toHaveBeenCalled()
   })
 
-  it.each([new NonceTooLowError(), new InsufficientFundsError()])(
-    'returns broadcast_rejected with no hash when the node rejects the raw tx (%s)',
-    async (rejection) => {
-      const deps = makeDeps({
-        wallet: {
-          address: WALLET,
-          signTransaction: vi.fn(async () => RAW),
-          sendRawTransaction: vi.fn(async () => Promise.reject(rejection)),
-          signTypedData: vi.fn(),
-        },
-      })
-      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'broadcast_rejected', vetoed: false })
-      expect(deps.waitForReceipt).not.toHaveBeenCalled()
-      expect(deps.recordGas).not.toHaveBeenCalled()
-    },
-  )
+  it('returns broadcast_rejected with no hash when the node rejects the funds', async () => {
+    const deps = makeDeps({
+      wallet: {
+        address: WALLET,
+        signTransaction: vi.fn(async () => RAW),
+        sendRawTransaction: vi.fn(async () => Promise.reject(new InsufficientFundsError())),
+        signTypedData: vi.fn(),
+      },
+    })
+    expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'broadcast_rejected', vetoed: false })
+    expect(deps.waitForReceipt).not.toHaveBeenCalled()
+    expect(deps.recordGas).not.toHaveBeenCalled()
+  })
+
+  it('reports the hash as unknown on nonce too low, since our own retried send may have landed', async () => {
+    const deps = makeDeps({
+      wallet: {
+        address: WALLET,
+        signTransaction: vi.fn(async () => RAW),
+        sendRawTransaction: vi.fn(async () => Promise.reject(new NonceTooLowError())),
+        signTypedData: vi.fn(),
+      },
+    })
+    expect(await executeSwap(deps, REQ)).toEqual({ swapTx: HASH, error: 'swap_outcome_unknown', vetoed: false })
+    expect(deps.addDailySpend).toHaveBeenCalledTimes(1)
+    expect(deps.waitForReceipt).not.toHaveBeenCalled()
+  })
+
+  it('logs the send failure without the RPC URL or the request body', async () => {
+    const deps = makeDeps({
+      wallet: {
+        address: WALLET,
+        signTransaction: vi.fn(async () => RAW),
+        sendRawTransaction: vi.fn(async () =>
+          Promise.reject(new HttpRequestError({ url: 'https://rpc.example/v2/SECRETKEY', body: { params: ['0xSIGNED'] } })),
+        ),
+        signTypedData: vi.fn(),
+      },
+    })
+    await executeSwap(deps, REQ)
+    const logged = JSON.stringify(vi.mocked(deps.log.error).mock.calls)
+    expect(logged).toContain('HTTP request failed')
+    expect(logged).not.toContain('SECRETKEY')
+    expect(logged).not.toContain('0xSIGNED')
+  })
 
   it('returns sign_failed and sends nothing when the guard check throws', async () => {
     const deps = makeDeps({ enforce: vi.fn(async () => Promise.reject(new Error('db down'))) })
@@ -426,6 +479,39 @@ function fakeRpc(over: Record<string, (params: unknown[]) => unknown> = {}) {
   })
   return { calls, transport }
 }
+
+describe('executorClient', () => {
+  it('quotes and builds the swap for the ghost wallet, which is the /swap from', async () => {
+    const bodies: Array<{ path: string; body: Record<string, unknown> }> = []
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
+      bodies.push({ path, body })
+      const json = path.endsWith('/quote')
+        ? { quote: { quoteId: 'q-1', chainId: 11155111, input: { amount: body.amount }, output: { amount: '5000000' }, slippage: 0.5 } }
+        : path.endsWith('/check_approval')
+          ? { approval: null }
+          : { swap: { to: ROUTER, data: '0xdead', value: '0', from: WALLET, chainId: 11155111 } }
+      return new Response(JSON.stringify(json), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    const ctx = { config: { UNISWAP_API_KEY: 'key' }, fetch, clock: () => new Date(0), log: silent() } as unknown as Context
+    const deps = makeDeps({ uniswap: executorClient(ctx, WALLET) })
+    expect((await executeSwap(deps, REQ)).swapTx).toBe(HASH)
+    const quote = bodies.find((b) => b.path.endsWith('/quote'))
+    expect(quote?.body.swapper).toBe(WALLET)
+    expect(bodies.find((b) => b.path.endsWith('/swap'))).toBeDefined()
+  })
+})
+
+describe('vetoRecorder', () => {
+  it('writes a guardrail veto to the ledger topic with the round as ref and amount 0', async () => {
+    const hcs = createFakeHcs()
+    await vetoRecorder(hcs)({ reason: 'paused', sizeUsd: SIZE, roundId: ROUND })
+    expect(hcs.messages('ledger')).toEqual([
+      expect.objectContaining({ type: 'ledger', kind: 'veto', source: 'guardrail', amount: '0', unit: 'tinybar', ref: ROUND }),
+    ])
+  })
+})
 
 describe('buildWallet', () => {
   it('refuses a chain without a config', () => {
@@ -522,6 +608,32 @@ describe('POST /internal/swap', () => {
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ swapTx: null, error: 'direction_unsupported', vetoed: false })
     expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+  })
+
+  it('runs two swaps one after the other, so the second sees the first spend against the cap', async () => {
+    let spent = 0
+    const cap = SIZE
+    const deps = makeDeps({
+      enforce: vi.fn(async () => {
+        const seen = spent
+        await new Promise((done) => setTimeout(done, 5))
+        return seen + SIZE > cap ? { allow: false as const, reason: 'over_daily_cap' as const } : { allow: true as const }
+      }),
+      addDailySpend: vi.fn(async (sizeUsd: number) => {
+        spent += sizeUsd
+      }),
+    })
+    const server = app(deps)
+    const [a, b] = await Promise.all([
+      request(server).post('/internal/swap').set('x-internal-token', 'secret').send(REQ),
+      request(server).post('/internal/swap').set('x-internal-token', 'secret').send(REQ),
+    ])
+    const outcomes = [a.body, b.body].sort((x, y) => Number(x.vetoed) - Number(y.vetoed))
+    expect(outcomes).toEqual([
+      { swapTx: HASH, error: null, vetoed: false },
+      { swapTx: null, error: 'over_daily_cap', vetoed: true },
+    ])
+    expect(spent).toBe(SIZE)
   })
 
   it('never answers 500 when the Uniswap client throws a non-Uniswap error', async () => {

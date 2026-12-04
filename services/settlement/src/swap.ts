@@ -1,4 +1,4 @@
-import { BaseError, InsufficientFundsError, NonceTooLowError, keccak256, type Address, type Hex } from 'viem'
+import { BaseError, InsufficientFundsError, decodeFunctionData, erc20Abi, keccak256, type Address, type Hex } from 'viem'
 import { z } from 'zod'
 import type { Check } from './guardrails.js'
 import type { Logger } from './log.js'
@@ -40,6 +40,9 @@ export type SwapDeps = {
 export const ROUTERS: Record<number, Address> = {
   11155111: '0x3A9D48AB9751398BbFa63ad67599Bb04e4BdF98b',
 }
+
+// Uniswap Permit2, the same address on every chain. Approvals may only name it or the router.
+const PERMIT2: Address = '0x000000000022D473030F116dDEE9F6B43aC78BA3'
 
 // The ghost gives up after 60 s; the executor returns before that, so the hash reaches the reveal.
 const DEADLINE_MS = 40_000
@@ -86,6 +89,23 @@ function toTx(raw: unknown, to: Address, from: Address, stop: string, chainId: n
   return { to, data: tx.data as Hex, value }
 }
 
+// An approval the executor will broadcast: approve(spender, amount) on WETH, spender Permit2 or the router, amount covering the swap.
+function toApproval(raw: unknown, weth: Address, from: Address, chainId: number, router: Address, amountIn: bigint): TxRequest {
+  const tx = toTx(raw, weth, from, 'approval_failed', chainId)
+  let call
+  try {
+    call = decodeFunctionData({ abi: erc20Abi, data: tx.data })
+  } catch {
+    throw new Stop('approval_failed')
+  }
+  const [spender, amount] = call.args as readonly [Address, bigint]
+  const spenders = [PERMIT2, router].map((a) => a.toLowerCase())
+  if (call.functionName !== 'approve' || !spenders.includes(spender.toLowerCase()) || amount < amountIn) {
+    throw new Stop('approval_failed')
+  }
+  return tx
+}
+
 // The primary type is the one no other struct references.
 function toPermit(raw: unknown): TypedPermit {
   const permit = permitJson.parse(raw)
@@ -96,9 +116,15 @@ function toPermit(raw: unknown): TypedPermit {
   return { domain: permit.domain, types: permit.types, primaryType: roots[0]!, message: permit.values }
 }
 
-// A node rejection means the tx never entered the pool; a timeout or drop does not.
+// Only a funds rejection means the tx never entered the pool. A nonce error can follow our own retried send, so it is unknown.
 function nodeRejected(err: unknown): boolean {
-  return err instanceof BaseError && err.walk((e) => e instanceof NonceTooLowError || e instanceof InsufficientFundsError) !== null
+  return err instanceof BaseError && err.walk((e) => e instanceof InsufficientFundsError) !== null
+}
+
+// Logs only a message: viem's full message carries the request body and RPC URL, which can hold an API key.
+export function errorSummary(err: unknown): string {
+  if (err instanceof BaseError) return err.shortMessage
+  return err instanceof Error ? err.name : 'non-error thrown'
 }
 
 function wethAmount(sizeUsd: number, priceUsd: number): string {
@@ -120,7 +146,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     try {
       await write()
     } catch (err) {
-      deps.log.error('ledger write failed', { roundId, label, error: String(err) })
+      deps.log.error('ledger write failed', { roundId, label, error: errorSummary(err) })
     }
   }
 
@@ -185,22 +211,24 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       throw new Stop('approval_failed')
     }
     if (approval) {
-      const { receipt } = await broadcast(toTx(approval, deps.weth, deps.wallet.address, 'approval_failed', deps.chainId), 'approval_failed', false)
+      const approve = toApproval(approval, deps.weth, deps.wallet.address, deps.chainId, router, BigInt(amountIn))
+      const { receipt } = await broadcast(approve, 'approval_failed', false)
       if (receipt.status === 'reverted') return { swapTx: null, error: 'approval_failed', vetoed: false }
     }
 
     let quote: Quote
     try {
-      quote = await deps.uniswap.quote({ chainId: deps.chainId, amountIn }, { priority: 'score' })
+      quote = await deps.uniswap.quote({ chainId: deps.chainId, amountIn, slippageTolerance: maxSlipBps / 100 }, { priority: 'score' })
     } catch (err) {
       const noRoute = err instanceof UniswapError && err.code === 'NO_ROUTE'
       throw new Stop(noRoute ? 'no_route' : 'quote_failed')
     }
     if (quote.chainId !== deps.chainId) return { swapTx: null, error: 'chain_mismatch', vetoed: false }
 
-    // shortcut: quote slippage is checked after the quote, not sent as slippageTolerance; send it once #18 has the field.
+    // The quote's own slippage and the output floor at the latest price both have to hold.
     const slippage = slippageJson.safeParse(quote.raw)
-    if (!slippage.success || slippage.data.quote.slippage > maxSlipBps / 100) {
+    const minOut = (BigInt(Math.round(sizeUsd * 1e6)) * BigInt(10_000 - maxSlipBps)) / 10_000n
+    if (!slippage.success || slippage.data.quote.slippage > maxSlipBps / 100 || BigInt(quote.amountOut) < minOut) {
       await ledger('veto', () => deps.recordVeto({ reason: 'slippage_too_high', sizeUsd, roundId }))
       return { swapTx: null, error: 'slippage_too_high', vetoed: true }
     }
@@ -228,7 +256,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     if (receipt.status === 'reverted') return { swapTx: null, error: 'reverted', vetoed: false }
     return { swapTx: hash, error: null, vetoed: false }
   } catch (err) {
-    deps.log.error('swap stopped', { roundId, error: String(err) })
+    deps.log.error('swap stopped', { roundId, error: errorSummary(err) })
     if (swapHash) return { swapTx: swapHash, error: 'swap_outcome_unknown', vetoed: false }
     if (err instanceof Stop) return { swapTx: null, error: err.code, vetoed: false }
     if (broadcasted) return { swapTx: null, error: 'swap_outcome_unknown', vetoed: false }

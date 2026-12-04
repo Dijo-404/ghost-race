@@ -3,15 +3,16 @@ import { createPublicClient, createWalletClient, http, type Address, type Hex, t
 import { privateKeyToAccount } from 'viem/accounts'
 import { sepolia } from 'viem/chains'
 import { z } from 'zod'
+import { createBucket, wait } from '../bucket.js'
 import { loadConfig } from '../config.js'
-import { createContext } from '../ctx.js'
+import { createContext, type Context } from '../ctx.js'
 import { addDailySpend, checkSwap, readDailySpend } from '../guardrails.js'
-import { createHcsPublisher } from '../hcs.js'
-import { recordGas } from '../ledger.js'
+import { createHcsPublisher, type HcsPublisher } from '../hcs.js'
+import { recordGas, recordVeto } from '../ledger.js'
 import { createLogger } from '../log.js'
 import { ring } from '../prices.js'
-import { executeSwap, type Receipt, type SwapDeps, type TxRequest, type TypedPermit } from '../swap.js'
-import { sharedClient } from '../uniswap.js'
+import { errorSummary, executeSwap, type Receipt, type SwapDeps, type TxRequest, type TypedPermit } from '../swap.js'
+import { createUniswapClient, type UniswapClient } from '../uniswap.js'
 
 // Sepolia WETH, as in uniswap.ts TOKENS[11155111].
 const SEPOLIA_WETH = '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14' as Address
@@ -26,8 +27,34 @@ const body = z.object({
 
 const log = createLogger()
 
+export function vetoRecorder(hcs: HcsPublisher): SwapDeps['recordVeto'] {
+  // shortcut: veto amount is 0, the ledger has no USD-to-tinybar rule; upgrade when protocol.md sets one.
+  return ({ roundId }) => recordVeto(hcs, { amountTinybar: '0', ref: roundId })
+}
+
+// The swapper is the ghost wallet: Uniswap builds quote and calldata for it, and /swap must echo it as `from`.
+export function executorClient(ctx: Context, swapper: Address): UniswapClient {
+  // shortcut: a second rate bucket, so the executor and sharedClient each get 6/s; share one bucket once #18 exports it.
+  return createUniswapClient({
+    apiKey: ctx.config.UNISWAP_API_KEY,
+    swapper,
+    fetch: ctx.fetch,
+    clock: ctx.clock,
+    sleep: wait,
+    bucket: createBucket({ ratePerSec: 6, clock: ctx.clock, sleep: wait }),
+    log: ctx.log,
+  })
+}
+
 export function createSwapRouter(getDeps: () => SwapDeps): Router {
   const router = Router()
+  // One swap at a time: the daily cap check and its spend add must not interleave with another swap.
+  let queue: Promise<unknown> = Promise.resolve()
+  const serial = <T>(run: () => Promise<T>): Promise<T> => {
+    const next = queue.then(run)
+    queue = next.catch(() => undefined)
+    return next
+  }
   router.post('/swap', async (req, res) => {
     const parsed = body.safeParse(req.body)
     if (!parsed.success) {
@@ -35,9 +62,9 @@ export function createSwapRouter(getDeps: () => SwapDeps): Router {
       return
     }
     try {
-      res.json(await executeSwap(getDeps(), parsed.data))
+      res.json(await serial(() => executeSwap(getDeps(), parsed.data)))
     } catch (err) {
-      log.error('swap setup failed', { error: String(err) })
+      log.error('swap setup failed', { error: errorSummary(err) })
       res.json({ swapTx: null, error: 'sign_failed', vetoed: false })
     }
   })
@@ -76,7 +103,7 @@ function liveDeps(): SwapDeps {
   const { wallet, waitForReceipt } = buildWallet(config.GHOST_EVM_KEY as Hex, config.SWAP_CHAIN_ID, http(config.SEPOLIA_RPC_URL))
   const hcs = createHcsPublisher(config)
   live = {
-    uniswap: sharedClient(ctx),
+    uniswap: executorClient(ctx, wallet.address),
     wallet,
     waitForReceipt,
     chainId: config.SWAP_CHAIN_ID,
@@ -98,8 +125,7 @@ function liveDeps(): SwapDeps {
         maxDailyUsd: config.MAX_DAILY_USD,
       }),
     addDailySpend: (sizeUsd) => addDailySpend(ctx.pool(), clock(), sizeUsd),
-    // shortcut: veto ledger payload is #25's, which is not merged; the veto still returns vetoed: true and logs, upgrade when #25 lands.
-    recordVeto: () => Promise.reject(new Error('veto ledger payload not wired (#25)')),
+    recordVeto: vetoRecorder(hcs),
     recordGas: ({ roundId, amountWei, tx }) => recordGas(hcs, { amountWei, tx, ref: roundId }),
     log,
   }
