@@ -1,6 +1,6 @@
 import { moveBps } from '@ghost/protocol/score'
 import { describe, expect, it } from 'vitest'
-import { movePoints, playerLine, shouldPoll, timeLeft } from './math'
+import { movePoints, moveText, playerLine, shouldPoll, timeLeft } from './math'
 
 describe('playerLine', () => {
   const points = [
@@ -74,5 +74,17 @@ describe('movePoints', () => {
   it('keeps the protocol flat move exact', () => {
     const series = movePoints('1000', [{ ts: '2026-12-05T10:50:15Z', price: '1000.2' }], from, to)
     expect(series).toEqual([{ t: Date.parse('2026-12-05T10:50:15Z'), v: moveBps('1000', '1000.2') }])
+  })
+})
+
+describe('moveText', () => {
+  it('renders a move the protocol reports as flat as FLAT', () => {
+    expect(moveText(moveBps('1000', '1000.3'))).toBe('FLAT')
+    expect(moveText(moveBps('1000', '999.7'))).toBe('FLAT')
+  })
+
+  it('renders a move just outside the flat band with its sign', () => {
+    expect(moveText(moveBps('1000', '1000.4'))).toBe('+4 bps')
+    expect(moveText(moveBps('1000', '999.6'))).toBe('-4 bps')
   })
 })

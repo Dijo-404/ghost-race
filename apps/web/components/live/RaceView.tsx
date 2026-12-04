@@ -1,6 +1,5 @@
-import { isFlat } from '@ghost/protocol/score'
 import { PriceChart } from '../chart/PriceChart'
-import { playerLine, timeLeft } from './math'
+import { moveText, playerLine, timeLeft } from './math'
 import type { LiveView } from './race'
 
 type Props = {
@@ -12,10 +11,6 @@ type Props = {
 function clock(ms: number): string {
   const s = Math.ceil(ms / 1000)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-}
-
-function moveText(bps: number): string {
-  return isFlat(bps) ? 'FLAT' : `${bps > 0 ? '+' : ''}${bps} bps`
 }
 
 export function RaceView({ view, nowMs, error }: Props) {
