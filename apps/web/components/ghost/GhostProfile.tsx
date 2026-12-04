@@ -3,7 +3,7 @@ import { CalibrationChart } from '../chart/CalibrationChart'
 import type { GhostStats } from '../../lib/api.types'
 import { ensApp, hashscanTopic } from '../../lib/links'
 import type { GhostIdentity, GhostRecord } from '../../lib/ens'
-import { fortuneParts, smallSampleNote } from './format'
+import { fortuneParts, smallSampleNote, validRecord } from './format'
 import { MetricRow } from './MetricRow'
 
 type Props = { name: string; identity: GhostIdentity; stats: GhostStats | null }
@@ -15,7 +15,7 @@ function sameRecord(a: GhostRecord, b: GhostStats['record']): boolean {
 }
 
 export function GhostProfile({ name, identity, stats }: Props) {
-  const ensRecord = identity.source === 'ens' ? identity.record : null
+  const ensRecord = identity.source === 'ens' && identity.record && validRecord(identity.record) ? identity.record : null
   const record = ensRecord ?? stats?.record ?? null
   const shownName = name || stats?.name || ''
   const account = identity.accountId ?? stats?.ghostAccount ?? null

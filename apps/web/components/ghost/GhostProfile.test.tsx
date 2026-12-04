@@ -61,6 +61,15 @@ describe('GhostProfile', () => {
     expect(html).not.toContain('Showing API stats')
   })
 
+  it('falls back to API stats when the ENS record breaks the rules', () => {
+    const bad = { ...ENS_RECORD, n: 99 }
+    const html = renderToString(<GhostProfile name="ghost.example.eth" identity={{ ...ENS, record: bad }} stats={mockGhostStats()} />)
+
+    expect(html).toContain('Showing API stats; ENS record not available.')
+    expect(html).not.toContain('99 rounds')
+    expect(html).not.toContain('3 W')
+  })
+
   it('renders "No data yet" with n for a null brier and a null calibration bin', () => {
     const stats = mockGhostStats()
     stats.record = { ...stats.record, brier: null }
