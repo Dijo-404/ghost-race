@@ -15,7 +15,7 @@ import {
 } from './api'
 import { env } from './env'
 import { hashscanTopic, hashscanTx, sepoliaTx, ensApp } from './links'
-import { mockCurrentRound, mockFortune, mockGhostStats, mockLedger, mockRound } from './mock'
+import { mockCurrentRound, mockFortune, mockGhostStats, mockLedger, mockPrices, mockRound } from './mock'
 
 const ROUND_ID = 'r-2026-12-05T10:40Z'
 const ENTRY_ID = 'r-2026-12-05T10:55Z'
@@ -223,7 +223,67 @@ describe('mock mode', () => {
     expect(outcomes).toEqual(new Set(['player_beats_ghost', 'ghost_wins', 'tie', 'both_lose', 'late']))
     expect(rounds.some((r) => r.swap?.tx === null)).toBe(true)
     expect(voidRound?.result).toMatchObject({ status: 'void' })
-    expect(voidRound?.picks.every((p) => p.refundTx !== null)).toBe(true)
+    expect(voidRound?.picks.length).toBeGreaterThan(0)
+    expect(voidRound?.picks.every((p) => p.outcome === 'void' && p.refundTx !== null)).toBe(true)
+  })
+
+  it('keeps swaps honest: a FLAT plan is not planned, executed swaps have distinct hashes', () => {
+    const rounds = REVEALED_IDS.map((id) => mockRound(id) as Round)
+    const flat = rounds.find((r) => r.reveal?.plan.dir === 'FLAT')
+    const hashes = rounds.flatMap((r) => (r.swap?.tx ? [r.swap.tx] : []))
+
+    expect(flat?.swap).toEqual({ tx: null, error: 'not_planned' })
+    expect(new Set(hashes).size).toBe(hashes.length)
+  })
+
+  it('leaves ref null on picks with no HCS message (pending or late)', () => {
+    const pending = mockRound(ENTRY_ID)?.picks[0]
+    const late = mockRound('r-2026-12-05T10:25Z')?.picks.find((p) => p.outcome === 'late')
+
+    expect(pending?.ref).toBeNull()
+    expect(late?.ref).toBeNull()
+  })
+
+  it.each(['sealed', 'entry', 'racing', 'closed', 'revealed', 'void'] as const)(
+    'places the %s server time inside that state window',
+    (state) => {
+      const cur = mockCurrentRound(state)
+      const now = Date.parse(cur.serverTime)
+      const opens = Date.parse(cur.opensAt)
+      const entryClosed = Date.parse(cur.entryClosesAt)
+      const closes = Date.parse(cur.closesAt)
+      const window: Record<typeof state, [number, number]> = {
+        sealed: [-Infinity, opens],
+        entry: [opens, entryClosed],
+        racing: [entryClosed, closes],
+        closed: [closes, Infinity],
+        revealed: [closes, Infinity],
+        void: [closes, Infinity],
+      }
+      const [lo, hi] = window[state]
+
+      expect(now >= lo && now < hi).toBe(true)
+    },
+  )
+
+  it('stamps the mock entry pick inside the entry window and before server time', () => {
+    const cur = mockCurrentRound('entry')
+    const pick = mockRound(cur.id)?.picks[0]
+    const at = Number(pick?.paymentTx.split('@')[1]?.split('.')[0]) * 1000
+
+    expect(at).toBeGreaterThanOrEqual(Date.parse(cur.opensAt))
+    expect(at).toBeLessThan(Date.parse(cur.entryClosesAt))
+    expect(at).toBeLessThanOrEqual(Date.parse(cur.serverTime))
+  })
+
+  it('samples prices every 15 seconds, ending at the mock server time', () => {
+    const { samples } = mockPrices(60)
+    const times = samples.map((s) => Date.parse(s.ts))
+    const gaps = new Set(times.slice(1).map((t, i) => t - (times[i] ?? 0)))
+
+    expect(samples).toHaveLength(240)
+    expect(gaps).toEqual(new Set([15_000]))
+    expect(samples.at(-1)?.ts).toBe(mockCurrentRound().serverTime)
   })
 
   it('covers the fortune states and the ledger rows the spec names', () => {
@@ -234,6 +294,30 @@ describe('mock mode', () => {
     expect(fortunes.map((f) => f?.outcome?.hit)).toEqual([undefined, true, false, undefined])
     expect(ledger.entries.some((e) => e.isTeam)).toBe(true)
     expect(ledger.entries.filter((e) => e.unit === 'wei')).toHaveLength(1)
+  })
+
+  it('answers a mock pick or fortune with no payment header with a 402 x402 body', async () => {
+    vi.stubEnv('NEXT_PUBLIC_USE_MOCK', 'true')
+
+    const pickErr = await pickRound(ENTRY_ID, { choice: 'UP', player: '0.0.123456' }).catch((e: unknown) => e)
+    const fortuneErr = await createFortune().catch((e: unknown) => e)
+
+    expect(pickErr).toMatchObject({ status: 402, code: 'UNKNOWN' })
+    expect((pickErr as ApiError).body).toMatchObject({
+      x402Version: 1,
+      accepts: [
+        {
+          network: 'hedera-testnet',
+          payTo: '0.0.7000',
+          maxAmountRequired: '50000000',
+          resource: `${env.apiUrl}/api/rounds/${encodeURIComponent(ENTRY_ID)}/pick`,
+        },
+      ],
+    })
+    expect((fortuneErr as ApiError).body).toMatchObject({
+      accepts: [{ maxAmountRequired: '25000000', resource: `${env.apiUrl}/api/fortunes` }],
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('answers unknown mock IDs with the matching error code', async () => {

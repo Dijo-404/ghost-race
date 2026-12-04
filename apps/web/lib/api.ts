@@ -14,17 +14,22 @@ import type {
   Round,
 } from './api.types'
 import {
+  ENTRY_FEE,
+  FORTUNE_FEE,
   mockCurrentRound,
   mockFortune,
   mockFortuneCreated,
   mockGhostStats,
   mockHealth,
   mockLedger,
+  mockPaymentRequired,
   mockPrices,
   mockRound,
 } from './mock'
 
 export const PAYMENT_HEADER = 'X-PAYMENT'
+
+const PAYMENT_HINT = 'Payment is required. Settle the entry fee payment and retry.'
 
 const KNOWN_CODES: Record<ErrorCode, true> = {
   ENTRY_CLOSED: true,
@@ -83,7 +88,7 @@ function toApiError(status: number, text: string): ApiError {
     'hint' in fields && typeof fields.hint === 'string'
       ? fields.hint
       : status === 402
-        ? 'Payment is required. Settle the entry fee payment and retry.'
+        ? PAYMENT_HINT
         : 'Try again. If it keeps failing, report the HTTP status.'
   const code = 'code' in fields && isKnownCode(fields.code) ? fields.code : 'UNKNOWN'
   return new ApiError({ status, code, message, hint, body })
@@ -154,6 +159,8 @@ export async function pickRound(
   paymentHeader?: string,
 ): Promise<PickResponse> {
   if (process.env.NEXT_PUBLIC_USE_MOCK === 'true') {
+    const resource = `${env.apiUrl}/api/rounds/${encodeURIComponent(id)}/pick`
+    if (!paymentHeader) throw mockPayment(resource, ENTRY_FEE)
     const round = mockRound(id)
     if (!round) throw mockMissing(404, 'ROUND_NOT_FOUND', `No mock round ${id}.`, 'Use a round ID from lib/mock.ts.')
     if (round.state !== 'entry') {
@@ -173,7 +180,10 @@ export async function createFortune(
   body?: FortuneRequest,
   paymentHeader?: string,
 ): Promise<FortuneCreated> {
-  if (process.env.NEXT_PUBLIC_USE_MOCK === 'true') return mockFortuneCreated()
+  if (process.env.NEXT_PUBLIC_USE_MOCK === 'true') {
+    if (!paymentHeader) throw mockPayment(`${env.apiUrl}/api/fortunes`, FORTUNE_FEE)
+    return mockFortuneCreated()
+  }
   return request<FortuneCreated>('/fortunes', postInit(body, paymentHeader))
 }
 
@@ -205,4 +215,14 @@ export async function getPrices(minutes = 60): Promise<Prices> {
 
 function mockMissing(status: number, code: ErrorCode, message: string, hint: string): ApiError {
   return new ApiError({ status, code, message, hint, body: { error: { code, message, hint } } })
+}
+
+function mockPayment(resource: string, amount: string): ApiError {
+  return new ApiError({
+    status: 402,
+    code: 'UNKNOWN',
+    message: 'The API returned HTTP 402.',
+    hint: PAYMENT_HINT,
+    body: mockPaymentRequired(resource, amount),
+  })
 }
