@@ -1,0 +1,136 @@
+# Render Blueprint. Set the dashboard's Blueprint file path to deploy/platform/render/render.yaml.
+# Values with sync: false are entered in the Render dashboard. Never commit them.
+databases:
+  - name: ghost-race-db
+    databaseName: ghost_race
+    plan: basic-256mb
+
+services:
+  - type: web
+    name: ghost
+    runtime: docker
+    dockerContext: .
+    dockerfilePath: ./deploy/docker/ghost.Dockerfile
+    healthCheckPath: /health
+    numInstances: 1
+    plan: starter
+    region: oregon
+    envVars:
+      - key: PORT
+        value: "8001"
+      - key: HEDERA_NETWORK
+        value: testnet
+      - key: GHOST_DATABASE_URL
+        sync: false
+      - key: GHOST_URL
+        sync: false
+      - key: SETTLEMENT_URL
+        sync: false
+      - key: INTERNAL_TOKEN
+        sync: false
+      - key: GHOST_ACCOUNT_ID
+        sync: false
+      - key: GHOST_PRIVATE_KEY
+        sync: false
+      - key: TOPIC_COMMITS
+        sync: false
+      - key: TOPIC_ROUNDS
+        sync: false
+      - key: TOPIC_LEDGER
+        sync: false
+      - key: ENS_NAME
+        sync: false
+      - key: TEAM_ACCOUNTS
+        sync: false
+
+  - type: web
+    name: settlement
+    runtime: docker
+    dockerContext: .
+    dockerfilePath: ./deploy/docker/settlement.Dockerfile
+    healthCheckPath: /health
+    numInstances: 1
+    plan: starter
+    region: oregon
+    envVars:
+      - key: PORT
+        value: "8002"
+      - key: HEDERA_NETWORK
+        value: testnet
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ghost-race-db
+          property: connectionString
+      - key: GHOST_URL
+        sync: false
+      - key: INTERNAL_TOKEN
+        sync: false
+      - key: GHOST_ACCOUNT_ID
+        sync: false
+      - key: OPERATOR_ACCOUNT_ID
+        sync: false
+      - key: OPERATOR_PRIVATE_KEY
+        sync: false
+      - key: TOPIC_COMMITS
+        sync: false
+      - key: TOPIC_ROUNDS
+        sync: false
+      - key: TOPIC_LEDGER
+        sync: false
+      - key: UNISWAP_API_KEY
+        sync: false
+      - key: SEPOLIA_RPC_URL
+        sync: false
+      - key: GHOST_EVM_KEY
+        sync: false
+      - key: ENS_NAME
+        sync: false
+      - key: ENS_HOT_KEY
+        sync: false
+      - key: TEAM_ACCOUNTS
+        sync: false
+
+  - type: web
+    name: api
+    runtime: docker
+    dockerContext: .
+    dockerfilePath: ./deploy/docker/api.Dockerfile
+    healthCheckPath: /api/health
+    numInstances: 1
+    plan: starter
+    region: oregon
+    envVars:
+      - key: PORT
+        value: "8003"
+      - key: HEDERA_NETWORK
+        value: testnet
+      - key: X402_ENABLED
+        value: "true"
+      - key: DEMO_PAYER_ENABLED
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ghost-race-db
+          property: connectionString
+      - key: GHOST_URL
+        sync: false
+      - key: SETTLEMENT_URL
+        sync: false
+      - key: INTERNAL_TOKEN
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: FACILITATOR_URL
+        sync: false
+      - key: GHOST_ACCOUNT_ID
+        sync: false
+      - key: TOPIC_COMMITS
+        sync: false
+      - key: TOPIC_ROUNDS
+        sync: false
+      - key: TOPIC_LEDGER
+        sync: false
+      - key: ENS_NAME
+        sync: false
+      - key: TEAM_ACCOUNTS
+        sync: false
