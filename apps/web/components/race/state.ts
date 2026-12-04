@@ -53,10 +53,11 @@ export type PlayerDeps = {
   useMock: boolean
 }
 
-// A dev account only stands in when no wallet is configured, so the body's player is the account that pays.
+// A dev account only stands in when no wallet is configured, so the body's player is the account that pays. Mock mode never connects.
 export async function resolvePlayer(deps: PlayerDeps): Promise<string | null> {
   const session = deps.session()
   if (session) return session.accountId
+  if (deps.useMock) return deps.devAccount || MOCK_PLAYER
   if (deps.walletConfigured) return deps.connect().then((s) => s.accountId, () => null)
   return deps.devAccount || (deps.useMock ? MOCK_PLAYER : null)
 }

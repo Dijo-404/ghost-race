@@ -130,6 +130,12 @@ describe('resolvePlayer', () => {
     expect(await resolvePlayer({ ...base, useMock: true })).toBe(MOCK_PLAYER)
   })
 
+  it('uses the mock player in mock mode without a wallet, even when one is configured', async () => {
+    const connect = vi.fn(async () => ({ accountId: '0.0.42' }))
+    expect(await resolvePlayer({ ...base, useMock: true, walletConfigured: true, connect })).toBe(MOCK_PLAYER)
+    expect(connect).not.toHaveBeenCalled()
+  })
+
   it('returns null when nothing is set', async () => {
     expect(await resolvePlayer(base)).toBeNull()
   })

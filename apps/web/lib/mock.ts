@@ -515,24 +515,6 @@ export function mockCurrentRound(state: RoundState = roundStateFromEnv()): Curre
   }
 }
 
-export function mockPaymentRequired(resource: string, amount: string) {
-  return {
-    x402Version: 1,
-    error: 'payment required',
-    accepts: [
-      {
-        scheme: 'exact',
-        network: 'hedera-testnet',
-        asset: 'HBAR',
-        payTo: GHOST,
-        maxAmountRequired: amount,
-        resource,
-        maxTimeoutSeconds: 60,
-      },
-    ],
-  }
-}
-
 export function mockRound(id: string): Round | undefined {
   return ROUNDS.find((r) => r.id === id)
 }
