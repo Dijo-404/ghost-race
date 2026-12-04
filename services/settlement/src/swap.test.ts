@@ -21,6 +21,7 @@ const KEY = ('0x' + '42'.repeat(32)) as Hex
 const ROUND = 'r-2026-12-05T10:05Z'
 const SIZE = 5
 const BUDGET = 40_000
+const CAP = 1_005_000_000_000_000n // 5 USDC at 5000 with 50 bps above
 
 function silent() {
   return { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
@@ -213,18 +214,39 @@ describe('executeSwap', () => {
   })
 
   it.each([
-    ['another contract', { ...approvalTx, to: OTHER }],
     ['ETH value', { ...approvalTx, value: '100' }],
     ['empty calldata', { ...approvalTx, data: '0x' }],
     ['another chain', { ...approvalTx, chainId: 1 }],
-    ['an unknown spender', { ...approvalTx, data: approveData(OTHER, maxUint256) }],
-    ['an amount below the swap', { ...approvalTx, data: approveData(PERMIT2, 1n) }],
     ['a call that is not approve', { ...approvalTx, data: encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [OTHER, maxUint256] }) }],
   ])('refuses an approval with %s and no send', async (_name, tx) => {
     const deps = makeDeps()
     vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: tx })
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'approval_failed', vetoed: false })
     expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['another contract', { ...approvalTx, to: OTHER }, 'approval_token_mismatch'],
+    ['an unknown spender', { ...approvalTx, data: approveData(OTHER, maxUint256) }, 'approval_spender_mismatch'],
+    ['the router as spender', { ...approvalTx, data: approveData(ROUTER, maxUint256) }, 'approval_spender_mismatch'],
+  ])('vetoes an API approval naming %s with no send and a ledger veto', async (_name, tx, reason) => {
+    const deps = makeDeps()
+    vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: tx })
+    expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: reason, vetoed: true })
+    expect(deps.recordVeto).toHaveBeenCalledWith({ reason, sizeUsd: SIZE, roundId: ROUND })
+    expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+  })
+
+  it('never broadcasts the API maxUint256 approval and sends its own approve(Permit2, amountIn)', async () => {
+    const deps = makeDeps()
+    vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: { ...approvalTx, data: approveData(PERMIT2, maxUint256) } })
+    expect(await executeSwap(deps, REQ)).toMatchObject({ swapTx: HASH, vetoed: false })
+    const [approve] = vi.mocked(deps.wallet.signTransaction).mock.calls[0]!
+    expect(approve).toEqual({ to: WETH, data: approveData(PERMIT2, 10n ** 15n), value: 0n })
+    expect(approve.data.slice(0, 10)).toBe('0x095ea7b3')
+    expect(approve.data).not.toContain(maxUint256.toString(16))
+    expect(deps.wallet.signTransaction).toHaveBeenCalledTimes(2)
   })
 
   it.each([
@@ -339,8 +361,6 @@ describe('executeSwap', () => {
   })
 
   describe('WETH input cap against the mainnet reference', () => {
-    const CAP = 1_005_000_000_000_000n // 5 USDC at 5000 with 50 bps above
-
     const sized = (price: bigint, over: Partial<SwapDeps> = {}) => {
       const deps = makeDeps(over)
       vi.mocked(deps.uniswap.quote).mockImplementation(pool(price))
@@ -401,18 +421,20 @@ describe('executeSwap', () => {
       expect(deps.addDailySpend).not.toHaveBeenCalled()
     })
 
-    it('refuses an approval above the cap with no send', async () => {
+    it('ignores the API approval amount, even above the cap, and sends the capped approve(Permit2, amountIn)', async () => {
       const deps = sized(5000n)
       vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: { ...approvalTx, data: approveData(PERMIT2, CAP + 1n) } })
-      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'approval_failed', vetoed: false })
-      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+      expect(await executeSwap(deps, REQ)).toMatchObject({ swapTx: HASH, vetoed: false })
+      expect(vi.mocked(deps.wallet.signTransaction).mock.calls[0]![0].data).toBe(approveData(PERMIT2, 10n ** 15n))
     })
 
-    it('accepts an approval exactly at the cap', async () => {
+    it('pins the Permit2 spender of our approval and the approve selector', async () => {
       const deps = sized(5000n)
-      vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: { ...approvalTx, data: approveData(PERMIT2, CAP) } })
-      expect(await executeSwap(deps, REQ)).toMatchObject({ swapTx: HASH, vetoed: false })
-      expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(2)
+      vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: approvalTx })
+      await executeSwap(deps, REQ)
+      const data = vi.mocked(deps.wallet.signTransaction).mock.calls[0]![0].data
+      expect(data.slice(0, 10)).toBe('0x095ea7b3')
+      expect(data.slice(10, 74)).toBe('0'.repeat(24) + '000000000022d473030f116ddee9f6b43ac78ba3')
     })
   })
 
@@ -430,16 +452,19 @@ describe('executeSwap', () => {
     expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(1)
   })
 
+  // now() is 0 in makeDeps, so expiration 120 is two minutes away and inside the 300 s limit.
+  const permitFor = (details: Record<string, unknown> = {}, spender: Address = ROUTER) => ({
+    domain: { name: 'Permit2', chainId: 11155111 },
+    types: {
+      EIP712Domain: [{ name: 'name', type: 'string' }],
+      PermitDetails: [{ name: 'token', type: 'address' }],
+      PermitSingle: [{ name: 'details', type: 'PermitDetails' }],
+    },
+    values: { details: { token: WETH, amount: '1000000000000000', expiration: 120, ...details }, spender },
+  })
+
   it('signs permit data and passes the signature to swap', async () => {
-    const permitData = {
-      domain: { name: 'Permit2', chainId: 11155111 },
-      types: {
-        EIP712Domain: [{ name: 'name', type: 'string' }],
-        PermitDetails: [{ name: 'token', type: 'address' }],
-        PermitSingle: [{ name: 'details', type: 'PermitDetails' }],
-      },
-      values: { details: { token: WETH } },
-    }
+    const permitData = permitFor()
     const deps = makeDeps()
     vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor()).mockResolvedValueOnce(quoteFor(11155111, { permitData }))
     const out = await executeSwap(deps, REQ)
@@ -455,12 +480,42 @@ describe('executeSwap', () => {
     )
   })
 
+  it.each([
+    ['an amount above the cap', { amount: (CAP + 1n).toString() }, undefined, 'permit_over_cap'],
+    ['an expiry more than five minutes away', { expiration: 301 }, undefined, 'permit_expiry_too_far'],
+    ['another spender than the router', {}, OTHER, 'permit_spender_mismatch'],
+    ['another token', { token: OTHER }, undefined, 'permit_token_mismatch'],
+  ])('vetoes permit data with %s before signing or sending', async (_name, details, spender, reason) => {
+    const deps = makeDeps()
+    vi.mocked(deps.uniswap.quote)
+      .mockResolvedValueOnce(quoteFor())
+      .mockResolvedValueOnce(quoteFor(11155111, { permitData: permitFor(details, spender) }))
+    expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: reason, vetoed: true })
+    expect(deps.recordVeto).toHaveBeenCalledWith({ reason, sizeUsd: SIZE, roundId: ROUND })
+    expect(deps.wallet.signTypedData).not.toHaveBeenCalled()
+    expect(deps.uniswap.swap).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+  })
+
+  it('vetoes permit data without the Permit2 fields', async () => {
+    const deps = makeDeps()
+    vi.mocked(deps.uniswap.quote)
+      .mockResolvedValueOnce(quoteFor())
+      .mockResolvedValueOnce(quoteFor(11155111, { permitData: { domain: {}, types: {}, values: {} } }))
+    expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'permit_invalid', vetoed: true })
+    expect(deps.wallet.signTypedData).not.toHaveBeenCalled()
+  })
+
+  it('accepts permit data exactly at the cap and at the five minute limit', async () => {
+    const deps = makeDeps()
+    vi.mocked(deps.uniswap.quote)
+      .mockResolvedValueOnce(quoteFor())
+      .mockResolvedValueOnce(quoteFor(11155111, { permitData: permitFor({ amount: CAP.toString(), expiration: 300 }) }))
+    expect((await executeSwap(deps, REQ)).swapTx).toBe(HASH)
+  })
+
   it('returns sign_failed and never sends when signing throws', async () => {
-    const permitData = {
-      domain: {},
-      types: { Permit: [{ name: 'a', type: 'uint256' }] },
-      values: {},
-    }
+    const permitData = permitFor()
     const deps = makeDeps({
       wallet: {
         address: WALLET,

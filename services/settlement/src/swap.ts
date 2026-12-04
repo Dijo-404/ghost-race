@@ -1,4 +1,4 @@
-import { BaseError, InsufficientFundsError, decodeFunctionData, erc20Abi, keccak256, type Address, type Hex } from 'viem'
+import { BaseError, InsufficientFundsError, decodeFunctionData, encodeFunctionData, erc20Abi, keccak256, type Address, type Hex } from 'viem'
 import { z } from 'zod'
 import type { Check } from './guardrails.js'
 import type { Logger } from './log.js'
@@ -90,21 +90,45 @@ function toTx(raw: unknown, to: Address, from: Address, stop: string, chainId: n
   return { to, data: tx.data as Hex, value }
 }
 
-// An approval the executor will broadcast: approve(spender, amount) on WETH, spender Permit2 or the router, amount covering the swap and no more than the cap.
-function toApproval(raw: unknown, weth: Address, from: Address, chainId: number, router: Address, amountIn: bigint, cap: bigint): TxRequest {
-  const tx = toTx(raw, weth, from, 'approval_failed', chainId)
+// The API approval is read only to name what it asks for; its calldata is never broadcast. Returns a veto reason when it names another token or spender.
+function apiApprovalVeto(raw: unknown, weth: Address, chainId: number): string | null {
+  const parsed = txJson.safeParse(raw)
+  if (!parsed.success || BigInt(parsed.data.value ?? 0) !== 0n || (parsed.data.chainId ?? chainId) !== chainId) throw new Stop('approval_failed')
+  if (parsed.data.to.toLowerCase() !== weth.toLowerCase()) return 'approval_token_mismatch'
   let call
   try {
-    call = decodeFunctionData({ abi: erc20Abi, data: tx.data })
+    call = decodeFunctionData({ abi: erc20Abi, data: parsed.data.data as Hex })
   } catch {
     throw new Stop('approval_failed')
   }
-  const [spender, amount] = call.args as readonly [Address, bigint]
-  const spenders = [PERMIT2, router].map((a) => a.toLowerCase())
-  if (call.functionName !== 'approve' || !spenders.includes(spender.toLowerCase()) || amount < amountIn || amount > cap) {
-    throw new Stop('approval_failed')
-  }
-  return tx
+  if (call.functionName !== 'approve') throw new Stop('approval_failed')
+  const [spender] = call.args as readonly [Address, bigint]
+  return spender.toLowerCase() === PERMIT2.toLowerCase() ? null : 'approval_spender_mismatch'
+}
+
+// The only approval the ghost sends: exactly amountIn to Permit2, never maxUint256.
+function approveTx(weth: Address, amountIn: bigint): TxRequest {
+  return { to: weth, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [PERMIT2, amountIn] }), value: 0n }
+}
+
+const permitSingle = z.looseObject({
+  values: z.looseObject({
+    details: z.looseObject({ token: z.string().regex(ADDRESS), amount: z.coerce.string().regex(/^\d+$/), expiration: z.coerce.number() }),
+    spender: z.string().regex(ADDRESS),
+  }),
+})
+const PERMIT_TTL_S = 300
+
+// Checked before signing: the signature may grant only this swap's WETH, to the router, for a few minutes. Returns a veto reason or null.
+function permitVeto(raw: unknown, weth: Address, router: Address, cap: bigint, nowS: number): string | null {
+  const parsed = permitSingle.safeParse(raw)
+  if (!parsed.success) return 'permit_invalid'
+  const { details, spender } = parsed.data.values
+  if (details.token.toLowerCase() !== weth.toLowerCase()) return 'permit_token_mismatch'
+  if (spender.toLowerCase() !== router.toLowerCase()) return 'permit_spender_mismatch'
+  if (BigInt(details.amount) > cap) return 'permit_over_cap'
+  if (details.expiration > nowS + PERMIT_TTL_S) return 'permit_expiry_too_far'
+  return null
 }
 
 // The primary type is the one no other struct references.
@@ -261,8 +285,9 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       throw new Stop('approval_failed')
     }
     if (approval) {
-      const approve = toApproval(approval, deps.weth, deps.wallet.address, deps.chainId, router, amountIn, cap)
-      const { receipt } = await broadcast(approve, 'approval_failed', null)
+      const mismatch = apiApprovalVeto(approval, deps.weth, deps.chainId)
+      if (mismatch) return veto(mismatch)
+      const { receipt } = await broadcast(approveTx(deps.weth, amountIn), 'approval_failed', null)
       if (receipt.status === 'reverted') return { swapTx: null, error: 'approval_failed', vetoed: false }
     }
 
@@ -286,6 +311,8 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     let signature: Hex | undefined
     let permitData: Json | undefined
     if (quote.raw.permitData) {
+      const mismatch = permitVeto(quote.raw.permitData, deps.weth, router, cap, Math.floor(deps.now() / 1000))
+      if (mismatch) return veto(mismatch)
       try {
         const permit = toPermit(quote.raw.permitData)
         signature = await deps.wallet.signTypedData(permit)
