@@ -26,7 +26,7 @@ const RECEIPT = {
 }
 
 function clientFor(receipt: unknown) {
-  return { getTransactionReceipt: vi.fn(async () => receipt) }
+  return { getTransactionReceipt: vi.fn(async () => receipt as never) }
 }
 
 describe('buildSwapObservation', () => {
