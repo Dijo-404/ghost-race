@@ -1,15 +1,30 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { custom, encodeFunctionData, encodeFunctionResult, ExecutionRevertedError, HttpRequestError, type Hex } from 'viem'
+import {
+  custom,
+  encodeErrorResult,
+  encodeFunctionData,
+  encodeFunctionResult,
+  HttpRequestError,
+  RawContractError,
+  type Hex,
+} from 'viem'
+import { privateKeyToAccount } from 'viem/accounts'
 import { namehash } from 'viem/ens'
 import { resolverAbi } from './ens.js'
 import { need } from './env.js'
-import { SET_ADDR_GAS, SET_TEXT_GAS, runNegative, viemChain, type Chain } from './negative.js'
+import { SET_ADDR_GAS, SET_TEXT_GAS, UNAUTHORISED_ABI, runNegative, viemChain, type Chain } from './negative.js'
 
 const KEY = `0x${'01'.repeat(32)}` as Hex
 const NAME = 'moth.ghostrace.eth'
 const TEXT_HASH = `0x${'aa'.repeat(32)}` as Hex
 const REVERT_HASH = `0x${'bb'.repeat(32)}` as Hex
 const PAYOUT = '0x000000000000000000000000000000000000dEaD'
+const UNAUTHORISED = encodeErrorResult({
+  abi: UNAUTHORISED_ABI,
+  errorName: 'EACUnauthorizedAccess',
+  args: [namehash(NAME), privateKeyToAccount(KEY).address],
+})
+const UNKNOWN_SELECTOR = '0x4b8c4e9a' as Hex
 
 type Opts = {
   textStatus?: 'success' | 'reverted'
@@ -22,7 +37,7 @@ function fakeChain(opts: Opts = {}) {
   const {
     textStatus = 'success',
     simulationSucceeds = false,
-    callError = new ExecutionRevertedError({ message: 'execution reverted: not authorised' }),
+    callError = new RawContractError({ data: UNAUTHORISED }),
     broadcastStatus = 'reverted',
   } = opts
   const methods: string[] = []
@@ -67,7 +82,7 @@ function deps(chain: Chain, lines: string[]) {
 
 // Answers the RPC methods viem uses for a legacy-free Sepolia send, and records every method name.
 function rpcFake(opts: { callError?: unknown; broadcastStatus?: 'success' | 'reverted' } = {}) {
-  const { callError = { code: 3, message: 'execution reverted: not authorised' }, broadcastStatus = 'reverted' } = opts
+  const { callError = { code: 3, message: 'execution reverted', data: UNAUTHORISED }, broadcastStatus = 'reverted' } = opts
   const methods: string[] = []
   let sends = 0
   const request = async ({ method, params }: { method: string; params?: readonly unknown[] }) => {
@@ -135,8 +150,37 @@ describe('negative script', () => {
     expect(lines).toContain(`https://sepolia.etherscan.io/tx/${REVERT_HASH}`)
     expect(lines).toContain(`setText ghostrace.record tx: ${TEXT_HASH}`)
     expect(lines).toContain('block: 4242')
-    expect(lines).toContain('revert reason: Execution reverted with reason: not authorised.')
+    expect(lines).toContain(`revert data: ${UNAUTHORISED}`)
+    expect(lines).toContain('revert error: EACUnauthorizedAccess')
+    expect(lines.some((l) => l.startsWith('revert reason: '))).toBe(true)
     expect(lines).toContain(`  Failed setAddr (ghost hot key, reverted): ${REVERT_HASH}`)
+  })
+
+  it('fails and broadcasts no setAddr when the revert data is an unknown selector', async () => {
+    const { chain, sent } = fakeChain({ callError: new RawContractError({ data: UNKNOWN_SELECTOR }) })
+    await expect(runNegative(deps(chain, []))).rejects.toThrow(`setAddr simulation reverted with ${UNKNOWN_SELECTOR}`)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('fails and broadcasts no setAddr when the revert carries no data', async () => {
+    const { chain, sent } = fakeChain({ callError: new RawContractError({}) })
+    await expect(runNegative(deps(chain, []))).rejects.toThrow(/without revert data/)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('fails and broadcasts no setAddr for a revert with an Error(string) payload', async () => {
+    const errorString = encodeErrorResult({ abi: [{ type: 'error', name: 'Error', inputs: [{ name: 'message', type: 'string' }] }], errorName: 'Error', args: ['not authorised'] })
+    const { chain, sent } = fakeChain({ callError: new RawContractError({ data: errorString }) })
+    await expect(runNegative(deps(chain, []))).rejects.toThrow(/not the expected EACUnauthorizedAccess error/)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('fails on a RPC revert whose data is an unknown selector, with no broadcast', async () => {
+    const rpc = rpcFake({ callError: { code: 3, message: 'execution reverted', data: UNKNOWN_SELECTOR } })
+    await expect(
+      runNegative({ hotKey: () => KEY, ensName: () => NAME, chain: () => viemChain(custom(rpc), KEY), log: () => {} }),
+    ).rejects.toThrow(/not the expected EACUnauthorizedAccess error/)
+    expect(rpc.methods.filter((m) => m === 'eth_sendRawTransaction')).toHaveLength(1)
   })
 
   it('stops before any setAddr call when the setText receipt is reverted', async () => {
