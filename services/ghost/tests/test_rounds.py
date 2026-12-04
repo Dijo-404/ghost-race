@@ -30,15 +30,6 @@ BEFORE_CLOSE = datetime(2026, 12, 5, 10, 9, tzinfo=UTC)
 REVEAL_KEYS = {"id", "plan", "salt", "swapTx", "swapError", "sequence", "consensusTimestamp"}
 
 
-# Reveal paths call Vault.set_swap_result, which lands with #10. Strict, so the marks
-# drop out on their own once the method exists.
-needs_vault_swap = pytest.mark.xfail(
-    not hasattr(Vault, "set_swap_result"),
-    reason="Vault.set_swap_result is owned by #10",
-    strict=True,
-)
-
-
 class FlakyHcs(FakeHcs):
     def __init__(self) -> None:
         super().__init__()
@@ -328,7 +319,6 @@ def test_reveal_unknown_round_is_404() -> None:
     assert response.json()["error"]["code"] == "ROUND_NOT_FOUND"
 
 
-@needs_vault_swap
 def test_reveal_after_close_matches_shape_and_commitment() -> None:
     rig = Rig()
     commit = rig.commit().json()
@@ -363,7 +353,6 @@ def test_reveal_without_commit_is_409_and_skips_swap() -> None:
     assert rig.commit_topic() == []
 
 
-@needs_vault_swap
 def test_sequential_reveals_swap_once() -> None:
     rig = Rig()
     rig.commit()
@@ -374,7 +363,6 @@ def test_sequential_reveals_swap_once() -> None:
     assert len(rig.commit_topic()) == 2
 
 
-@needs_vault_swap
 def test_concurrent_reveals_swap_once_while_swap_blocks(monkeypatch) -> None:
     rig = Rig()
     rig.commit()
@@ -404,7 +392,6 @@ def test_concurrent_reveals_swap_once_while_swap_blocks(monkeypatch) -> None:
     assert len(rig.commit_topic()) == 2
 
 
-@needs_vault_swap
 def test_reveal_publish_failure_retry_keeps_swap_result() -> None:
     rig = Rig()
     rig.commit()
@@ -417,7 +404,6 @@ def test_reveal_publish_failure_retry_keeps_swap_result() -> None:
     assert rig.swap.calls == 1
 
 
-@needs_vault_swap
 def test_vetoed_swap_publishes_null_tx_with_error() -> None:
     rig = Rig()
     rig.swap.result = SwapResult(None, "over_daily_cap", True)
@@ -428,7 +414,6 @@ def test_vetoed_swap_publishes_null_tx_with_error() -> None:
     assert body["swapError"] == "over_daily_cap"
 
 
-@needs_vault_swap
 def test_quote_unavailable_is_published_as_is() -> None:
     rig = Rig()
     rig.swap.result = SwapResult(None, "quote_unavailable", False)
@@ -439,7 +424,6 @@ def test_quote_unavailable_is_published_as_is() -> None:
     assert len(rig.commit_topic()) == 2
 
 
-@needs_vault_swap
 def test_settlement_transport_failure_publishes_unreachable() -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
@@ -455,7 +439,6 @@ def test_settlement_transport_failure_publishes_unreachable() -> None:
     assert body["swapError"] == "settlement_unreachable"
 
 
-@needs_vault_swap
 @pytest.mark.parametrize("p_up", [0.5, 0.52])
 def test_flat_plan_is_not_planned_and_skips_swap(p_up: float) -> None:
     rig = Rig()
@@ -466,9 +449,9 @@ def test_flat_plan_is_not_planned_and_skips_swap(p_up: float) -> None:
     assert body["plan"]["dir"] == "FLAT"
     assert body["swapError"] == "not_planned"
     assert rig.swap.calls == 0
+    assert rig.vault.get(ROUND).swap_error == "not_planned"
 
 
-@needs_vault_swap
 def test_zero_size_is_not_planned() -> None:
     rig = Rig()
     rig.settings.max_swap_usd = 0.0
@@ -480,7 +463,6 @@ def test_zero_size_is_not_planned() -> None:
     assert rig.swap.calls == 0
 
 
-@needs_vault_swap
 def test_paused_reveal_skips_swap() -> None:
     rig = Rig()
     rig.commit()
@@ -489,9 +471,9 @@ def test_paused_reveal_skips_swap() -> None:
     body = rig.reveal().json()
     assert body["swapError"] == "ghost_paused"
     assert rig.swap.calls == 0
+    assert rig.vault.get(ROUND).swap_error == "ghost_paused"
 
 
-@needs_vault_swap
 def test_attempt_without_result_is_swap_outcome_unknown() -> None:
     rig = Rig()
     rig.commit()
@@ -503,7 +485,6 @@ def test_attempt_without_result_is_swap_outcome_unknown() -> None:
     assert rig.swap.calls == 0
 
 
-@needs_vault_swap
 def test_empty_swap_answer_is_swap_outcome_unknown() -> None:
     rig = Rig()
     rig.swap.result = SwapResult(None, None, False)
@@ -580,6 +561,7 @@ def test_swap_client_rejects_unsafe_answer_as_unknown(answer: dict) -> None:
     [
         (httpx.ConnectError, "settlement_unreachable"),
         (httpx.ConnectTimeout, "settlement_unreachable"),
+        (httpx.PoolTimeout, "settlement_unreachable"),
         (httpx.ReadTimeout, "swap_outcome_unknown"),
         (httpx.ReadError, "swap_outcome_unknown"),
         (httpx.WriteError, "swap_outcome_unknown"),
@@ -596,7 +578,7 @@ def test_swap_client_transport_failure_code(exc: type[httpx.TransportError], cod
     assert client.execute(ROUND, "UP", 4.0, 50) == SwapResult(None, code, False)
 
 
-@pytest.mark.parametrize("status", [400, 401])
+@pytest.mark.parametrize("status", [400, 401, 404, 422])
 def test_swap_client_rejection_before_execution_is_unreachable(status: int) -> None:
     client = SwapClient(
         "http://settlement.test",
@@ -625,7 +607,6 @@ def test_swap_client_invalid_url_is_unreachable_without_sending() -> None:
     assert sent == []
 
 
-@needs_vault_swap
 def test_swap_tx_is_stored_before_reveal_publishes() -> None:
     rig = Rig()
     rig.commit()
@@ -635,3 +616,16 @@ def test_swap_tx_is_stored_before_reveal_publishes() -> None:
     assert rig.reveal().status_code == 200
     assert stored_at_publish[-1].swap_tx == "0xabc"
     assert stored_at_publish[-1].swap_error is None
+
+
+@pytest.mark.parametrize("url", ["", "settlement.test", "http://settlement.test:abc"])
+def test_bad_settlement_url_reveals_unreachable_not_500(url: str) -> None:
+    rig = Rig()
+    rig.swap = SwapClient(url, TOKEN)
+    rig.commit()
+    rig.clock.now = AFTER_CLOSE
+    response = rig.reveal()
+    assert response.status_code == 200
+    assert response.json()["swapError"] == "settlement_unreachable"
+    assert rig.vault.get(ROUND).swap_error == "settlement_unreachable"
+    assert rig.reveal().json()["swapError"] == "settlement_unreachable"

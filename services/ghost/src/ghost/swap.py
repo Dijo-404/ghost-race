@@ -46,6 +46,7 @@ class SwapClient:
         except (
             httpx.ConnectError,
             httpx.ConnectTimeout,
+            httpx.PoolTimeout,
             httpx.UnsupportedProtocol,
             httpx.InvalidURL,
         ):
@@ -58,8 +59,8 @@ class SwapClient:
 
 
 def _parse(response: httpx.Response) -> SwapResult:
-    # Settlement rejected the request before it could run the swap (bad token or body).
-    if response.status_code in (400, 401):
+    # Settlement rejected the request (bad token, body or route) before it could run the swap.
+    if 400 <= response.status_code < 500:
         return UNREACHABLE
     # Settlement answered but the outcome is unclear, so the swap may have run.
     if response.status_code != 200:
