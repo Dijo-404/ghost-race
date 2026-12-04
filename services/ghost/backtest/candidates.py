@@ -8,7 +8,7 @@ ITERATIONS = 1000
 
 
 def _ret(history: Sequence[Row]) -> float:
-    return history[-1].close / history[0].close - 1
+    return (history[-1].close / history[0].close - 1) * 10_000
 
 
 def _sigmoid(z: float) -> float:
@@ -41,16 +41,18 @@ class MomentumCandidate:
         if not train:
             raise ValueError("momentum fit needs training samples")
         xs = [(_ret(s.history), s.y) for s in train]
+        scale = max(math.sqrt(sum(r * r for r, _ in xs) / len(xs)), 1.0)
         a = b = 0.0
         for _ in range(ITERATIONS):
             ga = gb = 0.0
             for r, y in xs:
-                e = _sigmoid(a + b * r) - y
+                z = r / scale
+                e = _sigmoid(a + b * z) - y
                 ga += e
-                gb += e * r
+                gb += e * z
             a -= LEARNING_RATE * ga / len(xs)
             b -= LEARNING_RATE * gb / len(xs)
-        self.a, self.b = a, b
+        self.a, self.b = a, b / scale
 
     def predict_p_up(self, history: Sequence[Row]) -> float:
         return _sigmoid(self.a + self.b * _ret(history))

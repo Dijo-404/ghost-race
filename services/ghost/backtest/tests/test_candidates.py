@@ -33,7 +33,6 @@ def test_momentum_learns_positive_slope_from_trend() -> None:
     assert 0 < c.predict_p_up(down_hist) < c.predict_p_up(up_hist) < 1
 
 
-@pytest.mark.xfail(strict=True, reason="raw 1e-3 returns leave fit flat (#17)")
 def test_momentum_spread_at_realistic_return_scale() -> None:
     train = [
         sample(i, 100.0, 100.1 if i % 2 == 0 else 99.9, 1 if i % 2 == 0 else 0) for i in range(200)
@@ -60,3 +59,4 @@ def test_empty_train_raises(cls) -> None:
 def test_alphaproof_stub_raises() -> None:
     with pytest.raises(NotImplementedError):
         AlphaProofCandidate().fit([])
+
