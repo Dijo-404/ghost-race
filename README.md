@@ -53,7 +53,7 @@ Each package documents its own run commands in its README.
 
 ## Working on this repo
 
-Work is split into independent, labelled GitHub issues so many people and agents can build in parallel. Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before claiming one.
+Work is split into 79 independent, labelled [GitHub issues](https://github.com/Dijo-404/ghost-race/issues) grouped into three [milestones](https://github.com/Dijo-404/ghost-race/milestones): M1 core loop (Fri 4 Dec), M2 features (Sat 5 Dec), M3 submission (Sun 6 Dec). Filter by `area:*`, `p0`/`p1`/`stretch`, `agent-ready` and `human`. Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before claiming one.
 
 ## Honest limits
 

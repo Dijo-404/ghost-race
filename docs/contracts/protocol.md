@@ -70,7 +70,7 @@ Field rules:
 - `reveal.swapTx` is the testnet transaction hash or `null`; `swapError` is a short string or `null`. Never fake a swap.
 - `quote.phase` is `open` or `close`. A fortune has only a `close` quote, taken at its deadline. Price = `amountOut / 1e6` divided by `amountIn / 1e18`.
 - `result.status` is `ok` or `void`. A void race refunds every entry. A void result carries `reason`: `quote_unavailable`, `duplicate_commit`, `ghost_paused` or `missing_reveal`.
-- `settle.outcome` is `player_beats_ghost`, `tie`, `ghost_wins` or `both_lose`. `refundTx` is set only for `player_beats_ghost` and for void rounds.
+- `settle.outcome` is `player_beats_ghost`, `tie`, `ghost_wins`, `both_lose` or `void`. `void` means the round was voided and the entry was refunded. `refundTx` is set only for `player_beats_ghost` and `void`.
 - `ledger.kind` is `revenue`, `cost` or `veto`. `unit` is `tinybar` or `wei`: Sepolia gas costs use `wei`, everything else `tinybar`, and the two are never summed. Cost entries may carry `payee` (the account or address paid). `source` is `entry`, `fortune`, `refund`, `hcs`, `gas`, `input` or `guardrail`. `ref` is the round or fortune ID the entry belongs to.
 
 ## Scoring

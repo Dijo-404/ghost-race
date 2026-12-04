@@ -10,3 +10,5 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 - Protocol, API and internal service contracts under `docs/contracts/`.
 - Hash conformance suite in `docs/test-vectors.json`.
 - Shared cache schema in `packages/store/schema.sql`.
+- Buildable skeletons for `apps/web`, `services/ghost`, `services/settlement`, `services/api`, `packages/protocol`, `packages/store` and `scripts`, each with auto-loaded module seams.
+- 79 labelled GitHub issues across three milestones with disjoint owned paths.
