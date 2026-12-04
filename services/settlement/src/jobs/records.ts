@@ -2,8 +2,13 @@ import type { Pool } from 'pg'
 import { createPublicClient, createWalletClient, http, type Account, type Chain, type Hex, type Transport, type WalletClient } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { sepolia } from 'viem/chains'
+import type { FortunesRow, RoundsRow } from '@ghost/store'
 import { computeFortuneRecord, computeRecord, type RoundStat } from '@ghost/protocol/stats'
+import { sideCorrect } from '@ghost/protocol/score'
+import type { Dir, VoidReason } from '@ghost/protocol/types'
 import { getKv, setKv } from '@ghost/store/kv'
+import { listFortunes } from '@ghost/store/fortunes'
+import { listRounds } from '@ghost/store/rounds'
 import { buildRecordValue, writeRecord } from '../ens.js'
 import type { Job } from '../ctx.js'
 import type { Logger } from '../log.js'
@@ -12,6 +17,29 @@ const POLL_MS = 30_000
 const MAX_BACKOFF_MS = 5 * 60_000
 
 export type Snapshot = { stats: RoundStat[]; fortuneHits: boolean[]; newest: string | null }
+
+// shortcut: local mapping, because roundStatFromRow (#8) is not in @ghost/protocol yet; move it there and delete this.
+export function statOf(row: RoundsRow): RoundStat | null {
+  if (row.result === null) return null
+  if (row.result === 'void') return { status: 'void', reason: row.void_reason as VoidReason }
+  const ghostDir = row.ghost_dir as Dir
+  return { status: 'ok', ghostDir, ghostCorrect: sideCorrect(ghostDir, row.move_bps as number), brier: Number(row.brier) }
+}
+
+export function snapshotOf(rounds: RoundsRow[], fortunes: FortunesRow[]): Snapshot {
+  const stats: RoundStat[] = []
+  let newest: string | null = null
+  for (const row of rounds) {
+    const stat = statOf(row)
+    if (stat === null) continue
+    stats.push(stat)
+    if (newest === null || row.id > newest) newest = row.id
+  }
+  const fortuneHits = fortunes
+    .filter((f) => f.status !== 'void' && (f.outcome === 'hit' || f.outcome === 'miss'))
+    .map((f) => f.outcome === 'hit')
+  return { stats, fortuneHits, newest }
+}
 
 type Written = { w: number; l: number; t: number; n: number; brier: number | null; fortuneHit: string }
 
@@ -110,8 +138,8 @@ const records: Job = {
     const publicClient = createPublicClient({ chain: sepolia, transport: http(ctx.config.SEPOLIA_RPC_URL) })
     let walletClient: WalletClient<Transport, Chain, Account> | undefined
     const tick = createRecords({
-      // shortcut: round stats and fortune hits come from #8 (listAllRounds, roundStatFromRow, listFortuneHits), not in the tree yet, so this source fails each tick until it lands
-      load: () => Promise.reject(new Error('round stats source needs #8')),
+      // shortcut: reads all rounds and fortunes with listRounds and listFortunes instead of #8's listAllRounds and listFortuneHits, which are not in the tree yet; switch when #8 lands
+      load: async () => snapshotOf(await listRounds(pool), await listFortunes(pool)),
       getKv: (key) => getKv(pool, key),
       setKv: (key, value) => setKv(pool, key, value),
       write: async (value) => {

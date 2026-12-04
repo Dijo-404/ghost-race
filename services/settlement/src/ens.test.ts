@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { zeroAddress } from 'viem'
 import { namehash } from 'viem/ens'
 import type { RoundStat } from '@ghost/protocol/stats'
+import type { FortunesRow, RoundsRow } from '@ghost/store'
 import { buildRecordValue, RECORD_KEY, writeRecord } from './ens.js'
-import { createRecords, startRecordsLoop, type Snapshot } from './jobs/records.js'
+import { createRecords, snapshotOf, startRecordsLoop, type Snapshot } from './jobs/records.js'
 import records from './jobs/records.js'
+import { runScheduler } from './rounds.js'
 
 const NAME = 'moth.parent.eth'
 const UPDATED = '2026-12-05T10:00:00.000Z'
@@ -171,21 +173,64 @@ describe('startRecordsLoop', () => {
     await stop()
   })
 
-  it('keeps a 10 s rounds timer running while records fails and backs off', async () => {
+  it('keeps the rounds scheduler ticking while records fails and backs off', async () => {
     vi.useFakeTimers()
-    const records = vi.fn(async () => {
-      throw new Error('boom')
-    })
-    const rounds = vi.fn(async () => {})
     const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
-    const stop = startRecordsLoop(records, log)
-    const roundsTimer = setInterval(() => void rounds(), 10_000)
+    const write = vi.fn(async () => {
+      throw new Error('rpc down')
+    })
+    const recordsTick = createRecords({
+      load: async () => ({ stats: [ok(true, 0.2)], fortuneHits: [], newest: 'r-2026-12-05T10:00Z' }),
+      getKv: async () => null,
+      setKv: async () => {},
+      write,
+      clock: () => new Date(UPDATED),
+    })
+    const stopRecords = startRecordsLoop(recordsTick, log)
+    const lease = { on: vi.fn(), release: vi.fn() }
+    const roundsTick = vi.fn(async () => {})
+    const stopRounds = runScheduler({ log, lock: async () => lease as never, tick: roundsTick })
     await vi.advanceTimersByTimeAsync(5 * 60_000)
-    clearInterval(roundsTimer)
-    await stop()
-    expect(records).toHaveBeenCalledTimes(4)
-    expect(rounds).toHaveBeenCalledTimes(30)
+    await stopRecords()
+    await stopRounds()
+    expect(roundsTick.mock.calls.length).toBeGreaterThanOrEqual(300)
+    expect(write).toHaveBeenCalledTimes(4)
     expect(log.warn).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe('snapshotOf', () => {
+  const round = (id: string, fields: Record<string, unknown>) =>
+    ({ id, result: null, ghost_dir: null, move_bps: null, brier: null, void_reason: null, ...fields }) as unknown as RoundsRow
+  const fortune = (status: string, outcome: string | null) => ({ status, outcome }) as unknown as FortunesRow
+
+  it('maps scored rounds, skips unscored ones, and takes the newest scored id', () => {
+    const snap = snapshotOf(
+      [
+        round('r-2026-12-05T10:10Z', {}),
+        round('r-2026-12-05T10:05Z', { result: 'ok', ghost_dir: 'UP', move_bps: 500, brier: '0.2' }),
+        round('r-2026-12-05T10:00Z', { result: 'ok', ghost_dir: 'DOWN', move_bps: 500, brier: '0.7' }),
+        round('r-2026-12-05T09:55Z', { result: 'void', void_reason: 'quote_unavailable' }),
+      ],
+      [],
+    )
+    expect(snap.newest).toBe('r-2026-12-05T10:05Z')
+    expect(snap.stats).toEqual([
+      { status: 'ok', ghostDir: 'UP', ghostCorrect: true, brier: 0.2 },
+      { status: 'ok', ghostDir: 'DOWN', ghostCorrect: false, brier: 0.7 },
+      { status: 'void', reason: 'quote_unavailable' },
+    ])
+  })
+
+  it('counts only non-void fortunes with a hit or miss outcome', () => {
+    const snap = snapshotOf([], [
+      fortune('revealed', 'hit'),
+      fortune('revealed', 'miss'),
+      fortune('void', 'hit'),
+      fortune('committed', null),
+    ])
+    expect(snap.fortuneHits).toEqual([true, false])
+    expect(snap.newest).toBeNull()
   })
 })
 
