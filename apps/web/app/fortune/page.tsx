@@ -2,23 +2,27 @@
 
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { createFortune } from '@/lib/api'
 import { buyFortune } from '@/components/fortune/buy'
+import { payFortune, type PayStep } from '@/lib/pay'
 
-// shortcut: stands in for payFortune from #48 in mock mode, where the mock only checks the header is present
-const MOCK_PAYMENT = 'mock-payment'
+const STEP_LABEL: Partial<Record<PayStep, string>> = {
+  connecting: 'Connecting wallet',
+  signing: 'Sign the payment',
+  settling: 'Settling payment',
+}
 
 export default function FortunePage() {
   const router = useRouter()
   const [speed, setSpeed] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [step, setStep] = useState<PayStep | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   async function buy() {
     setBusy(true)
+    setStep(null)
     setError(null)
-    const paid = process.env.NEXT_PUBLIC_USE_MOCK === 'true' ? MOCK_PAYMENT : undefined
-    const result = await buyFortune(speed, paid, createFortune)
+    const result = await buyFortune(speed, payFortune, (s) => setStep(s.step))
     if (result.ok) {
       router.push(`/fortune/${result.id}`)
       return
@@ -48,7 +52,7 @@ export default function FortunePage() {
         disabled={busy}
         className="rounded-md border border-line bg-panel px-4 py-2 text-sm disabled:opacity-50"
       >
-        {busy ? 'Buying' : 'Buy a fortune'}
+        {busy ? (step && STEP_LABEL[step]) || 'Buying' : 'Buy a fortune'}
       </button>
     </section>
   )

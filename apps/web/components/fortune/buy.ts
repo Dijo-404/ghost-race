@@ -1,21 +1,26 @@
 import { ApiError } from '../../lib/api'
-import type { FortuneCreated, FortuneRequest } from '../../lib/api.types'
+import type { PayState, payFortune } from '../../lib/pay'
 import { buildFortuneRequest } from './request'
-
-export type CreateFortune = (body?: FortuneRequest, paymentHeader?: string) => Promise<FortuneCreated>
 
 export type BuyResult = { ok: true; id: string } | { ok: false; message: string }
 
 export async function buyFortune(
   speed: boolean,
-  paymentHeader: string | undefined,
-  create: CreateFortune,
+  pay: typeof payFortune,
+  onState?: (s: PayState) => void,
 ): Promise<BuyResult> {
+  let paid = false
+  let failure: string | null = null
   try {
-    const created = await create(buildFortuneRequest(speed), paymentHeader)
+    const created = await pay(buildFortuneRequest(speed)?.horizon, (s) => {
+      if (s.step === 'settling') paid = true
+      if (s.step === 'failed') failure = s.message
+      onState?.(s)
+    })
     return { ok: true, id: created.id }
   } catch (err) {
-    return { ok: false, message: buyError(err, Boolean(paymentHeader)) }
+    const message = err instanceof ApiError ? buyError(err, paid) : (failure ?? 'Could not buy a fortune. Try again.')
+    return { ok: false, message }
   }
 }
 

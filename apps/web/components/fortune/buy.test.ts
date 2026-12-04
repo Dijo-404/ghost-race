@@ -1,52 +1,122 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../lib/api'
-import { buildFortuneRequest } from './request'
-import { buyError, buyFortune, type CreateFortune } from './buy'
+import type { FortuneCreated, FortuneRequest } from '../../lib/api.types'
+import { buildPaymentHeader, payFortune, type PayDeps } from '../../lib/pay'
+import type { WalletSession } from '../../lib/wallet'
+import { WalletError } from '../../lib/wallet'
+import { buyError, buyFortune } from './buy'
 
-const CREATED = {
+const CREATED: FortuneCreated = {
   id: 'f-1a2b3c4d',
   commit: { topicId: '0.0.7001', sequence: 3001, consensusTimestamp: '1.000000000', url: 'https://example.test' },
   deadline: '2026-12-06T10:07:31Z',
   feeTinybar: '25000000',
 }
 
-function apiError(status: number, code: ApiError['code'], message = 'msg', hint = 'hint') {
-  return new ApiError({ status, code, message, hint, body: null })
+const REQUIREMENTS = {
+  accepts: [
+    {
+      scheme: 'exact',
+      network: 'hedera-testnet',
+      asset: 'HBAR',
+      payTo: '0.0.7001',
+      maxAmountRequired: '25000000',
+      resource: '/api/fortunes',
+      maxTimeoutSeconds: 60,
+    },
+  ],
 }
 
-function failing(err: unknown): CreateFortune {
-  return async () => {
-    throw err
+function apiError(status: number, code: ApiError['code'], message = 'msg', hint = 'hint', body: unknown = null) {
+  return new ApiError({ status, code, message, hint, body })
+}
+
+type Call = { body?: FortuneRequest; header?: string }
+
+// Fake API: answers each call from `replies` in order, the last reply repeats.
+function fakeApi(replies: Array<FortuneCreated | Error>) {
+  const calls: Call[] = []
+  const deps: Partial<PayDeps> = {
+    createFortune: async (body, header) => {
+      calls.push({ body, header })
+      const reply = replies[Math.min(calls.length, replies.length) - 1]
+      if (reply instanceof Error) throw reply
+      return reply as FortuneCreated
+    },
+    connectWallet: async () => ({}) as WalletSession,
+    transferHbar: async () => 'tx-1',
   }
+  return { calls, pay: (speed = false) => buyFortune(speed, (h, s) => payFortune(h, s, deps)) }
 }
 
 describe('buyFortune', () => {
-  it('returns the new id and sends the request and payment header', async () => {
-    const calls: unknown[][] = []
-    const create: CreateFortune = async (...args) => {
-      calls.push(args)
-      return CREATED
-    }
-    const result = await buyFortune(true, 'pay', create)
-    expect(result).toEqual({ ok: true, id: 'f-1a2b3c4d' })
-    expect(calls).toEqual([[buildFortuneRequest(true), 'pay']])
+  it('pays after a 402 and retries with the payment header', async () => {
+    const api = fakeApi([apiError(402, 'UNKNOWN', 'msg', 'hint', REQUIREMENTS), CREATED])
+    expect(await api.pay()).toEqual({ ok: true, id: 'f-1a2b3c4d' })
+    expect(api.calls).toHaveLength(2)
+    expect(api.calls[0]?.header).toBeUndefined()
+    expect(api.calls[1]?.header).toBe(buildPaymentHeader('tx-1'))
+  })
+
+  it('sends the speed horizon in the request', async () => {
+    const api = fakeApi([CREATED])
+    await api.pay(true)
+    expect(api.calls[0]?.body).toEqual({ horizon: 'speed' })
   })
 
   it('sends no body for the standard cookie', async () => {
-    const calls: unknown[][] = []
-    const create: CreateFortune = async (...args) => {
-      calls.push(args)
-      return CREATED
-    }
-    await buyFortune(false, undefined, create)
-    expect(calls).toEqual([[undefined, undefined]])
+    const api = fakeApi([CREATED])
+    await api.pay()
+    expect(api.calls[0]?.body).toBeUndefined()
+  })
+
+  it('shows the standard cookie message on INVALID_HORIZON before any payment', async () => {
+    const api = fakeApi([apiError(400, 'INVALID_HORIZON')])
+    expect(await api.pay(true)).toEqual({
+      ok: false,
+      message: 'That cookie is not available right now. Try again with the standard cookie.',
+    })
+    expect(api.calls).toHaveLength(1)
+  })
+
+  it('says the payment is refunded when the API fails 503 after payment', async () => {
+    const api = fakeApi([apiError(402, 'UNKNOWN', 'msg', 'hint', REQUIREMENTS), apiError(503, 'UPSTREAM_UNAVAILABLE')])
+    expect(await api.pay()).toEqual({
+      ok: false,
+      message: 'The fortune could not be made. Your payment is being refunded.',
+    })
+  })
+
+  it('does not claim a refund for a 503 before any payment', async () => {
+    const api = fakeApi([apiError(503, 'UPSTREAM_UNAVAILABLE', 'down', 'retry')])
+    expect(await api.pay()).toEqual({ ok: false, message: 'down retry' })
+  })
+
+  it('shows the wallet message when the payment is cancelled, with no API call', async () => {
+    const calls: Call[] = []
+    const result = await buyFortune(false, (h, s) =>
+      payFortune(h, s, {
+        createFortune: async (b, header) => {
+          calls.push({ body: b, header })
+          throw apiError(402, 'UNKNOWN', 'msg', 'hint', REQUIREMENTS)
+        },
+        connectWallet: async () => {
+          throw new WalletError('cancelled')
+        },
+      }),
+    )
+    expect(result).toEqual({
+      ok: false,
+      message: 'You cancelled the payment in HashPack. Nothing was charged.',
+    })
+    expect(calls).toHaveLength(1)
   })
 
   it('reports a non-ApiError with the plain retry message', async () => {
-    expect(await buyFortune(false, 'pay', failing(new TypeError('boom')))).toEqual({
-      ok: false,
-      message: 'Could not buy a fortune. Try again.',
+    const result = await buyFortune(false, async () => {
+      throw new TypeError('boom')
     })
+    expect(result).toEqual({ ok: false, message: 'Could not buy a fortune. Try again.' })
   })
 })
 
