@@ -1,7 +1,8 @@
 // HashPack through Hedera WalletConnect, used to sign x402 entry fees and fortunes. It signs only and never executes.
 
 import SignClient from '@walletconnect/sign-client'
-import { AccountId, Hbar, Transaction, TransactionId, TransferTransaction } from '@hashgraph/sdk'
+import { proto } from '@hiero-ledger/proto'
+import { AccountId, Hbar, PublicKey, Transaction, TransactionId, TransferTransaction } from '@hashgraph/sdk'
 import type { Accepted, PaymentRequirements } from './pay'
 import { env } from './env'
 
@@ -173,18 +174,100 @@ export function checkTransfer(signed: Uint8Array, payer: string, accepted: Accep
   if (!same) throw new Error('The wallet changed the payment: amount or payee differs from the requirement.')
 }
 
-// shortcut: HashPack's hedera_signTransaction reply ({ signatureMap }) cannot be decoded here, since the SDK's protobuf types are not exported and @hiero-ledger/proto is not a dependency. Until that lands, HashPack is not asked to sign, so no payment is requested that cannot be verified.
-export async function signTransfer(_req: PaymentRequirements): Promise<string> {
-  if (state.status !== 'connected' || !topic) throw new WalletError('unreachable')
-  const current = topic
-  let sc: SignClient | undefined
-  try {
-    sc = await getClient()
-    if (!sessionExists(sc, current)) throw new WalletError('unreachable')
-  } catch (err) {
-    if (sc && !sessionExists(sc, current)) forget(current)
-    throw toWalletError(err)
-  }
-  throw new Error('HashPack signing is not available yet. No payment was requested.')
+export type TransferDeps = {
+  sign(transactionBody: string): Promise<unknown>
+  payerKey(): Promise<PublicKey>
 }
 
+// The wallet signs one node's TransactionBody (base64). Its signature is checked against the payer key before the transfer is returned.
+export async function signWith(req: PaymentRequirements, payer: string, deps: TransferDeps): Promise<string> {
+  const body = transactionBody(buildTransfer(payer, req.accepted))
+  let reply: unknown
+  try {
+    reply = await deps.sign(toBase64(body))
+  } catch (err) {
+    throw toWalletError(err)
+  }
+  const { sigPair } = signatureMapFrom(reply)
+  const key = await deps.payerKey()
+  if (sigPair.length === 0 || !sigPair.every((pair) => verifies(key, body, pair))) {
+    throw new Error('The wallet signature does not match the payer account. No payment was sent.')
+  }
+  const signed = proto.TransactionList.encode({
+    transactionList: [{ signedTransactionBytes: proto.SignedTransaction.encode({ bodyBytes: body, sigMap: { sigPair } }).finish() }],
+  }).finish()
+  checkTransfer(signed, payer, req.accepted)
+  return toBase64(signed)
+}
+
+// shortcut: fixed testnet node 0.0.3 and the SDK default valid duration (120 s); the facilitator's node list and window are unconfirmed, upgrade when they are
+export async function signTransfer(req: PaymentRequirements): Promise<string> {
+  if (state.status !== 'connected' || !topic) throw new WalletError('unreachable')
+  const current = topic
+  const payer = state.accountId
+  const sc = await getClient().catch((err: unknown) => {
+    throw toWalletError(err)
+  })
+  if (!sessionExists(sc, current)) {
+    forget(current)
+    throw new WalletError('unreachable')
+  }
+  return signWith(req, payer, {
+    sign: (body) =>
+      sc.request<unknown>({
+        topic: current,
+        chainId: CHAIN,
+        request: { method: SIGN_METHOD, params: { signerAccountId: `${CHAIN}:${payer}`, transactionBody: body } },
+      }),
+    payerKey: () => fetchPayerKey(payer),
+  })
+}
+
+// The Mirror Node key is the only source of the payer's public key here; the wallet never returns it.
+export async function fetchPayerKey(payer: string, fetcher: typeof fetch = fetch): Promise<PublicKey> {
+  if (!/^0\.0\.\d+$/.test(payer)) throw new Error('The wallet account ID is not valid.')
+  const res = await fetcher(`${env.mirrorUrl}/api/v1/accounts/${payer}`, { redirect: 'error' })
+  if (!res.ok) throw new Error(`Mirror Node did not answer (HTTP ${res.status}). Try again.`)
+  const key = ((await res.json()) as { key?: { _type?: unknown; key?: unknown } | null }).key
+  if (typeof key?.key !== 'string') throw new Error('The Mirror Node sent no payer key.')
+  if (key._type === 'ED25519') return PublicKey.fromStringED25519(key.key)
+  if (key._type === 'ECDSA_SECP256K1') return PublicKey.fromStringECDSA(key.key)
+  throw new Error('The payer key type is not supported.')
+}
+
+function transactionBody(tx: Transaction): Uint8Array {
+  const list = proto.TransactionList.decode(tx.toBytes())
+  const signed = list.transactionList.length === 1 ? list.transactionList[0]?.signedTransactionBytes : null
+  if (!signed) throw new Error('The transfer is not frozen for one node.')
+  const body = proto.SignedTransaction.decode(signed).bodyBytes
+  if (!body || body.length === 0) throw new Error('The transfer has no body.')
+  return body
+}
+
+function signatureMapFrom(reply: unknown): proto.SignatureMap {
+  const map = (reply as { signatureMap?: unknown } | null)?.signatureMap
+  if (typeof map !== 'string') throw new Error('The wallet returned no signed transaction.')
+  try {
+    return proto.SignatureMap.decode(fromBase64(map))
+  } catch {
+    throw new Error('The wallet returned no signed transaction.')
+  }
+}
+
+function verifies(key: PublicKey, body: Uint8Array, pair: proto.ISignaturePair): boolean {
+  const sig = pair.ed25519 ?? pair.ECDSASecp256k1
+  if (!sig) return false
+  try {
+    return key.verify(body, sig)
+  } catch {
+    return false
+  }
+}
+
+function toBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes))
+}
+
+function fromBase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0))
+}

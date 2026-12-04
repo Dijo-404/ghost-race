@@ -392,14 +392,22 @@ describe('wallet', () => {
     ).toEqual({ '0.0.123456': '-50000000', '0.0.9999': '50000000' })
   })
 
-  it('refuses to ask HashPack to sign until the signed reply can be verified', async () => {
+  it('asks HashPack for hedera_signTransaction and refuses a reply with no signature map', async () => {
     const wallet = await connectedWallet()
 
-    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toThrow(
-      'HashPack signing is not available yet. No payment was requested.',
-    )
+    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toThrow('The wallet returned no signed transaction.')
 
-    expect(wc.client.request).not.toHaveBeenCalled()
+    expect(wc.client.request).toHaveBeenCalledTimes(1)
+    expect(wc.client.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        topic: 'topic-1',
+        chainId: 'hedera:testnet',
+        request: expect.objectContaining({
+          method: 'hedera_signTransaction',
+          params: expect.objectContaining({ signerAccountId: 'hedera:testnet:0.0.123456' }),
+        }),
+      }),
+    )
     expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
   })
 

@@ -53,7 +53,17 @@ Green and red are for Verify only. Other screens use the neutral tokens.
 
 ## x402 status
 
-`lib/pay.ts` pays entry and fortune requests by asking HashPack for a direct HBAR transfer and retrying with an `X-PAYMENT` header. This is not the x402 facilitator flow in [docs/x402.md](../../docs/x402.md): the header name, the requirement fields and the transaction shape must change before a browser payment can settle through the facilitator. Until then, treat the browser payment path as not verified.
+Entry fees and fortunes follow the facilitator-settled x402 v2 scheme in [docs/x402.md](../../docs/x402.md). `lib/pay.ts` reads a v2 402 on `hedera:testnet`, asks HashPack to sign a `TransferTransaction` and retries once with a `PAYMENT-SIGNATURE` header. The facilitator co-signs and submits.
+
+Wallet choice: the existing `@walletconnect/sign-client` pairing flow stays, and `lib/wallet.ts` decodes the reply itself. The official `@hashgraph/hedera-wallet-connect` package would replace the pairing flow and the onboarding URI display, and it needs the same protobuf types, so it was not added. The protobuf types come from `@hiero-ledger/proto`, the same package the SDK uses. Its copy in `apps/web/node_modules` is separate from the SDK's, so the bundle carries both.
+
+Wire format, from the Hedera Wallet Connect source (`DAppSigner.signTransaction`): request `hedera_signTransaction` with `params: { signerAccountId: "hedera:testnet:<payer>", transactionBody: <base64 of one node's TransactionBody> }`; the reply is `{ signatureMap: <base64 SignatureMap> }`. The signed bytes are the `TransactionList` with the body and the payer's signature pairs, as base64.
+
+Checks before the payment is returned: the payer's signature verifies against the key the Mirror Node reports for the payer account; `checkTransfer` refuses any amount, payee, payer, fee payer, token or NFT difference from the 402. The browser does not verify the fee payer's signature, which the facilitator adds.
+
+Unconfirmed, so kept as shortcuts in `lib/wallet.ts`: node `0.0.3` and the SDK default valid duration of 120 s. `docs/x402.md` does not name the node or the window the facilitator accepts.
+
+Not checked live: no HashPack testnet run has been made. It needs a person with a funded testnet account and a WalletConnect project ID.
 
 ## How to add a module
 
