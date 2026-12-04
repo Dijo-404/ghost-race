@@ -1,8 +1,10 @@
 import {
   Client,
+  MaxAttemptsOrTimeoutError,
   PrecheckStatusError,
   Status,
   TopicMessageSubmitTransaction,
+  TransactionReceiptQuery,
   TransactionRecordQuery,
 } from '@hashgraph/sdk'
 import { HCS_MAX_BYTES } from '@ghost/protocol/constants'
@@ -34,6 +36,16 @@ export class HcsRecordError extends Error {
   }
 }
 
+export class HcsReceiptError extends Error {
+  readonly transactionId: string
+
+  constructor(transactionId: string, cause: unknown) {
+    super(`HCS receipt fetch failed for ${transactionId}; reconcile by transaction ID, do not resubmit`, { cause })
+    this.name = 'HcsReceiptError'
+    this.transactionId = transactionId
+  }
+}
+
 type HcsConfig = Pick<
   Config,
   'HEDERA_NETWORK' | 'OPERATOR_ACCOUNT_ID' | 'OPERATOR_PRIVATE_KEY' | 'TOPIC_ROUNDS' | 'TOPIC_LEDGER'
@@ -45,12 +57,21 @@ export type HcsOptions = {
 }
 
 const BACKOFF_MS = [1000, 2000, 4000]
+const TOPIC_ID = /^\d+\.\d+\.\d+$/
+const TRANSIENT_PRECHECK = [Status.Busy, Status.PlatformNotActive, Status.PlatformTransactionNotCreated]
+const TRANSIENT_GRPC = ['UNAVAILABLE', 'DEADLINE_EXCEEDED']
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
+// GrpcServiceError is not exported by the SDK, so match it by name.
 function transient(err: unknown): boolean {
-  if (!(err instanceof PrecheckStatusError)) return true
-  return err.status === Status.Busy
+  if (err instanceof PrecheckStatusError) return TRANSIENT_PRECHECK.includes(err.status)
+  if (err instanceof MaxAttemptsOrTimeoutError) return true
+  return (
+    err instanceof Error &&
+    err.name === 'GrpcServiceError' &&
+    TRANSIENT_GRPC.includes(String((err as { status?: unknown }).status))
+  )
 }
 
 function formatTimestamp(seconds: { toString(): string }, nanos: { toString(): string }): string {
@@ -58,39 +79,53 @@ function formatTimestamp(seconds: { toString(): string }, nanos: { toString(): s
 }
 
 export function createHcsPublisher(config: HcsConfig, opts: HcsOptions = {}): HcsPublisher {
+  const topicIds: Record<HcsTopic, string> = { rounds: config.TOPIC_ROUNDS, ledger: config.TOPIC_LEDGER }
+  for (const [topic, id] of Object.entries(topicIds)) {
+    if (!TOPIC_ID.test(id)) throw new Error(`invalid ${topic} topic ID`)
+  }
   const client = opts.client ?? Client.forName(config.HEDERA_NETWORK)
   if (!opts.client) client.setOperator(config.OPERATOR_ACCOUNT_ID, config.OPERATOR_PRIVATE_KEY)
   const sleep = opts.sleep ?? wait
-  const topicIds: Record<HcsTopic, string> = { rounds: config.TOPIC_ROUNDS, ledger: config.TOPIC_LEDGER }
+
+  // Re-executes the same frozen, signed transaction, so a retry after a landed submit is rejected as duplicate.
+  async function submit(tx: TopicMessageSubmitTransaction): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await tx.execute(client)
+        return
+      } catch (err) {
+        if (err instanceof PrecheckStatusError && err.status === Status.DuplicateTransaction) return
+        const delay = BACKOFF_MS[attempt]
+        if (!transient(err) || delay === undefined) throw err
+        await sleep(delay)
+      }
+    }
+  }
 
   return {
     async publish(topic, message) {
-      const bytes = encodeMessage(message)
-      if (bytes.byteLength > HCS_MAX_BYTES) throw new MessageTooLarge(bytes.byteLength)
+      const size = new TextEncoder().encode(JSON.stringify(message)).byteLength
+      if (size > HCS_MAX_BYTES) throw new MessageTooLarge(size)
 
-      let response
-      for (let attempt = 0; ; attempt++) {
-        try {
-          response = await new TopicMessageSubmitTransaction()
-            .setTopicId(topicIds[topic])
-            .setMessage(bytes)
-            .execute(client)
-          break
-        } catch (err) {
-          const delay = BACKOFF_MS[attempt]
-          if (!transient(err) || delay === undefined) throw err
-          await sleep(delay)
-        }
+      const tx = new TopicMessageSubmitTransaction()
+        .setTopicId(topicIds[topic])
+        .setMessage(encodeMessage(message))
+        .freezeWith(client)
+      const txId = tx.transactionId
+      if (!txId) throw new Error('HCS transaction has no transaction ID after freeze')
+      await submit(tx)
+
+      let receipt
+      try {
+        receipt = await new TransactionReceiptQuery().setTransactionId(txId).execute(client)
+      } catch (err) {
+        throw new HcsReceiptError(txId.toString(), err)
       }
-
-      const receipt = await response.getReceipt(client)
       const sequence = receipt.topicSequenceNumber?.toNumber()
       if (sequence === undefined) throw new Error('HCS receipt has no topic sequence number')
 
       try {
-        const record = await new TransactionRecordQuery()
-          .setTransactionId(response.transactionId)
-          .execute(client)
+        const record = await new TransactionRecordQuery().setTransactionId(txId).execute(client)
         const { seconds, nanos } = record.consensusTimestamp
         return { sequence, consensusTimestamp: formatTimestamp(seconds, nanos) }
       } catch (err) {
