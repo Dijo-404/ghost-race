@@ -109,6 +109,34 @@ describe('rule 2 commit before opensAt', () => {
     expect(rule(await verifyRound(input), 'commit_before_open')).toMatchObject({ ok: true })
   })
 
+  it('a late commit with a forged opensAt still fails, because the round ID fixes the open time', async () => {
+    const input = load('valid')
+    input.commits[0] = {
+      ref: { ...input.commits[0]!.ref, consensusTimestamp: `${opensAt + 240}.000000000` },
+      message: { ...input.commits[0]!.message, opensAt: '2026-12-05T10:09:00Z', closesAt: '2026-12-05T10:13:00Z' },
+    }
+    expect(rule(await verifyRound(input), 'commit_before_open')).toMatchObject({
+      ok: false,
+      reason: 'commit_after_open',
+      evidence: { limit: '2026-12-05T10:05:00Z' },
+    })
+  })
+
+  it('a commit whose declared times differ from the round times fails times_mismatch', async () => {
+    const input = load('valid')
+    input.commits[0]!.message.closesAt = '2026-12-05T10:06:00Z'
+    expect(rule(await verifyRound(input), 'commit_before_open')).toMatchObject({ ok: false, reason: 'times_mismatch' })
+  })
+
+  it('an opensAt without Z is invalid_input in every time zone', async () => {
+    const input = load('valid')
+    input.commits[0]!.message.opensAt = '2026-12-05T10:05:00'
+    expect(rule(await verifyRound(input), 'commit_before_open')).toMatchObject({
+      ok: false,
+      reason: 'invalid_input',
+    })
+  })
+
   it('a consensus timestamp without nanos is invalid_input', async () => {
     const input = load('valid')
     input.commits[0]!.ref.consensusTimestamp = `${opensAt - 1}`
@@ -128,6 +156,27 @@ describe('rule 3 salt and commitment', () => {
 })
 
 describe('rule 4 reveal after closesAt', () => {
+  it('a reveal before the derived close fails even when the commit forges an earlier closesAt', async () => {
+    const input = load('valid')
+    input.commits[0]!.message.closesAt = '2026-12-05T10:06:00Z'
+    input.reveal!.ref.consensusTimestamp = `${Date.parse('2026-12-05T10:07:00Z') / 1000}.000000000`
+    expect(rule(await verifyRound(input), 'reveal_after_close')).toMatchObject({
+      ok: false,
+      reason: 'reveal_before_close',
+      evidence: { closesAt: '2026-12-05T10:10:00.000Z' },
+    })
+  })
+
+  it('a fortune reveal before the committed deadline fails even when the commit forges an earlier closesAt', async () => {
+    const input = load('fortune-valid')
+    input.commits[0]!.message.closesAt = '2026-12-06T05:00:00Z'
+    input.reveal!.ref.consensusTimestamp = `${Date.parse('2026-12-06T06:00:00Z') / 1000}.000000000`
+    expect(rule(await verifyRound(input), 'reveal_after_close')).toMatchObject({
+      ok: false,
+      reason: 'reveal_before_close',
+    })
+  })
+
   it('a missing reveal is ok false with reveal_missing on every call', async () => {
     const input = load('missing-reveal')
     for (let call = 0; call < 2; call++) {
@@ -152,6 +201,18 @@ describe('rule 5 quotes and result, race flat band', () => {
       ok: true,
       evidence: { moveBps: move, flat },
     })
+  })
+
+  it.each([
+    ['ghostDir', { ghostDir: 'UP' }, 'result_mismatch'],
+    ['ghostCorrect', { ghostCorrect: false }, 'result_mismatch'],
+    ['brier', { brier: 0.9999 }, 'result_mismatch'],
+    ['moveBps', { moveBps: -11 }, 'quote_mismatch'],
+    ['flat', { flat: true }, 'quote_mismatch'],
+  ])('a tampered result.%s fails quotes_match_result with %s', async (_, tamper, reason) => {
+    const input = load('valid')
+    Object.assign(input.result!.message, tamper)
+    expect(rule(await verifyRound(input), 'quotes_match_result')).toMatchObject({ ok: false, reason })
   })
 
   it('a void result passes with its reason as evidence', async () => {
