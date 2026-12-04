@@ -52,7 +52,10 @@ export default function LivePage() {
         }
         setView(step.view)
         setError(null)
-        if (!step.poll) return
+        if (!step.poll) {
+          if (step.view.round.state !== 'sealed') return
+          id = null
+        }
       } catch (err) {
         if (!alive) return
         setError(

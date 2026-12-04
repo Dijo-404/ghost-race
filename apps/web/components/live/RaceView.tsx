@@ -48,7 +48,11 @@ function Body({ view, nowMs }: { view: LiveView; nowMs: number | null }) {
         <div>
           <dt className="text-muted">Time left</dt>
           <dd className="text-2xl tabular-nums">
-            {round.state !== 'racing' ? '—' : nowMs === null ? '--:--' : clock(timeLeft(Date.parse(round.closesAt), nowMs))}
+            {round.state !== 'entry' && round.state !== 'racing'
+              ? '—'
+              : nowMs === null
+                ? '--:--'
+                : clock(timeLeft(Date.parse(round.closesAt), nowMs))}
           </dd>
         </div>
         <div>
@@ -58,7 +62,8 @@ function Body({ view, nowMs }: { view: LiveView; nowMs: number | null }) {
       </dl>
       {chart}
       {round.state === 'closed' && <p className="text-sm">Waiting for the reveal</p>}
-      {round.state !== 'racing' && round.state !== 'closed' && <p className="text-sm">The race has not started.</p>}
+      {round.state === 'entry' && <p className="text-sm">Entry is open.</p>}
+      {round.state === 'sealed' && <p className="text-sm">The race has not started.</p>}
       <p className="text-sm text-muted">{choice ? `Your pick: ${choice}` : 'No pick on this account for this round.'}</p>
     </>
   )
