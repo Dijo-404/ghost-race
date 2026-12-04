@@ -67,6 +67,8 @@ describe('helpers', () => {
 
   it('formats the countdown and never goes negative', () => {
     expect(countdown(61_000)).toBe('1:01')
+    expect(countdown(3_600_000)).toBe('1:00:00')
+    expect(countdown(86_400_000)).toBe('24:00:00')
     expect(countdown(-5_000)).toBe('0:00')
   })
 
