@@ -29,15 +29,15 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | Variable | ghost | settlement | api | web | scripts | where set |
 | --- | --- | --- | --- | --- | --- | --- |
 | `API_PORT` | - | - | optional | - | - | api host (`PORT` in Blueprint) |
-| `API_PUBLIC_URL` | - | - | - | - | - | not read by code |
-| `API_URL` | - | - | - | - | required | operator shell, set to the api public URL |
+| `API_PUBLIC_URL` | - | - | - | - | required | operator shell for ENS setup; public https URL of api, no `/api` suffix |
+| `API_URL` | - | - | - | - | required | operator shell for scripts; GitHub repository variable for `uptime.yml`; api public URL |
 | `CORS_ORIGIN` | - | - | required | - | - | api host: the Vercel URL |
 | `DATABASE_URL` | - | required | required | - | - | Blueprint `fromDatabase` (`ghost_race`) |
 | `DEMO_PAYER_ENABLED` | - | - | optional | - | - | api host; `false` in production |
 | `ENS_HOT_KEY` | - | required | - | - | - | settlement host secret |
 | `ENS_NAME` | required | required | required | - | - | ghost, settlement, api hosts |
 | `ENS_OWNER_KEY` | - | empty | - | - | - | never on a host; setup only, kept offline |
-| `ENS_PARENT` | - | - | - | - | - | not read by code; ENS setup input |
+| `ENS_PARENT` | - | - | - | - | required | operator shell for ENS setup only; ENS parent name |
 | `ENS_SCOPE_MECHANISM` | - | - | - | - | required | operator shell for ENS setup only; `per-key` or `per-type` |
 | `ENTRY_FEE_TINYBAR` | optional | optional | optional | - | optional | ghost, settlement, api hosts |
 | `ENTRY_WINDOW_SECONDS` | optional | optional | optional | - | - | ghost, settlement, api hosts |
@@ -52,13 +52,13 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `GHOST_PAUSED` | optional | optional | - | - | - | ghost and settlement hosts; kill switch |
 | `GHOST_PRIVATE_KEY` | required | - | - | - | required | ghost host secret |
 | `GHOST_TEST_DATABASE_URL` | - | - | - | - | - | local test runs only |
-| `GHOST_URL` | optional | required | required | - | - | each host's own internal URL |
+| `GHOST_URL` | optional | required | required | - | required | each host's own internal URL; GitHub repository variable for `uptime.yml` (public URL, see open decision) |
 | `HEDERA_NETWORK` | optional | optional | optional | - | optional | Blueprint (`testnet`) |
 | `INTERNAL_TOKEN` | required | required | required | - | - | ghost, settlement, api hosts; same value on all three |
 | `MAX_DAILY_USD` | optional | optional | - | - | - | ghost and settlement hosts |
 | `MAX_SWAP_USD` | optional | optional | - | - | - | ghost and settlement hosts |
-| `MIRROR_NODE_URL` | optional | optional | optional | - | optional | ghost, settlement, api hosts |
-| `NEGATIVE_TX_HASH` | - | - | - | - | - | not read by code; negative-test demo input |
+| `MIRROR_NODE_URL` | optional | optional | optional | - | required | ghost, settlement, api hosts; GitHub repository variable for `uptime.yml` |
+| `NEGATIVE_TX_HASH` | - | - | - | - | optional | operator shell for the negative-test demo; Sepolia tx hash of the failed `setAddr` |
 | `NEXT_PUBLIC_API_URL` | - | - | - | required | - | Vercel: the api public URL |
 | `NEXT_PUBLIC_DEV_PLAYER_ACCOUNT` | - | - | - | optional | - | Vercel; leave empty in production |
 | `NEXT_PUBLIC_ENS_NAME` | - | - | - | optional | - | Vercel |
@@ -77,14 +77,14 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `SEAL_LEAD_SECONDS` | optional | optional | - | - | - | ghost, settlement hosts |
 | `SEPOLIA_RPC_URL` | - | required | - | - | - | settlement host secret |
 | `SETTLEMENT_PORT` | - | optional | - | - | - | settlement host (`PORT` in Blueprint) |
-| `SETTLEMENT_URL` | required | - | required | - | - | ghost and api hosts |
+| `SETTLEMENT_URL` | required | - | required | - | required | ghost and api hosts; GitHub repository variable for `uptime.yml` (public URL, see open decision) |
 | `SWAP_CHAIN_ID` | - | optional | - | - | optional | settlement host |
 | `TEAM_ACCOUNTS` | required | required | required | - | optional | ghost, settlement, api hosts; team wallets excluded from revenue |
-| `TOPIC_COMMITS` | required | required | required | - | required | ghost, settlement, api hosts |
+| `TOPIC_COMMITS` | required | required | required | - | required | ghost, settlement, api hosts; GitHub repository variable for `uptime.yml` |
 | `TOPIC_LEDGER` | required | required | required | - | required | ghost, settlement, api hosts |
 | `TOPIC_ROUNDS` | required | required | required | - | required | ghost, settlement, api hosts |
 | `UNISWAP_API_KEY` | - | required | - | - | optional | settlement host secret |
-| `WATCH_UNTIL` | - | - | - | - | - | not read by code |
+| `WATCH_UNTIL` | - | - | - | - | optional | operator shell or GitHub repository variable; end date of the watch job, default `2026-12-10` |
 | `X402_ENABLED` | - | - | required | - | - | api host; **required in production, set to `true`**. Unset means paid routes accept requests with no payment check. |
 
 Notes:
@@ -109,6 +109,13 @@ Human step. The Blueprint is not validated by this repo, so check it on first de
 2. Enter every `sync: false` value in the dashboard. Use the matrix above to choose the value for each name.
 3. Create the `ghost_vault` database (see Postgres) and set `GHOST_DATABASE_URL` on ghost.
 4. Confirm ghost and settlement are private services (no public URL) and all three show one instance.
+
+**Open decision (blocks #61).** ghost and settlement are private (`pserv`), so they have no public URL and no Render health check. `.github/workflows/uptime.yml` (#61) runs on GitHub Actions and requests `${GHOST_URL}/health` and `${SETTLEMENT_URL}/health` from outside Render, so those requests cannot reach private services and the watch job fails every 5 minutes until this is resolved. Options:
+
+1. Make ghost and settlement `web` services with `healthCheckPath: /health`. Their other routes already require `x-internal-token`.
+2. Keep them private and change #61 so a public route (for example on api) reports their health.
+
+Not decided. The team owner picks one; the choice must then be written here and on #60 and #61. Spec "Deployment" says "with health checks", which option 2 does not satisfy on the Render side.
 
 ## Vercel setup
 
