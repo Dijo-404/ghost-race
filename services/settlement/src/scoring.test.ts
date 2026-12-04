@@ -13,6 +13,8 @@ const CLOSE = new Date('2026-12-05T10:10:00Z')
 const CLOSE_SECONDS = CLOSE.getTime() / 1000
 const TX = '0.0.9@1764929500.000000000'
 const at = (seconds: number) => new Date(CLOSE.getTime() + seconds * 1000)
+// A healthy commit is stamped 0.5 s before openAt (10:05:00Z); rounds.ts voids one stamped at or after it.
+const COMMIT_OK = { consensusTimestamp: '1796465099.500000000' }
 // Same shape as services/api/src/indexer/apply.ts quoteValue.
 const quote = (price: string) => ({ price, quoteId: 'q1', ref: '0.0.1-1-1' })
 
@@ -117,6 +119,11 @@ function harness(
     },
     async setKv(key, value) {
       kv.set(key, value)
+    },
+    async claim(key, value) {
+      if (kv.has(key)) return { inserted: false, value: kv.get(key) as 'publish' | 'late' }
+      kv.set(key, value)
+      return { inserted: true, value }
     },
   }
 
@@ -263,7 +270,7 @@ function scheduler(
         kv.set(key, value)
       },
     },
-    ghost: { commit: opts.commit ?? (async () => ({})), reveal: async () => ({}) } as unknown as RoundDeps['ghost'],
+    ghost: { commit: opts.commit ?? (async () => COMMIT_OK), reveal: async () => ({}) } as unknown as RoundDeps['ghost'],
     uniswap: { quote: opts.quote ?? (async () => ({})) } as unknown as RoundDeps['uniswap'],
     hcs: {
       publish: async (_topic: string, message: Message) => {
