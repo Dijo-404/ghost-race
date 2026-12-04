@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Engine, Integer, MetaData, Table, Text, create_engine
+from sqlalchemy import Column, Engine, Integer, MetaData, Table, Text, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.pool import StaticPool
 
@@ -28,6 +28,8 @@ refunds = Table(
     Column("round_id", Text, primary_key=True),
     Column("account", Text, primary_key=True),
     Column("amount_tinybar", Text, nullable=False),
+    Column("tx_id", Text),
+    Column("held_until", Text),
     Column("tx", Text),
     Column("ledger_seq", Integer),
 )
@@ -43,3 +45,17 @@ def make_engine(url: str | None = None) -> Engine:
 
 def init_schema(engine: Engine) -> None:
     metadata.create_all(engine)
+    preparer = engine.dialect.identifier_preparer
+    with engine.begin() as conn:
+        for table in metadata.sorted_tables:
+            present = {col["name"] for col in inspect(conn).get_columns(table.name)}
+            for column in table.columns:
+                if column.name in present:
+                    continue
+                kind = column.type.compile(dialect=engine.dialect)
+                conn.execute(
+                    text(
+                        f"ALTER TABLE {preparer.quote(table.name)} "
+                        f"ADD COLUMN {preparer.quote(column.name)} {kind}"
+                    )
+                )

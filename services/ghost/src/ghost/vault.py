@@ -1,16 +1,20 @@
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
 
-from sqlalchemy import ColumnElement, Connection, Engine, select, update
+from sqlalchemy import ColumnElement, Connection, Engine, func, or_, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from ghost.db import init_schema, make_engine, refunds, secrets
+from ghost.refunds import RefundHeld
 
 _INSERT: dict[str, Any] = {"sqlite": sqlite.insert, "postgresql": postgresql.insert}
+REFUND_LEASE = timedelta(seconds=180)
+STAMP = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
 @dataclass(frozen=True)
@@ -33,15 +37,27 @@ class RefundRecord:
     round_id: str
     account: str
     amount_tinybar: str
+    tx_id: str | None
     tx: str | None = None
     ledger_seq: int | None = None
 
 
+def _stamp(moment: datetime) -> str:
+    return moment.astimezone(UTC).strftime(STAMP)
+
+
 class Vault:
-    def __init__(self, engine: Engine) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        lease: timedelta = REFUND_LEASE,
+    ) -> None:
         self._engine = engine
         self._insert = _INSERT[engine.dialect.name]
         self._lock = threading.Lock()
+        self._clock = clock
+        self._lease = lease
 
     @contextmanager
     def _tx(self) -> Iterator[Connection]:
@@ -105,25 +121,68 @@ class Vault:
         )
 
     def reserve_refund(
-        self, round_id: str, account: str, amount_tinybar: str
-    ) -> tuple[RefundRecord, bool]:
+        self, round_id: str, account: str, amount_tinybar: str, tx_id: str
+    ) -> RefundRecord:
+        now = self._clock()
         key = (refunds.c.round_id == round_id) & (refunds.c.account == account)
         with self._tx() as conn:
             stmt = (
                 self._insert(refunds)
-                .values(round_id=round_id, account=account, amount_tinybar=amount_tinybar)
+                .values(
+                    round_id=round_id,
+                    account=account,
+                    amount_tinybar=amount_tinybar,
+                    tx_id=tx_id,
+                    held_until=_stamp(now + self._lease),
+                )
                 .on_conflict_do_nothing(index_elements=["round_id", "account"])
                 .returning(refunds.c.round_id)
             )
-            inserted = conn.execute(stmt).first() is not None
-            row = conn.execute(select(refunds).where(key)).one()
-        return RefundRecord(**row._mapping), inserted
+            if conn.execute(stmt).first() is None:
+                # Takes over an unpaid row once its lease ends; stored amount and tx_id stay.
+                taken = (
+                    conn.execute(
+                        update(refunds)
+                        .where(
+                            key,
+                            refunds.c.tx.is_(None),
+                            or_(
+                                refunds.c.held_until.is_(None),
+                                refunds.c.held_until <= _stamp(now),
+                            ),
+                        )
+                        .values(
+                            held_until=_stamp(now + self._lease),
+                            tx_id=func.coalesce(refunds.c.tx_id, tx_id),
+                        )
+                    ).rowcount
+                    == 1
+                )
+                if not taken and self._refund_row(conn, key).tx is None:
+                    raise RefundHeld()
+            return self._refund_row(conn, key)
 
     def complete_refund(self, round_id: str, account: str, tx: str) -> None:
-        self._refund_set(round_id, account, refunds.c.tx, tx=tx)
+        self._refund_set(round_id, account, refunds.c.tx, tx=tx, held_until=None)
 
     def set_refund_ledger(self, round_id: str, account: str, ledger_seq: int) -> None:
         self._refund_set(round_id, account, refunds.c.ledger_seq, ledger_seq=ledger_seq)
+
+    def replace_refund_tx_id(
+        self, round_id: str, account: str, old_tx_id: str, new_tx_id: str
+    ) -> bool:
+        stmt = (
+            update(refunds)
+            .where(
+                refunds.c.round_id == round_id,
+                refunds.c.account == account,
+                refunds.c.tx.is_(None),
+                refunds.c.tx_id == old_tx_id,
+            )
+            .values(tx_id=new_tx_id)
+        )
+        with self._tx() as conn:
+            return conn.execute(stmt).rowcount == 1
 
     def _update_once(self, id: str, unset: ColumnElement[bool], **values: Any) -> bool:
         stmt = update(secrets).where(secrets.c.id == id, unset).values(**values)
@@ -142,6 +201,20 @@ class Vault:
         )
         with self._tx() as conn:
             conn.execute(stmt)
+
+    @staticmethod
+    def _refund_row(conn: Connection, key: ColumnElement[bool]) -> RefundRecord:
+        row = conn.execute(
+            select(
+                refunds.c.round_id,
+                refunds.c.account,
+                refunds.c.amount_tinybar,
+                refunds.c.tx_id,
+                refunds.c.tx,
+                refunds.c.ledger_seq,
+            ).where(key)
+        ).one()
+        return RefundRecord(**row._mapping)
 
 
 @lru_cache

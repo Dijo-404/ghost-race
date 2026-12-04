@@ -1,11 +1,13 @@
 import os
 import threading
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, inspect, text
 
 from ghost.db import init_schema, make_engine, metadata
+from ghost.refunds import RefundHeld
 from ghost.vault import RefundRecord, SecretRecord, Vault
 
 
@@ -99,27 +101,127 @@ def test_salt_is_hidden_from_repr() -> None:
     assert "r-1" in text
 
 
-def test_reserve_refund_is_idempotent_and_completes(vault: Vault) -> None:
-    first, inserted = vault.reserve_refund("f-9", "0.0.77", "50000000")
-    assert inserted is True
-    assert first == RefundRecord("f-9", "0.0.77", "50000000")
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 
-    second, inserted_again = vault.reserve_refund("f-9", "0.0.77", "1")
-    assert inserted_again is False
-    assert second == first
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def timed_vault(clock: Clock) -> Iterator[Vault]:
+    engine: Engine = make_engine(os.environ.get("GHOST_TEST_DATABASE_URL") or "sqlite:///:memory:")
+    metadata.drop_all(engine)
+    init_schema(engine)
+    yield Vault(engine, clock=clock, lease=timedelta(seconds=60))
+    engine.dispose()
+
+
+def test_reserve_refund_is_idempotent_and_completes(vault: Vault) -> None:
+    first = vault.reserve_refund("f-9", "0.0.77", "50000000", "0.0.G@1.0")
+    assert first == RefundRecord("f-9", "0.0.77", "50000000", "0.0.G@1.0")
 
     vault.complete_refund("f-9", "0.0.77", "0.0.5@1.2")
     vault.complete_refund("f-9", "0.0.77", "0.0.5@9.9")
-    done, _ = vault.reserve_refund("f-9", "0.0.77", "50000000")
+    done = vault.reserve_refund("f-9", "0.0.77", "50000000", "0.0.G@2.0")
     assert done.tx == "0.0.5@1.2"
+    assert done.tx_id == "0.0.G@1.0"
 
 
 def test_refund_ledger_seq_is_set_once(vault: Vault) -> None:
-    vault.reserve_refund("r-3", "0.0.8", "10")
+    vault.reserve_refund("r-3", "0.0.8", "10", "0.0.G@1.0")
+    vault.complete_refund("r-3", "0.0.8", "0.0.G@1.0")
     vault.set_refund_ledger("r-3", "0.0.8", 7)
     vault.set_refund_ledger("r-3", "0.0.8", 8)
-    row, _ = vault.reserve_refund("r-3", "0.0.8", "10")
+    row = vault.reserve_refund("r-3", "0.0.8", "10", "0.0.G@2.0")
     assert row.ledger_seq == 7
+
+
+def test_held_refund_refuses_a_second_reserve(timed_vault: Vault) -> None:
+    timed_vault.reserve_refund("r-4", "0.0.9", "10", "0.0.G@1.0")
+    with pytest.raises(RefundHeld):
+        timed_vault.reserve_refund("r-4", "0.0.9", "10", "0.0.G@2.0")
+
+
+def test_expired_lease_is_taken_over_with_the_original_tx_id(
+    timed_vault: Vault, clock: Clock
+) -> None:
+    timed_vault.reserve_refund("r-5", "0.0.9", "10", "0.0.G@1.0")
+    clock.now += timedelta(seconds=59)
+    with pytest.raises(RefundHeld):
+        timed_vault.reserve_refund("r-5", "0.0.9", "10", "0.0.G@2.0")
+
+    clock.now += timedelta(seconds=1)
+    row = timed_vault.reserve_refund("r-5", "0.0.9", "10", "0.0.G@3.0")
+    assert row.tx_id == "0.0.G@1.0"
+    assert row.tx is None
+
+
+def test_completed_refund_is_returned_without_a_lease(timed_vault: Vault) -> None:
+    timed_vault.reserve_refund("r-6", "0.0.9", "10", "0.0.G@1.0")
+    timed_vault.complete_refund("r-6", "0.0.9", "0.0.G@1.0")
+    row = timed_vault.reserve_refund("r-6", "0.0.9", "10", "0.0.G@2.0")
+    assert row.tx == "0.0.G@1.0"
+
+
+def test_refund_amount_is_immutable_across_retries(vault: Vault) -> None:
+    vault.reserve_refund("r-7", "0.0.9", "50", "0.0.G@1.0")
+    vault.complete_refund("r-7", "0.0.9", "0.0.G@1.0")
+    row = vault.reserve_refund("r-7", "0.0.9", "1", "0.0.G@2.0")
+    assert row.amount_tinybar == "50"
+
+
+def test_concurrent_reserve_refund_lets_exactly_one_proceed(vault: Vault) -> None:
+    barrier = threading.Barrier(8)
+    proceeded: list[str] = []
+    held: list[str] = []
+    lock = threading.Lock()
+
+    def attempt(n: int) -> None:
+        barrier.wait()
+        try:
+            row = vault.reserve_refund("r-8", "0.0.9", "10", f"0.0.G@{n}.0")
+        except RefundHeld:
+            with lock:
+                held.append(f"0.0.G@{n}.0")
+        else:
+            with lock:
+                proceeded.append(row.tx_id)
+
+    threads = [threading.Thread(target=attempt, args=(n,)) for n in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(proceeded) == 1
+    assert len(held) == 7
+    assert len(set(proceeded)) == 1
+
+
+def test_replace_tx_id_only_while_unpaid_and_matching(timed_vault: Vault, clock: Clock) -> None:
+    timed_vault.reserve_refund("r-9", "0.0.9", "10", "0.0.G@1.0")
+    assert timed_vault.replace_refund_tx_id("r-9", "0.0.9", "0.0.G@0.0", "0.0.G@2.0") is False
+
+    clock.now += timedelta(seconds=60)
+    assert timed_vault.replace_refund_tx_id("r-9", "0.0.9", "0.0.G@1.0", "0.0.G@2.0") is True
+    assert timed_vault.replace_refund_tx_id("r-9", "0.0.9", "0.0.G@1.0", "0.0.G@3.0") is False
+    assert timed_vault.reserve_refund("r-9", "0.0.9", "10", "0.0.G@4.0").tx_id == "0.0.G@2.0"
+
+    timed_vault.complete_refund("r-9", "0.0.9", "0.0.G@2.0")
+    assert timed_vault.replace_refund_tx_id("r-9", "0.0.9", "0.0.G@2.0", "0.0.G@5.0") is False
+
+
+def test_replace_tx_id_refuses_a_paid_refund(vault: Vault) -> None:
+    vault.reserve_refund("r-10", "0.0.9", "10", "0.0.G@1.0")
+    vault.complete_refund("r-10", "0.0.9", "0.0.G@1.0")
+    assert vault.replace_refund_tx_id("r-10", "0.0.9", "0.0.G@1.0", "0.0.G@2.0") is False
+    assert vault.reserve_refund("r-10", "0.0.9", "10", "0.0.G@3.0").tx == "0.0.G@1.0"
 
 
 def test_swap_result_is_write_once(vault: Vault) -> None:
@@ -145,3 +247,56 @@ def test_swap_result_error_is_write_once(vault: Vault) -> None:
 
 def test_swap_result_for_missing_round_is_false(vault: Vault) -> None:
     assert vault.set_swap_result("nope", "0xabc", None) is False
+
+
+def test_init_schema_upgrades_old_refunds_table(tmp_path) -> None:
+    engine = make_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE refunds (round_id TEXT NOT NULL, account TEXT NOT NULL, "
+                "amount_tinybar TEXT NOT NULL, tx TEXT, ledger_seq INTEGER, "
+                "PRIMARY KEY (round_id, account))"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO refunds (round_id, account, amount_tinybar, tx) "
+                "VALUES ('r-old', '0.0.9', '10', '0.0.5@1.2')"
+            )
+        )
+
+    init_schema(engine)
+    columns = {col["name"] for col in inspect(engine).get_columns("refunds")}
+    assert {"tx_id", "held_until"} <= columns
+
+    vault = Vault(engine)
+    row = vault.reserve_refund("r-old", "0.0.9", "10", "0.0.G@1.0")
+    assert row.tx == "0.0.5@1.2"
+    assert row.tx_id is None
+    engine.dispose()
+
+
+def test_init_schema_adopts_tx_id_for_unpaid_legacy_row(tmp_path) -> None:
+    engine = make_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE refunds (round_id TEXT NOT NULL, account TEXT NOT NULL, "
+                "amount_tinybar TEXT NOT NULL, tx TEXT, ledger_seq INTEGER, "
+                "PRIMARY KEY (round_id, account))"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO refunds (round_id, account, amount_tinybar) "
+                "VALUES ('r-legacy', '0.0.9', '10')"
+            )
+        )
+
+    init_schema(engine)
+    init_schema(engine)
+    row = Vault(engine).reserve_refund("r-legacy", "0.0.9", "10", "0.0.G@1.0")
+    assert row.tx_id == "0.0.G@1.0"
+    assert row.amount_tinybar == "10"
+    engine.dispose()
