@@ -10,6 +10,8 @@ Status on 2026-12-04: one live probe with a real API key, quote calls only, no f
 - 2026-12-04 14:21Z, `POST /quote` with `slippageTolerance` (percent, e.g. 0.5): accepted and echoed back as `quote.slippage` (same comment).
 - 2026-12-04 14:21Z, `POST /quote` on Ethereum Sepolia (11155111) and Unichain Sepolia (1301): both returned a `CLASSIC` quote, 46845.50 and 24253.56 USDC per WETH. The probe notes the Sepolia prices are thin-pool and not meaningful (same comment).
 - 2026-12-04 08:17Z, endpoint names `/quote`, `/check_approval` and `/swap` confirmed on the Uniswap overview page (issue #18 comment https://github.com/Dijo-404/ghost-race/issues/18#issuecomment-7405750066). Names only; request fields were not checked there.
+- 2026-12-04, Permit2 canonical address `0x000000000022D473030F116dDEE9F6B43aC78BA3` has deployed code on Ethereum Sepolia: read-only `eth_getCode` on the public Sepolia RPC returned 9152 bytes of code. Live, read-only.
+- 2026-12-04, Uniswap swapping API concept page (https://developers.uniswap.org/docs/trading/swapping-api/concepts/permit2, read through its llms.mdx mirror): Permit2 is the default. `/check_approval` returns approval calldata "only if approval is required". The signature from `/quote` goes into `/swap` "exactly as returned" and "without modification", and is valid only for that quote. Docs read, not live: not yet observed live.
 
 ## What broke
 
@@ -27,6 +29,9 @@ Status on 2026-12-04: one live probe with a real API key, quote calls only, no f
 - `ACCESS_DENIED`: spec says a call without a key returns it. Live: not yet observed; no key-less call is recorded. The client maps HTTP 401 and 403 to `ACCESS_DENIED` (`services/settlement/src/uniswap.ts`), covered by fake-fetch tests only.
 - Testnet route question (mentor question in `docs/spec.md`): the mentor answer is not recorded in this repo. Probe result, 2026-12-04 14:21Z: quotes returned on Sepolia (11155111) and Unichain Sepolia (1301). `SWAP_CHAIN_ID=11155111` was chosen. No swap was executed, so no swap route is confirmed and no swap hash exists.
 - Quote stability between open and close: not yet observed. No T0 and T0+5 min quote pair is recorded.
+- 2026-12-04, `/check_approval`: the approval amount is not stated in the docs. Whether the live API asks for `approve(Permit2, maxUint256)` is not yet observed live. A third-party GitHub PR reports it did (anecdote, not verified by us). Our executor ignores the API amount and sends its own `approve(Permit2, amountIn)`.
+- 2026-12-04, permit fields: the concept page does not name the Permit2 address or the `permitData` structure (`domain`, `types`, `values`, `details.amount`, `details.expiration`, `spender`). It says a `permitAmount` request field can limit the permit amount, without a default value. Our permit checks assume the Permit2 PermitSingle shape. Not yet observed live.
+- 2026-12-04, docs links: the docs site answers `https://developers.uniswap.org/docs/...` with `303` to an `http://` URL on the same host. We did not follow the downgrade; the `https://…/llms.mdx/…` mirror of the same page was read instead.
 
 ## Suggestions
 
