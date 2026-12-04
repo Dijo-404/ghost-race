@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { encodeFunctionData, isAddress, toFunctionSelector, type Hex } from 'viem'
+import { privateKeyToAccount } from 'viem/accounts'
 import {
   addrResource,
   AGENT_CONTEXT,
@@ -10,6 +11,7 @@ import {
   resolverAbi,
   ROLE_SET_ADDR,
   ROLE_SET_TEXT,
+  ROOT_RESOURCE,
   runEns,
   setterFor,
   textResource,
@@ -20,6 +22,10 @@ import {
 
 const HOT = '0x00000000000000000000000000000000000000c1'
 const OTHER = '0x00000000000000000000000000000000000000d9'
+const OWNER_KEY = `0x${'02'.repeat(32)}` as Hex
+const HOT_KEY = `0x${'03'.repeat(32)}` as Hex
+const KEYS = { ENS_OWNER_KEY: OWNER_KEY, ENS_HOT_KEY: HOT_KEY }
+const SECRETS = [OWNER_KEY, HOT_KEY, OWNER_KEY.slice(2), HOT_KEY.slice(2)]
 const NAME = 'moth.ghost-run.eth'
 const BASE: Record<string, string> = {
   ENS_NAME: NAME,
@@ -65,7 +71,8 @@ function fakePort() {
       texts.set(key, value)
       return hash()
     },
-    hasRole: async (resource, role, account) => roles.has(`${resource}:${role}:${account.toLowerCase()}`),
+    hasRole: async (resource, role, account) =>
+      roles.has(`${resource}:${role}:${account.toLowerCase()}`) || roles.has(`${ROOT_RESOURCE}:${role}:${account.toLowerCase()}`),
     grantSetter: async (key, account) => {
       writes.push('grantSetter')
       grants.push(key)
@@ -235,6 +242,28 @@ describe('ens script', () => {
     expect(fake.grants).toEqual([])
   })
 
+  it('refuses before any grant when the hot key holds root setText, which would make the scope resolver-wide', async () => {
+    const fake = fakePort()
+    fake.roles.add(`${ROOT_RESOURCE}:${ROLE_SET_TEXT}:${HOT.toLowerCase()}`)
+    const { deps, lines } = setup({}, fake)
+    await expect(runEns([], deps)).rejects.toThrow(/holds root setText: scope is not per-key/)
+    expect(fake.grants).toEqual([])
+    expect(lines).not.toContain('scope=per-key')
+  })
+
+  it('read-back refuses when the grant also leaves root setText on the hot key', async () => {
+    const fake = fakePort()
+    fake.port.grantSetter = async (key, account) => {
+      fake.grants.push(key)
+      fake.roles.add(`${ROOT_RESOURCE}:${ROLE_SET_TEXT}:${account.toLowerCase()}`)
+      return `0x${'ee'.repeat(32)}` as Hex
+    }
+    const { deps, lines } = setup({}, fake)
+    await expect(runEns([], deps)).rejects.toThrow(/holds root setText: scope is not per-key/)
+    expect(lines.some((line) => line.includes('grant=true'))).toBe(false)
+    expect(lines).not.toContain('scope=per-key')
+  })
+
   it('dry-run lists the eight steps with no port opened', async () => {
     const { deps, lines } = setup({ ENS_SCOPE_MECHANISM: 'per-key' })
     deps.port = () => {
@@ -265,6 +294,25 @@ describe('ens script', () => {
     const { deps, fake } = setup({ GHOST_ACCOUNT_ID: 'ghost' })
     await expect(runEns([], deps)).rejects.toThrow(/GHOST_ACCOUNT_ID/)
     expect(fake.writes).toEqual([])
+  })
+
+  it.each([
+    ['normal run', [], {}, undefined],
+    ['dry-run', ['--dry-run'], {}, undefined],
+    ['dry-run simulation', ['--dry-run'], { ENS_SIMULATE: '1' }, undefined],
+    ['wrong owner key', [], {}, (name: string) => privateKeyToAccount(KEYS[name as keyof typeof KEYS]).address],
+    ['hot key equal to owner', [], {}, () => ENS_OWNER],
+    ['unset scope', [], { ENS_SCOPE_MECHANISM: '' }, undefined],
+  ] as const)('%s never prints ENS_OWNER_KEY or ENS_HOT_KEY', async (_label, argv, over, keyAddress) => {
+    const { deps, lines } = setup({ ...KEYS, ...over })
+    if (keyAddress) deps.keyAddress = keyAddress
+    const error = await runEns([...argv], deps).then(
+      () => '',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+    const output = [...lines, error].join('\n')
+    expect(output.length).toBeGreaterThan(0)
+    for (const secret of SECRETS) expect(output).not.toContain(secret)
   })
 
   it('checkPlan accepts the base plan', () => {

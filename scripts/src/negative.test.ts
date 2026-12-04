@@ -188,6 +188,39 @@ describe('negative script', () => {
     expect(sent).toHaveLength(1)
   })
 
+  it.each([
+    ['simulation succeeds', () => fakeChain(), /payout address changed/],
+    ['setText reverted', () => fakeChain({ textStatus: 'reverted' }), /receipt is reverted/],
+    ['simulation reverts with a foreign error', () => fakeChain({ simulateError: new Error('boom') }), /boom/],
+  ] as const)('%s never prints the hot key', async (_label, make, expected) => {
+    const lines: string[] = []
+    const error = await runNegative(deps(make().chain, lines)).then(
+      () => '',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+    expect(error).toMatch(expected)
+    const output = [...lines, error].join('\n')
+    for (const secret of [KEY, KEY.slice(2)]) expect(output).not.toContain(secret)
+  })
+
+  it('prints the README block without the hot key on a full reverted run', async () => {
+    const rpc = rpcFake({ callError: { code: 3, message: 'execution reverted', data: UNAUTHORISED } })
+    const lines: string[] = []
+    await runNegative({ hotKey: () => KEY, ensName: () => NAME, chain: () => rpcChain(rpc), log: (line) => lines.push(line) })
+    expect(lines.length).toBeGreaterThan(0)
+    for (const secret of [KEY, KEY.slice(2)]) expect(lines.join('\n')).not.toContain(secret)
+  })
+
+  it('never prints the hot key when the unknown-selector refusal is thrown over RPC', async () => {
+    const rpc = rpcFake({ callError: { code: 3, message: 'execution reverted', data: UNKNOWN_SELECTOR } })
+    const error = await runNegative({ hotKey: () => KEY, ensName: () => NAME, chain: () => rpcChain(rpc), log: () => {} }).then(
+      () => '',
+      (err: unknown) => (err instanceof Error ? err.message : String(err)),
+    )
+    expect(error).toMatch(/expected EACUnauthorizedAccountRoles/)
+    expect(error).not.toContain(KEY.slice(2))
+  })
+
   it('throws Missing ENS_HOT_KEY before any chain client is created', async () => {
     const saved = process.env.ENS_HOT_KEY
     delete process.env.ENS_HOT_KEY
