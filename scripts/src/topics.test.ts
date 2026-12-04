@@ -1,6 +1,6 @@
 import { KeyList, PrivateKey } from '@hashgraph/sdk'
 import type { Key } from '@hashgraph/sdk'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import accounts from './accounts.js'
 import { ensureTopics } from './topics.js'
 import type { Env, Keys, Row } from './topics.js'
@@ -112,5 +112,22 @@ describe('accounts payer check', () => {
   it('exits with an error naming OPERATOR_PRIVATE_KEY when it is unset', async () => {
     process.env.OPERATOR_ACCOUNT_ID = '0.0.5'
     await expect(accounts([])).rejects.toThrow('OPERATOR_PRIVATE_KEY')
+  })
+
+  it('reports an existing ghost account and makes no network call when GHOST_ACCOUNT_ID is set', async () => {
+    process.env.OPERATOR_ACCOUNT_ID = '0.0.5'
+    process.env.OPERATOR_PRIVATE_KEY = operator.toStringRaw()
+    process.env.GHOST_ACCOUNT_ID = '0.0.7'
+    const lines: string[] = []
+    const spy = vi.spyOn(console, 'log').mockImplementation((line: string) => lines.push(String(line)))
+    try {
+      await accounts([])
+    } finally {
+      spy.mockRestore()
+      delete process.env.GHOST_ACCOUNT_ID
+    }
+    expect(lines).toContain('# ghost account exists')
+    expect(lines).toContain('GHOST_ACCOUNT_ID=0.0.7')
+    expect(lines.some((l) => l.includes('GHOST_PRIVATE_KEY='))).toBe(false)
   })
 })
