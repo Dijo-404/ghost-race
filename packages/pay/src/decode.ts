@@ -36,8 +36,10 @@ export function decodePayment(header: string): Decoded {
   if (id === null || id.validStart === null || id.accountId === null) throw refuse('transaction has no transaction ID');
 
   const feePayer = id.accountId.toString();
-  const legs = tx.hbarTransfersList.map((t) => ({ account: t.accountId.toString(), tiny: BigInt(t.amount.toTinybars().toString()) }));
+  const legs = tx.hbarTransfersList.map((t) => ({ account: t.accountId.toString(), tiny: BigInt(t.amount.toTinybars().toString()), approved: t.isApproved }));
   if (legs.length !== 2) throw refuse(`transaction has ${legs.length} HBAR transfers, expected 2`);
+  // An approved leg spends an allowance granted to the fee payer, so the debited account never signed it.
+  if (legs.some((l) => l.approved)) throw refuse('transaction spends an allowance');
   const debit = legs.find((l) => l.tiny < 0n);
   const credit = legs.find((l) => l.tiny > 0n);
   if (debit === undefined || credit === undefined) throw refuse('transaction needs one debit and one credit');

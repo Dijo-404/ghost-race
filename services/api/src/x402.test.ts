@@ -110,6 +110,23 @@ describe('settle', () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it('refuses a debit that spends an allowance and never calls the facilitator', async () => {
+    const tx = new TransferTransaction()
+      .setTransactionId(TransactionId.generate(AccountId.fromString(FEE)))
+      .addApprovedHbarTransfer(PAYER, Hbar.fromTinybars(-Number(config.ENTRY_FEE_TINYBAR)))
+      .addHbarTransfer(config.GHOST_ACCOUNT_ID, Hbar.fromTinybars(Number(config.ENTRY_FEE_TINYBAR)))
+      .setNodeAccountIds([AccountId.fromString('0.0.3')])
+      .freeze();
+    await tx.sign(KEY);
+    const header = encodeHeader({ x402Version: 2, accepted: { network: NETWORK }, payload: { transaction: Buffer.from(tx.toBytes()).toString('base64') } });
+    const fetchFn = json({ success: true, transaction: TX, network: NETWORK });
+    await expect(settle(fetchFn as unknown as typeof fetch, 'https://fac.test', header, reqs())).rejects.toMatchObject({
+      status: 402,
+      code: 'PAYMENT_NOT_SETTLED',
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it('reads the transaction id from the scheme-spec field name transactionId', async () => {
     const fetchFn = json({ success: true, transactionId: TX, network: NETWORK });
     expect(await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).toMatchObject({ txId: TX });

@@ -89,6 +89,15 @@ describe('payerSigner and decodePayment', () => {
     expect(() => decodePayment(h)).toThrow('the fee payer moves HBAR');
   });
 
+  it('refuses a debit that spends an allowance, even though the fee payer signed the transfer', async () => {
+    const tx = new TransferTransaction()
+      .setTransactionId(TransactionId.generate(AccountId.fromString(FEE_PAYER)))
+      .addApprovedHbarTransfer(PAYER, Hbar.fromTinybars(-5))
+      .addHbarTransfer(GHOST, Hbar.fromTinybars(5));
+    const h = await header(tx);
+    expect(() => decodePayment(h)).toThrow('transaction spends an allowance');
+  });
+
   it('refuses a transaction that is not a transfer', async () => {
     const tx = new AccountDeleteTransaction()
       .setTransactionId(TransactionId.generate(AccountId.fromString(FEE_PAYER)))

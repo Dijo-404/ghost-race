@@ -17,6 +17,7 @@ export type Terms = { ghost: string; network: string; maxTinybar: string };
 export type Signer = (req: PaymentRequirements, terms?: Terms) => Promise<string>;
 
 const HBAR_ASSET = '0.0.0';
+export const isRawHexKey = (key: string): boolean => /^(0x)?[0-9a-f]{64}$/i.test(key);
 const ACCOUNT = /^0\.0\.\d+$/;
 
 // Refuses a 402 that names another payee, asset, network, or more than the expected fee.
@@ -32,7 +33,7 @@ export function checkTerms(req: PaymentRequirements, t: Terms): void {
 // Builds and signs the payer's half of the Hedera transfer. The facilitator adds the fee payer's signature.
 // DER only: the SDK reads a raw 64-hex key as Ed25519 even when it is ECDSA, so the signature would not match the account.
 export function payerSigner(p: { payer: string; key: string; client?: Client }): Signer {
-  if (/^(0x)?[0-9a-f]{64}$/i.test(p.key)) throw new Error('payer key is raw hex: use the DER key (toStringDer), not the raw key');
+  if (isRawHexKey(p.key)) throw new Error('payer key is raw hex: use the DER key (toStringDer), not the raw key');
   const key = PrivateKey.fromStringDer(p.key);
   return async (req, terms) => {
     if (terms !== undefined) checkTerms(req, terms);
