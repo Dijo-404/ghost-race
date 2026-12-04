@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { TransactionReceiptNotFoundError } from 'viem'
-import { buildSwapObservation } from './swap'
+import { buildSwapObservation, swapLookup } from './swap'
 
 const GHOST = '0x1111111111111111111111111111111111111111'
 const POOL = '0x2222222222222222222222222222222222222222'
@@ -77,5 +77,49 @@ describe('buildSwapObservation', () => {
     const client = clientFor(RECEIPT)
     await expect(buildSwapObservation('0x1234', GHOST, client)).rejects.toThrow(TypeError)
     expect(client.getTransactionReceipt).not.toHaveBeenCalled()
+  })
+})
+
+describe('ghost wallet argument', () => {
+  it('rejects an ENS name in place of the wallet address before any RPC call', async () => {
+    const client = clientFor(RECEIPT)
+    await expect(buildSwapObservation(HASH, 'moth.example.eth', client)).rejects.toThrow(TypeError)
+    expect(client.getTransactionReceipt).not.toHaveBeenCalled()
+  })
+})
+
+describe('swapLookup', () => {
+  const RPC = 'https://rpc.example'
+
+  it('gives rpc_missing and no lookup when no RPC is set', async () => {
+    const resolve = vi.fn(async () => GHOST)
+    expect(await swapLookup('moth.example.eth', { rpcUrl: '', resolve })).toEqual({
+      swapOf: null,
+      missing: 'rpc_missing',
+    })
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('gives address_missing when the ENS name has no address', async () => {
+    const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => null })
+    expect(lookup).toEqual({ swapOf: null, missing: 'address_missing' })
+  })
+
+  it('gives rpc_error when the ENS lookup fails', async () => {
+    const lookup = await swapLookup('moth.example.eth', {
+      rpcUrl: RPC,
+      resolve: async () => {
+        throw new Error('timeout')
+      },
+    })
+    expect(lookup).toEqual({ swapOf: null, missing: 'rpc_error' })
+  })
+
+  it('passes the resolved hex address, not the name, to the observation', async () => {
+    const client = clientFor(RECEIPT)
+    const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
+    const obs = await lookup.swapOf!(HASH)
+    expect(obs).toMatchObject({ found: true, direction: 'UP', sizeUsd: 5 })
+    expect(client.getTransactionReceipt).toHaveBeenCalledWith({ hash: HASH })
   })
 })

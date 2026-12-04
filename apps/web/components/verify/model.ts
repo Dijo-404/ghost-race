@@ -4,7 +4,7 @@ import type { RuleName, RuleResult, VerifyInput } from '@ghost/protocol/verify'
 import { sepoliaTx } from '../../lib/links'
 import type { Check, SwapNote } from './check'
 
-export type RowState = 'pending' | 'ok' | 'fail' | 'waiting'
+export type RowState = 'pending' | 'ok' | 'fail' | 'waiting' | 'unchecked'
 
 export type Row = {
   rule: RuleName
@@ -48,13 +48,17 @@ const REASONS: Record<string, string> = {
   invalid_input: 'The round data could not be parsed.',
 }
 
+const UNCHECKED_TEXT = 'Not checked: no proven reveal.'
+
 const WAITING_REASONS: Record<string, string> = {
   reveal_missing: 'No reveal yet.',
   swap_missing: 'Sepolia RPC not set.',
 }
 
+const UNCHECKED = new Set(['not_revealed', 'race_only'])
+
 export function plainReason(r: RuleResult): string {
-  if (r.ok) return r.reason === 'swap_skipped' ? 'Swap skipped.' : 'Passed.'
+  if (r.ok) return r.reason === 'swap_skipped' ? 'Swap skipped.' : UNCHECKED.has(r.reason) ? UNCHECKED_TEXT : 'Passed.'
   return REASONS[r.reason] ?? r.reason
 }
 
@@ -70,6 +74,7 @@ export function closesAtMs(input: VerifyInput): number | null {
 }
 
 function stateOf(r: RuleResult, now: number, closesMs: number | null, note: SwapNote): RowState {
+  if (r.ok && UNCHECKED.has(r.reason)) return 'unchecked'
   if (r.ok) return 'ok'
   if (r.rule === 'reveal_after_close' && r.reason === 'reveal_missing' && closesMs !== null)
     return now < closesMs + REVEAL_GRACE_SECONDS * 1000 ? 'waiting' : 'fail'
@@ -77,9 +82,14 @@ function stateOf(r: RuleResult, now: number, closesMs: number | null, note: Swap
   return 'fail'
 }
 
+const SWAP_NOTES: Record<Exclude<SwapNote, null>, string> = {
+  rpc_missing: 'Sepolia RPC not set.',
+  rpc_error: 'Could not reach the Sepolia RPC.',
+  address_missing: 'The ghost name has no address on ENS.',
+}
+
 function reasonOf(r: RuleResult, state: RowState, note: SwapNote): string {
-  if (state === 'waiting' && r.rule === 'swap_matches_plan')
-    return note === 'rpc_missing' ? 'Sepolia RPC not set.' : 'Could not reach the Sepolia RPC.'
+  if (state === 'waiting' && r.rule === 'swap_matches_plan') return SWAP_NOTES[note ?? 'rpc_error']
   if (state === 'waiting') return WAITING_REASONS[r.reason] ?? plainReason(r)
   if (r.ok && r.rule === 'swap_matches_plan' && r.reason === 'swap_skipped') {
     const error = r.evidence.swapError
@@ -133,5 +143,6 @@ export function headerOf(rows: Row[]): Header {
   if (failed) return { tone: 'fail', text: `Verify failed: ${failed.reason}` }
   const waiting = rows.find((r) => r.state === 'waiting')
   if (waiting) return { tone: 'neutral', text: `Waiting: ${waiting.reason}` }
+  if (rows.some((r) => r.state === 'unchecked')) return { tone: 'neutral', text: 'Not fully checked: no proven reveal.' }
   return { tone: 'ok', text: 'Verified: all checks pass' }
 }

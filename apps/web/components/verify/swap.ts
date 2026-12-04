@@ -2,7 +2,9 @@
 import { createPublicClient, http, TransactionReceiptNotFoundError } from 'viem'
 import { sepolia } from 'viem/chains'
 import type { SwapObservation } from '@ghost/protocol/verify'
+import { resolveAddress } from '../../lib/ens'
 import { env } from '../../lib/env'
+import type { SwapNote, SwapOf } from './check'
 
 type ReceiptClient = {
   getTransactionReceipt(args: { hash: `0x${string}` }): Promise<Receipt>
@@ -16,6 +18,7 @@ const WETH = '0xfff9976782d46cc05630d1f6ebab18b2324d6b14'
 const USDC = '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238'
 const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 const HASH = /^0x[0-9a-fA-F]{64}$/
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 
 type Transfer = { token: string; from: string; to: string; value: bigint }
 
@@ -34,13 +37,15 @@ export function sepoliaClient(rpcUrl: string): ReceiptClient {
   return createPublicClient({ chain: sepolia, transport: http(rpcUrl) }) as unknown as ReceiptClient
 }
 
+// The wallet must be a hex address: Transfer topics carry addresses, never ENS names.
 export async function buildSwapObservation(
   hash: string,
-  ghost: string,
+  wallet: string,
   client: ReceiptClient = sepoliaClient(env.sepoliaRpcUrl),
 ): Promise<SwapObservation> {
   if (!HASH.test(hash)) throw new TypeError(`not a transaction hash: ${hash}`)
-  const wallet = ghost.toLowerCase()
+  if (!ADDRESS.test(wallet)) throw new TypeError(`not an address: ${wallet}`)
+  const addr = wallet.toLowerCase()
   let receipt: Receipt
   try {
     receipt = await client.getTransactionReceipt({ hash: hash as `0x${string}` })
@@ -52,9 +57,33 @@ export async function buildSwapObservation(
   }
   const found = receipt.status === 'success'
   const transfers = transfersOf(receipt.logs)
-  const weth = transfers.find((t) => t.token === WETH && (t.from === wallet || t.to === wallet))
-  const usdc = transfers.find((t) => t.token === USDC && (t.from === wallet || t.to === wallet))
-  const direction = weth ? (weth.to === wallet ? 'UP' : 'DOWN') : null
+  const weth = transfers.find((t) => t.token === WETH && (t.from === addr || t.to === addr))
+  const usdc = transfers.find((t) => t.token === USDC && (t.from === addr || t.to === addr))
+  const direction = weth ? (weth.to === addr ? 'UP' : 'DOWN') : null
   const sizeUsd = usdc ? Number(usdc.value) / 1e6 : null
   return { hash, found, direction: found ? direction : null, sizeUsd: found ? sizeUsd : null, slippageBps: null }
+}
+
+export type SwapLookup = { swapOf: SwapOf | null; missing: Exclude<SwapNote, null> }
+
+// Resolves the ghost's ENS name to its address once; a name with no address leaves rule 6 waiting.
+export async function swapLookup(
+  ghost: string,
+  deps: {
+    rpcUrl?: string
+    resolve?: (name: string) => Promise<string | null>
+    client?: ReceiptClient
+  } = {},
+): Promise<SwapLookup> {
+  const rpcUrl = deps.rpcUrl ?? env.sepoliaRpcUrl
+  if (!rpcUrl) return { swapOf: null, missing: 'rpc_missing' }
+  let wallet: string | null
+  try {
+    wallet = await (deps.resolve ?? resolveAddress)(ghost)
+  } catch {
+    return { swapOf: null, missing: 'rpc_error' }
+  }
+  if (!wallet) return { swapOf: null, missing: 'address_missing' }
+  const address = wallet
+  return { swapOf: (hash) => buildSwapObservation(hash, address, deps.client), missing: 'rpc_missing' }
 }

@@ -1,18 +1,29 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
-import type { SwapObservation, VerifyInput } from '@ghost/protocol/verify'
-import commitAfterOpen from '@ghost/protocol/fixtures/commit-after-open.json'
-import fortuneValid from '@ghost/protocol/fixtures/fortune-valid.json'
+import manifest from '@ghost/protocol/fixtures/manifest.json'
+import type { RuleName, SwapObservation } from '@ghost/protocol/verify'
 import missingReveal from '@ghost/protocol/fixtures/missing-reveal.json'
-import quoteEdited from '@ghost/protocol/fixtures/quote-edited.json'
-import saltChanged from '@ghost/protocol/fixtures/salt-changed.json'
-import twoCommits from '@ghost/protocol/fixtures/two-commits.json'
 import valid from '@ghost/protocol/fixtures/valid.json'
+import fortuneValid from '@ghost/protocol/fixtures/fortune-valid.json'
 import { checkRound } from './check'
-import { headerOf, buildRows, closesAtMs } from './model'
-import { inputOf, loadVerifyInput, type RawFixture } from './input'
+import { headerOf, buildRows, closesAtMs, plainReason } from './model'
+import { inputOf, type RawFixture } from './input'
 
+const RULE_ORDER: RuleName[] = [
+  'single_commit',
+  'commit_before_open',
+  'commitment_matches',
+  'reveal_after_close',
+  'quotes_match_result',
+  'swap_matches_plan',
+]
+const fixtureDir = dirname(createRequire(import.meta.url).resolve('@ghost/protocol/fixtures/manifest.json'))
+const load = (file: string) => JSON.parse(readFileSync(join(fixtureDir, file), 'utf8')) as RawFixture
 const raw = (f: unknown) => f as RawFixture
+const GRACE = REVEAL_GRACE_SECONDS * 1000
 const HASH = '0x' + 'cd'.repeat(32)
 const swapOf = (obs: Partial<SwapObservation> = {}) =>
   vi.fn(async (hash: string): Promise<SwapObservation> => ({
@@ -24,7 +35,7 @@ const swapOf = (obs: Partial<SwapObservation> = {}) =>
     ...obs,
   }))
 
-const withSwapTx = (input: VerifyInput, swapTx: string | null): VerifyInput => ({
+const withSwapTx = (input: ReturnType<typeof inputOf>, swapTx: string | null) => ({
   ...input,
   reveal: input.reveal && { ...input.reveal, message: { ...input.reveal.message, swapTx } as never },
 })
@@ -43,15 +54,25 @@ describe('fixture inputs', () => {
     expect(check.report.ok).toBe(true)
     expect(buildRows(input, check, 0)).toHaveLength(5)
   })
+})
 
-  it.each([
-    ['two-commits', twoCommits, 'single_commit'],
-    ['commit-after-open', commitAfterOpen, 'commit_before_open'],
-    ['salt-changed', saltChanged, 'commitment_matches'],
-    ['quote-edited', quoteEdited, 'quotes_match_result'],
-  ])('%s turns exactly its own rule red', async (_name, fixture, rule) => {
-    const check = await checkRound(inputOf(raw(fixture)), { tamper: false, swapOf: null })
-    expect(check.report.rules.filter((r) => !r.ok).map((r) => r.rule)).toEqual([rule])
+describe('manifest fixtures turn their own row red', () => {
+  it.each(Object.entries(manifest))('%s', async (_name, { file, expect: want }) => {
+    const input = inputOf(load(file))
+    const check = await checkRound(input, { tamper: false, swapOf: null })
+    expect(check.report.ok).toBe(want.ok)
+    // Past the reveal grace, a missing reveal is red rather than waiting.
+    const rows = buildRows(input, check, closesAtMs(input)! + GRACE)
+    const failing = rows.filter((r) => r.state === 'fail')
+    if (want.failRule === null) {
+      expect(failing).toEqual([])
+      return
+    }
+    const rule = RULE_ORDER[want.failRule - 1]!
+    const result = check.report.rules.find((r) => r.rule === rule)!
+    expect(result.reason).toBe(want.reason)
+    expect(failing.map((r) => r.rule)).toEqual([rule])
+    expect(failing[0]!.reason).toBe(plainReason(result))
   })
 })
 
@@ -68,6 +89,14 @@ describe('tamper test', () => {
     })
   })
 
+  it('leaves the swap row unchecked, not green, when the plan is unproven', async () => {
+    const input = withSwapTx(inputOf(raw(valid)), HASH)
+    const check = await checkRound(input, { tamper: true, swapOf: swapOf() })
+    const row = buildRows(input, check, 0).find((r) => r.rule === 'swap_matches_plan')!
+    expect(row.state).toBe('unchecked')
+    expect(row.reason).toBe('Not checked: no proven reveal.')
+  })
+
   it('leaves the stored input unchanged', async () => {
     const input = inputOf(raw(valid))
     const before = JSON.stringify(input)
@@ -79,24 +108,30 @@ describe('tamper test', () => {
 describe('reveal grace', () => {
   const input = inputOf(raw(missingReveal))
   const closes = closesAtMs(input)!
-  const grace = REVEAL_GRACE_SECONDS * 1000
 
   it('shows waiting in neutral one millisecond before the grace ends', async () => {
     const check = await checkRound(input, { tamper: false, swapOf: null })
-    const row = buildRows(input, check, closes + grace - 1).find((r) => r.rule === 'reveal_after_close')!
+    const row = buildRows(input, check, closes + GRACE - 1).find((r) => r.rule === 'reveal_after_close')!
     expect(row.state).toBe('waiting')
-    expect(headerOf(buildRows(input, check, closes + grace - 1)).tone).toBe('neutral')
+    expect(headerOf(buildRows(input, check, closes + GRACE - 1)).tone).toBe('neutral')
   })
 
   it('turns red with reveal_missing at the end of the grace', async () => {
     const check = await checkRound(input, { tamper: false, swapOf: null })
-    const row = buildRows(input, check, closes + grace).find((r) => r.rule === 'reveal_after_close')!
+    const row = buildRows(input, check, closes + GRACE).find((r) => r.rule === 'reveal_after_close')!
     expect(row.state).toBe('fail')
     expect(check.report.rules.find((r) => r.rule === 'reveal_after_close')!.reason).toBe('reveal_missing')
-    expect(headerOf(buildRows(input, check, closes + grace))).toEqual({
+    expect(headerOf(buildRows(input, check, closes + GRACE))).toEqual({
       tone: 'fail',
       text: 'Verify failed: No reveal within the grace period.',
     })
+  })
+
+  it('shows the commitment row as unchecked, never green, when nothing was revealed', async () => {
+    const check = await checkRound(input, { tamper: false, swapOf: null })
+    const row = buildRows(input, check, closes).find((r) => r.rule === 'commitment_matches')!
+    expect(row.state).toBe('unchecked')
+    expect(row.reason).toBe('Not checked: no proven reveal.')
   })
 })
 
@@ -118,11 +153,13 @@ describe('rule 6 swap', () => {
     expect(check.report.rules.find((r) => r.rule === 'swap_matches_plan')!.ok).toBe(true)
   })
 
-  it('an observed swap in the other direction turns rule 6 red', async () => {
+  it('an observed swap in the other direction turns rule 6 red in the row', async () => {
     const input = withSwapTx(inputOf(raw(valid)), HASH)
     const check = await checkRound(input, { tamper: false, swapOf: swapOf({ direction: 'UP' }) })
     const rule = check.report.rules.find((r) => r.rule === 'swap_matches_plan')!
     expect(rule.reason).toBe('swap_direction_mismatch')
+    const row = buildRows(input, check, 0).find((r) => r.rule === 'swap_matches_plan')!
+    expect(row.state).toBe('fail')
   })
 
   it('a missing RPC shows waiting with the RPC note and no red', async () => {
@@ -134,6 +171,14 @@ describe('rule 6 swap', () => {
     expect(row.reason).toBe('Sepolia RPC not set.')
   })
 
+  it('a ghost with no ENS address shows waiting with the address note', async () => {
+    const input = withSwapTx(inputOf(raw(valid)), HASH)
+    const check = await checkRound(input, { tamper: false, swapOf: null, missing: 'address_missing' })
+    const row = buildRows(input, check, 0).find((r) => r.rule === 'swap_matches_plan')!
+    expect(row.state).toBe('waiting')
+    expect(row.reason).toBe('The ghost name has no address on ENS.')
+  })
+
   it('an RPC error is waiting, not a fake swap result', async () => {
     const input = withSwapTx(inputOf(raw(valid)), HASH)
     const failing = vi.fn(async () => {
@@ -142,13 +187,5 @@ describe('rule 6 swap', () => {
     const check = await checkRound(input, { tamper: false, swapOf: failing })
     expect(check.swapNote).toBe('rpc_error')
     expect(buildRows(input, check, 0).find((r) => r.rule === 'swap_matches_plan')!.state).toBe('waiting')
-  })
-})
-
-describe('loadVerifyInput', () => {
-  it('loads a shown round by its ID and rejects an unknown one', async () => {
-    const input = await loadVerifyInput(inputOf(raw(valid)).id)
-    expect(input.id).toBe(inputOf(raw(valid)).id)
-    await expect(loadVerifyInput('r-1999-01-01T00:00Z')).rejects.toThrow('No round data')
   })
 })

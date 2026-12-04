@@ -1,12 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import type { VerifyInput } from '@ghost/protocol/verify'
-import { env } from '../../lib/env'
 import { checkRound, type Check } from './check'
-import { loadVerifyInput } from './input'
+import { loadRound, type Round } from './input'
 import { buildRows, headerOf, type Row, type RowState } from './model'
-import { buildSwapObservation } from './swap'
+import { swapLookup } from './swap'
 
 const STEP_MS = 400
 const TICK_MS = 1000
@@ -16,6 +14,7 @@ const MARK: Record<RowState, string> = {
   ok: 'border-win bg-win',
   fail: 'border-fail bg-fail',
   waiting: 'border-muted',
+  unchecked: 'border-muted',
 }
 
 const TEXT: Record<RowState, string> = {
@@ -23,6 +22,7 @@ const TEXT: Record<RowState, string> = {
   ok: 'text-win',
   fail: 'text-fail',
   waiting: 'text-muted',
+  unchecked: 'text-muted',
 }
 
 function reducedMotion(): boolean {
@@ -95,7 +95,7 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
 }
 
 export function VerifyPanel({ id }: { id: string }) {
-  const [input, setInput] = useState<VerifyInput | null>(null)
+  const [round, setRound] = useState<Round | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [tamper, setTamper] = useState(false)
   const [run, setRun] = useState<{ n: number; check: Check } | null>(null)
@@ -103,8 +103,8 @@ export function VerifyPanel({ id }: { id: string }) {
 
   useEffect(() => {
     let alive = true
-    loadVerifyInput(id)
-      .then((v) => alive && setInput(v))
+    loadRound(id)
+      .then((r) => alive && setRound(r))
       .catch((err: unknown) => alive && setLoadError(err instanceof Error ? err.message : 'Could not load the round.'))
     return () => {
       alive = false
@@ -112,17 +112,17 @@ export function VerifyPanel({ id }: { id: string }) {
   }, [id])
 
   useEffect(() => {
-    if (!input) return
+    if (!round) return
     let alive = true
-    const rpc = env.sepoliaRpcUrl
-    const swapOf = rpc ? (hash: string) => buildSwapObservation(hash, input.ghost) : null
-    checkRound(input, { tamper, swapOf }).then((check) => {
-      if (alive) setRun((prev) => ({ n: (prev?.n ?? 0) + 1, check }))
-    })
+    swapLookup(round.input.ghost).then(({ swapOf, missing }) =>
+      checkRound(round.input, { tamper, swapOf, missing }).then((check) => {
+        if (alive) setRun((prev) => ({ n: (prev?.n ?? 0) + 1, check }))
+      }),
+    )
     return () => {
       alive = false
     }
-  }, [input, tamper])
+  }, [round, tamper])
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), TICK_MS)
@@ -135,12 +135,29 @@ export function VerifyPanel({ id }: { id: string }) {
   }
 
   if (loadError) return <p className="text-sm text-muted">{loadError}</p>
-  if (!input) return <p className="text-sm text-muted">Waiting for Mirror Node.</p>
+  if (!round) return <p className="text-sm text-muted">Waiting for Mirror Node.</p>
   if (!run) return <p className="text-sm text-muted">Checking the round.</p>
 
   return (
     <section className="flex flex-col gap-4">
-      <Checks key={run.n} rows={buildRows(input, run.check, now)} tamper={tamper} />
+      <Checks key={run.n} rows={buildRows(round.input, run.check, now)} tamper={tamper} />
+      {round.unparsed.length > 0 && (
+        <div className="text-sm text-muted">
+          <p>
+            {round.unparsed.length} Mirror message(s) could not be parsed, so they were not checked:
+          </p>
+          <ul className="ml-4 list-disc">
+            {round.unparsed.map((u) => (
+              <li key={`${u.ref.topicId}-${u.ref.sequence}`}>
+                <a href={u.ref.url} target="_blank" rel="noopener noreferrer" className="underline">
+                  {u.ref.topicId} #{u.ref.sequence}
+                </a>{' '}
+                {u.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <p className="text-xs text-muted">Rule 6 is evidence, not scoring: the round still scores.</p>
       <button
         type="button"

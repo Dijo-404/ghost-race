@@ -1,14 +1,16 @@
-// Until the Mirror reader (#38) lands, round input comes from the protocol fixtures.
 import { buildVerifyInput, type MirrorMessage } from '@ghost/protocol/mirror'
+import type { GameId } from '@ghost/protocol/types'
 import type { VerifyInput } from '@ghost/protocol/verify'
-import valid from '@ghost/protocol/fixtures/valid.json'
-import fortuneValid from '@ghost/protocol/fixtures/fortune-valid.json'
-import missingReveal from '@ghost/protocol/fixtures/missing-reveal.json'
+import { getGhostTopics } from '../../lib/ens'
+import { env } from '../../lib/env'
+import { fetchVerifyInput, type UnparsedPayload } from '../../lib/mirror'
 
 type RawMessage = { consensus_timestamp: string; message: string; sequence_number: number; topic_id: string }
 export type RawFixture = { commits: { messages: RawMessage[] }; rounds: { messages: RawMessage[] } }
 
-const SHOWN: RawFixture[] = [valid, fortuneValid, missingReveal]
+export type Round = { input: VerifyInput; unparsed: UnparsedPayload[] }
+
+const GAME_ID = /^[rf]-[0-9A-Za-z:.-]+$/
 
 function decode(m: RawMessage): MirrorMessage {
   const bytes = Uint8Array.from(atob(m.message), (c) => c.charCodeAt(0))
@@ -20,14 +22,26 @@ function decode(m: RawMessage): MirrorMessage {
   }
 }
 
+// Test helper: builds a round from a raw fixture file, without Mirror Node.
 export function inputOf(raw: RawFixture): VerifyInput {
   const commits = raw.commits.messages.map(decode)
   const rounds = raw.rounds.messages.map(decode)
   return buildVerifyInput(commits, rounds, (commits[0]!.body as { id: string }).id)
 }
 
-export async function loadVerifyInput(id: string): Promise<VerifyInput> {
-  const found = SHOWN.map(inputOf).find((input) => input.id === id)
-  if (!found) throw new Error(`No round data for ${id} yet.`)
-  return found
+export type RoundDeps = {
+  ghost: string
+  getGhostTopics: typeof getGhostTopics
+  fetchVerifyInput: typeof fetchVerifyInput
+}
+
+const liveDeps: RoundDeps = { ghost: env.ensName, getGhostTopics, fetchVerifyInput }
+
+export async function loadRound(id: string, deps: RoundDeps = liveDeps): Promise<Round> {
+  if (!GAME_ID.test(id)) throw new Error(`Not a round ID: ${id}`)
+  const ghost = deps.ghost
+  if (!ghost) throw new Error('No ENS name set; the round cannot be loaded.')
+  const topics = await deps.getGhostTopics(ghost)
+  const read = await deps.fetchVerifyInput({ id: id as GameId, ghost, topics })
+  return { input: { ...read.input, swap: null }, unparsed: read.unparsed }
 }

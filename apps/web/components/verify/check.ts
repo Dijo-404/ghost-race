@@ -2,13 +2,14 @@ import { verifyRound, type SwapObservation, type VerifyInput, type VerifyReport 
 import type { RaceRevealMessage, RevealMessage } from '@ghost/protocol/types'
 import { tamperSalt } from './tamper'
 
-export type SwapNote = 'rpc_missing' | 'rpc_error' | null
+export type SwapNote = 'rpc_missing' | 'rpc_error' | 'address_missing' | null
+export type SwapOf = (hash: string) => Promise<SwapObservation>
 export type Check = { report: VerifyReport; swapNote: SwapNote }
 
 // The tampered copy stays in memory: it is only passed to verifyRound, never sent anywhere.
 export async function checkRound(
   input: VerifyInput,
-  opts: { tamper: boolean; swapOf: ((hash: string) => Promise<SwapObservation>) | null },
+  opts: { tamper: boolean; swapOf: SwapOf | null; missing?: Exclude<SwapNote, null> },
 ): Promise<Check> {
   const reveal =
     opts.tamper && input.reveal
@@ -21,7 +22,7 @@ export async function checkRound(
   let swap: SwapObservation | null = null
   let swapNote: SwapNote = null
   if (swapTx) {
-    if (!opts.swapOf) swapNote = 'rpc_missing'
+    if (!opts.swapOf) swapNote = opts.missing ?? 'rpc_missing'
     else
       try {
         swap = await opts.swapOf(swapTx)
