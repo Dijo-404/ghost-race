@@ -7,7 +7,7 @@ Testnet only. No real money is taken, sent or refunded.
 ## Roles
 
 - **Facilitator:** one team member. Reads the script, watches the screen, fills the log. Never touches a wallet, seed phrase, private key or payment.
-- **Note taker:** a second team member. Times hesitations and copies error codes and quotes into the log.
+- **Note taker:** a second team member. Times hesitations and copies error codes into the log. Copies quotes into the private notes, never into the log.
 - **Player:** a classmate with their own wallet. Gives consent before anything is logged.
 
 ## Before the session
@@ -21,41 +21,47 @@ Testnet only. No real money is taken, sent or refunded.
 Read this to each player, word for word. Facilitator reads the bold lines aloud.
 
 1. **"This is a testnet demo. It uses test HBAR with no value. Nothing you do here costs real money."**
-2. **"Step one: get a testnet account and free test HBAR from the Hedera faucet. The link is on this page. Create the account in your own wallet app. I won't ask for your key or your seed phrase, and I won't touch your wallet."**
+2. **"Step one: get a testnet account and free test HBAR from the Hedera faucet. The link is on the onboarding screen. Create the account in your own wallet app. I won't ask for your key or your seed phrase, and I won't touch your wallet."**
 3. **"Step two: connect HashPack. Tap Connect on the onboarding screen and approve the connection in HashPack. Only you approve anything in your wallet."**
-4. **"Step three: play one round. Swipe UP or DOWN. Your entry fee is a small test amount and is paid from your wallet. Confirm the payment in HashPack yourself."**
-5. **"If the payment doesn't settle, the app will say so. Your entry wasn't taken, and nothing was charged. Don't retry on your own. Tell me, and I'll note it and we decide together what to do next."**
-6. **"You can stop at any time. Tell me if you want your notes removed and I will remove them."**
+4. **"Step three: play one round. Swipe UP or DOWN. Your entry fee is the small test amount shown on screen, paid from your wallet. Make your pick early: the entry window is 60 seconds. Confirm the payment in HashPack yourself."**
+5. **"If the app says 'Payment didn't settle', don't retry on your own. The payment may still have left your wallet, and network fees can be charged even when a pick fails. Check your HashPack history yourself and tell me what you see. I'll note it, and we decide together what to do next."**
+6. **"If the app says the entry window closed after you paid, tell me straight away. Don't pay again."**
+7. **"You can stop at any time. Tell me if you want your notes removed and I will remove them."**
 
-Steps 1 to 3 are the onboarding. Step 4 is the first paid pick. Stop there: the reveal, Verify and ledger are for the team to show after the round.
+Steps 1 to 3 are the onboarding. Step 3 includes the first paid pick. Stop there: the reveal, Verify and ledger are for the team to show after the round.
 
 ### Session rules
 
 - Time limit: 10 minutes per player, from the first onboarding step to the outcome. At 10 minutes, record "abandoned" and move on.
-- A payment that does not settle is recorded as `PAYMENT_NOT_SETTLED`. The player may start a new pick only after saying they want to try again. Each attempt is a new log row.
+- A payment that does not settle is recorded as `PAYMENT_NOT_SETTLED`, outcome "not paid". If the player sent a payment, record its tx ID in the log. The player may start a new pick only after checking HashPack history and saying they want to try again. Each attempt is a new log row.
 - `PAYMENT_REPLAYED` means the same payment was reused. Stop that player, record it, and do not send another payment from the facilitator side.
-- `ENTRY_CLOSED` means the round window closed. Wait for the next round; do not extend the window.
+- `ENTRY_CLOSED` means the entry window closed. Wait for the next round; do not extend the window. If HashPack shows a payment that went out before the window closed, record its tx ID, outcome "not paid", and flag it to the team lead before the player tries again.
 - `GHOST_PAUSED` or `UPSTREAM_UNAVAILABLE`: record it, tell the player to try in a few minutes, and tell the team lead.
 
 ## What to observe
 
-- **Seconds to first swipe.** Goal: 10 seconds or less from opening the app. Time it from page load.
+- **Seconds to first swipe.** Goal: 10 seconds or less from opening the app. Time it from page load. Record it in the First swipe column of the session's first row.
 - **Hesitation.** Each step where the player pauses for more than 5 seconds. Record the step name and the actual seconds, not yes or no.
 - **Error codes shown.** Copy the code from the screen: `ENTRY_CLOSED`, `PAYMENT_NOT_SETTLED`, `PAYMENT_REPLAYED`, `GHOST_PAUSED`, `UPSTREAM_UNAVAILABLE`, or any other code.
-- **Words of confusion.** Quote what the player says, word for word, when they say they don't understand something.
-- **Whether a paid pick finished.** Yes if the pick was accepted and the round was recorded. Otherwise record where it stopped.
+- **Words of confusion.** Quote what the player says, word for word, in the private notes under the session number.
+- **Whether a paid pick finished.** Outcome `paid` if the pick was accepted and the round was recorded. Otherwise record where it stopped.
 
 ## Log template
 
-One row per session. Add a row for each new attempt. Keep raw notes in the team's private store, not in git.
+One table, kept in the team's private store, never in git. Rules:
 
-| Session | Start time (IST) | Device | Wallet type | Step | Hesitation (s) | Error code | Outcome | Payer account ID |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 18:05 | iOS Safari | HashPack | 4 pick | 7 | none | paid | 0.0.123456 |
+- One row per step where the player paused for more than 5 seconds. Repeat the session number on every row for that session.
+- A session with no pause gets one row, with the last step reached and Hesitation left empty.
+- Each new attempt is a new row with the same session number.
+- First swipe is filled on the session's first row only. Leave it empty on the other rows.
+- Payment tx ID is filled whenever a payment was sent, paid or not, so an unsettled payment can be reconciled on HashScan. Payer account ID is filled only when the player paid.
 
-- **Outcome** is one of `paid`, `not paid`, `abandoned`. Add ` (team)` for a team test wallet, for example `paid (team)`.
-- **Payer account ID** is filled only when the player paid. Leave it empty otherwise.
-- **Step** is one of `1 faucet`, `2 HashPack`, `3 connect`, `4 pick`, or a screen name if the player went elsewhere.
+| Session | Start time (IST) | Device | Wallet type | Step | Hesitation (s) | First swipe (s) | Error code | Outcome | Payer account ID | Payment tx ID |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 18:05 | iOS Safari | HashPack | 3 pick | 7 | 12 | none | paid | 0.0.123456 | 0.0.123456@1764929110.000000000 |
+
+- **Outcome** is one of `paid`, `not paid`, `abandoned`. Add ` (team)` for a team test wallet, for example `paid (team)`. Dry-run rows are marked `dry run` in this column.
+- **Step** is one of `1 faucet`, `2 connect HashPack`, `3 pick`, or a screen name if the player went elsewhere.
 - Team test wallets (from `TEAM_ACCOUNTS`) are marked `(team)` and excluded from the 15-payer count.
 
 ## Data handling
@@ -72,15 +78,15 @@ One row per session. Add a row for each new attempt. Keep raw notes in the team'
 
 Do not write any of these in the log, notes or screenshots. If a player types one into the app, note only that it happened, not the value.
 
-**Private notes.** Raw notes and the log with session rows stay in the team's private store, never in git, never in a public channel.
+**Private notes.** Raw notes, quotes and the log stay in the team's private store, never in git, never in a public channel.
 
 **Consent and removal.** The facilitator gets consent before logging anything. A player can ask to be removed from the notes at any time; delete their rows from the private store and record only "removed" in the aggregate.
 
 ## Dry run
 
-Target: two team members follow this script on `/onboarding` once the onboarding issue is live, and write at least two log rows.
+Target: two team members follow this script on `/onboarding` once the onboarding issue (#49) is live, and write at least two log rows.
 
-Until then, do a paper walkthrough:
+Until then, do a paper walkthrough. Status: open. The live dry run waits on #49 and #48.
 
 1. Read the script aloud. Time it.
 2. Walk the spec's screens in order: Onboarding, Race (home), Live race, Reveal card, Verify panel. Write down what the player sees at each step and any place the script does not match the screen.
