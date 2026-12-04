@@ -14,10 +14,10 @@
     "scripts"
   ],
   "scripts": {
-    "build": "npm run build -w @ghost/protocol -w @ghost/store && npm run build --workspaces --if-present",
-    "test": "npm run build -w @ghost/protocol -w @ghost/store && npm run test --workspaces --if-present",
+    "build": "npm run build -w @ghost/protocol -w @ghost/store -w @ghost/pay && npm run build --workspaces --if-present",
+    "test": "npm run build -w @ghost/protocol -w @ghost/store -w @ghost/pay && npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
-    "typecheck": "npm run build -w @ghost/protocol -w @ghost/store && npm run typecheck --workspaces --if-present"
+    "typecheck": "npm run build -w @ghost/protocol -w @ghost/store -w @ghost/pay && npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
