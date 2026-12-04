@@ -1,5 +1,5 @@
 import type { Ledger, LedgerEntry } from '../../lib/api.types'
-import { consensusToDate, formatHbar, formatWei, listedRevenue } from './format'
+import { consensusToDate, formatHbar, formatWei, ledgerProblem, listedRevenue } from './format'
 import { refHref } from './links-stub'
 
 export type LedgerError = { message: string; hint: string }
@@ -55,14 +55,16 @@ function Row({ entry }: { entry: LedgerEntry }) {
 }
 
 export function LedgerView({ ledger, error }: Props) {
-  if (!ledger) {
+  const problem = ledger && ledgerProblem(ledger)
+  if (!ledger || problem) {
+    const shown = problem ? { message: 'The ledger has a value this page cannot show.', hint: problem } : error
     return (
       <section className="space-y-6">
         <h1 className="text-2xl font-semibold tracking-tight">Ledger</h1>
-        {error && (
+        {shown && (
           <div role="alert" className="space-y-1">
-            <p className="text-sm">{error.message}</p>
-            <p className="text-sm text-muted">{error.hint}</p>
+            <p className="text-sm">{shown.message}</p>
+            <p className="text-sm text-muted">{shown.hint}</p>
           </div>
         )}
       </section>

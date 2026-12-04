@@ -116,6 +116,31 @@ describe('LedgerView', () => {
     expect(render(copy())).not.toContain('Rows do not add up to totals')
   })
 
+  it.each([
+    ['a bad consensus timestamp', (entry: LedgerEntry) => (entry.consensusTimestamp = '1764929110.000000000Z')],
+    ['a decimal tinybar amount', (entry: LedgerEntry) => (entry.amountTinybar = '50000000.0')],
+    ['an out-of-range timestamp', (entry: LedgerEntry) => (entry.consensusTimestamp = '99999999999999')],
+  ])('shows the message and hint instead of throwing on %s', (_, corrupt) => {
+    const ledger = copy()
+    const entry = firstEntry(ledger)
+    corrupt(entry)
+    const html = render(ledger)
+
+    expect(html).toContain('The ledger has a value this page cannot show.')
+    expect(html).toContain(`entry ${entry.sequence}:`)
+    expect(html).not.toContain('<li ')
+  })
+
+  it('shows the message and hint instead of throwing on a bad total', () => {
+    const ledger = copy()
+    ledger.totals.netTinybar = '1.5'
+    const html = render(ledger)
+
+    expect(html).toContain('The ledger has a value this page cannot show.')
+    expect(html).toContain('totals: Not a tinybar amount: 1.5')
+    expect(html).not.toContain('<li ')
+  })
+
   it('shows the error message and hint when the ledger failed to load', () => {
     const html = renderToString(
       <LedgerView ledger={null} error={{ message: 'The API is unreachable.', hint: 'Try again in a few seconds.' }} />,
