@@ -31,10 +31,25 @@ describe('FortuneCard', () => {
     const html = renderToString(
       <FortuneCard fortune={fortune({ state: 'revealed', reveal: REVEAL, outcome: OUTCOME })} stage="called_it" nowMs={null} />,
     )
-    expect(html).toContain('Called it')
     expect(html).toContain(CLAIM)
     expect(html).toContain('3380.12')
     expect(html).toContain('3400.00')
+  })
+
+  it('plays the crack before the result line on first render', () => {
+    const html = renderToString(
+      <FortuneCard fortune={fortune({ state: 'revealed', reveal: REVEAL, outcome: OUTCOME })} stage="called_it" nowMs={null} />,
+    )
+    expect(html).toContain('Cracking open')
+    expect(html).not.toContain('>Called it<')
+    expect(html).toContain('motion-safe:animate-[ghost-crack_600ms_ease-out]')
+  })
+
+  it('shows hours on the countdown when the deadline is a day away', () => {
+    const html = renderToString(
+      <FortuneCard fortune={fortune({})} stage="sealed" nowMs={Date.parse(DEADLINE) - 24 * 60 * 60 * 1000} />,
+    )
+    expect(html).toContain('24:00:00')
   })
 
   it('renders the countdown and the verify link while sealed', () => {
