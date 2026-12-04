@@ -69,8 +69,15 @@ create table if not exists cursor (
   last_seq  bigint not null default 0
 );
 
+create table if not exists kv (
+  key         text primary key,
+  value       jsonb not null,
+  updated_at  timestamptz not null default now()
+);
+
 -- Column ownership
 --   rounds, ledger, cursor ........ indexer only
+--   kv ............................ settlement (scheduler recovery, guardrail daily spend)
 --   picks: round_id..payment_tx ... api (insert on paid pick)
 --   picks: hcs_seq..ledger_seq .... settlement (update)
 --   fortunes: id, buyer_account, payment_tx, commit_seq, commit_ts, deadline ... api (insert on paid purchase)
