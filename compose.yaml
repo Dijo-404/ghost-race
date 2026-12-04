@@ -3,6 +3,7 @@ x-service-env: &service-env
   GHOST_URL: http://ghost:8001
   SETTLEMENT_URL: http://settlement:8002
   DATABASE_URL: postgres://postgres:postgres@postgres:5432/ghost_race
+  INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-dev-token}
 
 services:
   postgres:
@@ -13,7 +14,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ghost_race"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -28,7 +29,9 @@ services:
         required: false
     environment:
       SETTLEMENT_URL: http://settlement:8002
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-local-dev-token}
       GHOST_DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/ghost_vault
+    restart: on-failure
     ports:
       - "127.0.0.1:8001:8001"
     depends_on:
@@ -52,6 +55,7 @@ services:
     environment:
       <<: *service-env
       SETTLEMENT_PORT: 8002
+    restart: on-failure
     ports:
       - "127.0.0.1:8002:8002"
     depends_on:
@@ -75,6 +79,7 @@ services:
     environment:
       <<: *service-env
       API_PORT: 8003
+    restart: on-failure
     ports:
       - "127.0.0.1:8003:8003"
     depends_on:
