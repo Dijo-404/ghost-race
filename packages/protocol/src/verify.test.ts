@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { commitmentOf } from './hash.js'
 import { buildVerifyInput, type MirrorMessage } from './mirror.js'
+import type { RaceRevealMessage } from './types.js'
 import { verifyRound, type RuleName, type RuleResult, type SwapObservation, type VerifyInput, type VerifyReport } from './verify.js'
 
 const fixtures = new URL('../fixtures/', import.meta.url)
@@ -241,27 +243,66 @@ describe('rule 6 swap matches plan', () => {
   const swapped = (observed: Partial<SwapObservation> = {}): VerifyInput => {
     const input = load('valid')
     Object.assign(input.reveal!.message, { swapTx: '0xabc', swapError: null })
-    input.swap = { hash: '0xabc', found: true, direction: 'DOWN', sizeUsd: 5, slippageBps: 20, ...observed }
+    input.swap = { hash: '0xabc', found: true, direction: 'DOWN', sizeUsd: 5, ...observed }
     return input
   }
+  const sizeAt = (sizeUsd: number) => swapped({ sizeUsd })
 
   it('an observation that matches the plan passes', async () => {
     expect(rule(await verifyRound(swapped()), 'swap_matches_plan')).toMatchObject({ ok: true, reason: 'ok' })
   })
 
+  it('4.98 of 5 at maxSlipBps 50 passes at 40 bps', async () => {
+    const r = rule(await verifyRound(sizeAt(4.98)), 'swap_matches_plan')
+    expect(r).toMatchObject({ ok: true, reason: 'ok' })
+    expect(r.evidence.slippageBps).toBe(40)
+  })
+
+  it('exactly 50 bps passes', async () => {
+    const r = rule(await verifyRound(sizeAt(4.975)), 'swap_matches_plan')
+    expect(r).toMatchObject({ ok: true, reason: 'ok' })
+    expect(r.evidence.slippageBps).toBe(50)
+  })
+
+  it('51 bps fails with size mismatch', async () => {
+    expect(rule(await verifyRound(sizeAt(4.9745)), 'swap_matches_plan')).toMatchObject({
+      ok: false,
+      reason: 'swap_size_mismatch',
+    })
+  })
+
+  it('4.9 of 5 fails', async () => {
+    expect(rule(await verifyRound(sizeAt(4.9)), 'swap_matches_plan')).toMatchObject({
+      ok: false,
+      reason: 'swap_size_mismatch',
+    })
+  })
+
+  it('a favourable overshoot within the cap passes, beyond the cap fails', async () => {
+    expect(rule(await verifyRound(sizeAt(5.02)), 'swap_matches_plan').ok).toBe(true)
+    expect(rule(await verifyRound(sizeAt(5.1)), 'swap_matches_plan')).toMatchObject({
+      ok: false,
+      reason: 'swap_size_mismatch',
+    })
+  })
+
   it.each([
     ['wrong direction', { direction: 'UP' as const }],
     ['found false', { found: false }],
-    ['sizeUsd mismatch', { sizeUsd: 6 }],
-    ['slippage above maxSlipBps', { slippageBps: 51 }],
-    ['slippage unknown', { slippageBps: null }],
+    ['size missing', { sizeUsd: null }],
+    ['size NaN', { sizeUsd: Number.NaN }],
+    ['size infinite', { sizeUsd: Number.POSITIVE_INFINITY }],
     ['different hash', { hash: '0xdef' }],
   ])('%s fails', async (_, observed) => {
     expect(rule(await verifyRound(swapped(observed)), 'swap_matches_plan').ok).toBe(false)
   })
 
-  it('slippage equal to maxSlipBps passes', async () => {
-    expect(rule(await verifyRound(swapped({ slippageBps: 50 })), 'swap_matches_plan').ok).toBe(true)
+  it('a plan size of 0 fails closed as invalid input', async () => {
+    const input = swapped()
+    const plan = { ...input.reveal!.message.plan, sizeUsd: 0 }
+    input.reveal!.message.plan = plan
+    input.commits[0]!.message.commitment = await commitmentOf(plan, (input.reveal!.message as RaceRevealMessage).salt)
+    expect(rule(await verifyRound(input), 'swap_matches_plan')).toMatchObject({ ok: false, reason: 'invalid_input' })
   })
 
   it('a swapTx with no observation fails', async () => {

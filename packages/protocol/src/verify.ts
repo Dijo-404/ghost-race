@@ -41,7 +41,6 @@ export interface SwapObservation {
   found: boolean
   direction: Dir | null
   sizeUsd: number | null
-  slippageBps: number | null
 }
 
 export interface VerifyInput {
@@ -231,10 +230,14 @@ function swapMatchesPlan(
   const dir = plan.dir === 'FLAT' ? null : plan.dir
   const evidence = { swapTx, dir, sizeUsd: plan.sizeUsd, maxSlipBps: plan.maxSlipBps, observed: swap }
   if (swap.direction !== dir) return fail(rule, 'swap_direction_mismatch', evidence)
-  if (swap.sizeUsd !== plan.sizeUsd) return fail(rule, 'swap_size_mismatch', evidence)
-  if (swap.slippageBps === null) return fail(rule, 'swap_slippage_missing', evidence)
-  if (swap.slippageBps > plan.maxSlipBps) return fail(rule, 'swap_slippage_exceeded', evidence)
-  return pass(rule, evidence)
+  if (!(plan.sizeUsd > 0) || !Number.isFinite(plan.sizeUsd) || !Number.isFinite(plan.maxSlipBps))
+    throw new Error('plan size or slippage cap is not a usable number')
+  if (swap.sizeUsd === null || !Number.isFinite(swap.sizeUsd)) return fail(rule, 'swap_size_mismatch', evidence)
+  // Rounded to 1e-6 bps so float error at an exact cap (4.975 of 5 at 50 bps) does not fail it.
+  const slippageBps = Math.round((Math.abs(plan.sizeUsd - swap.sizeUsd) / plan.sizeUsd) * 1e10) / 1e6
+  const sized = { ...evidence, slippageBps }
+  if (slippageBps > plan.maxSlipBps) return fail(rule, 'swap_size_mismatch', sized)
+  return pass(rule, sized)
 }
 
 export async function verifyRound(input: VerifyInput): Promise<VerifyReport> {
