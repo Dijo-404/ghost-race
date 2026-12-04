@@ -1,6 +1,6 @@
 import type { Pool } from 'pg'
 import { fetchTopicMessages, type MirrorMessage } from '@ghost/protocol/mirror'
-import type { ResultMessage } from '@ghost/protocol/types'
+import type { RaceId, ResultMessage } from '@ghost/protocol/types'
 import { getKv, setKv } from '@ghost/store/kv'
 import { listPicksForRound } from '@ghost/store/picks'
 import type { PicksRow } from '@ghost/store'
@@ -9,11 +9,13 @@ import type { Job } from '../ctx.js'
 import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher } from '../hcs.js'
 import type { Logger } from '../log.js'
-import { runScheduler, type Lease } from '../rounds.js'
+import { runScheduler, scheduleFor, type Lease } from '../rounds.js'
 
 const POLL_MS = 15_000
 const CURSOR_KEY = 'duplicates-cursor'
 const PENDING_KEY = 'void-pending'
+// picks.ts gives a pick up to 60 s past the entry window to reach its pick message or be rejected.
+const SETTLE_MARGIN_MS = 60_000
 
 type VoidState = { status: 'pending' } | { status: 'sent'; sequence: number }
 type Commit = { id: string; ghost: string }
@@ -39,13 +41,19 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : String
 const scoredKey = (roundId: string) => `scored:${roundId}`
 const voidKey = (roundId: string) => `void-sent:${roundId}`
 const commitsKey = (commit: Commit) => `commits:${commit.id}:${commit.ghost}`
+const rejectedKey = (pickId: string) => `pick-rejected:${pickId}`
 const isFree = (pick: PicksRow) => pick.payment_tx.startsWith('free-')
 
-// Race commits only: a fortune commit cannot void a race round.
+// Race commits only: a fortune commit cannot void a race round, and a malformed ID is not a round.
 function raceCommit(body: unknown): Commit | null {
   const b = body as { type?: unknown; id?: unknown; ghost?: unknown } | null
   if (b?.type !== 'commit' || typeof b.id !== 'string' || !b.id.startsWith('r-')) return null
   if (typeof b.ghost !== 'string') return null
+  try {
+    scheduleFor(b.id as RaceId)
+  } catch {
+    return null
+  }
   return { id: b.id, ghost: b.ghost }
 }
 
@@ -80,10 +88,16 @@ export function createDuplicates(deps: DuplicateDeps) {
     await store.setKv(key, { status: 'sent', sequence: receipt.sequence })
   }
 
-  // Each refund is recorded on its pick, so a retry never pays twice.
-  async function refundPicks(roundId: string): Promise<void> {
+  // Each refund is recorded on its pick, so a retry never pays twice. Returns false while a pick may still get its pick message.
+  async function refundPicks(roundId: string): Promise<boolean> {
+    let settled = true
     for (const pick of await store.picks(roundId)) {
       if (pick.outcome === 'late' || pick.refund_tx || isFree(pick)) continue
+      if (await store.getKv(rejectedKey(pick.id))) continue
+      if (pick.hcs_seq === null) {
+        settled = false
+        continue
+      }
       const { tx } = await ghost.refund({
         roundId,
         account: pick.player_account,
@@ -92,17 +106,20 @@ export function createDuplicates(deps: DuplicateDeps) {
       })
       await store.setRefund(pick.id, tx)
     }
+    return settled
   }
 
-  // Returns true once the round needs no more work.
+  // Returns true once the round needs no more work. `scored` is set after the entry window, so results.ts never voids it a second time.
   async function voidRound(roundId: string): Promise<boolean> {
-    if (await store.getKv(scoredKey(roundId))) {
+    if (!(await store.getKv(voidKey(roundId))) && (await store.getKv(scoredKey(roundId)))) {
       log.warn('duplicate_after_result', { round: roundId })
       return true
     }
     await publishVoid(roundId)
-    await refundPicks(roundId)
-    return true
+    const settled = await refundPicks(roundId)
+    if (clock().getTime() < scheduleFor(roundId as RaceId).entryClosesAt.getTime() + SETTLE_MARGIN_MS) return false
+    await store.setKv(scoredKey(roundId), true)
+    return settled
   }
 
   async function ingest(messages: MirrorMessage[]): Promise<Set<string>> {
@@ -125,9 +142,11 @@ export function createDuplicates(deps: DuplicateDeps) {
     const after = (await store.getKv<number>(CURSOR_KEY)) ?? 0
     const messages = await mirror(config.TOPIC_COMMITS, after)
     const duplicated = await ingest(messages)
+    // The pending list is saved before the cursor moves, so a crash cannot lose a duplicate.
+    const pending = new Set([...((await store.getKv<string[]>(PENDING_KEY)) ?? []), ...duplicated])
+    await store.setKv(PENDING_KEY, [...pending])
     if (messages.length > 0) await store.setKv(CURSOR_KEY, messages[messages.length - 1]!.sequence)
 
-    const pending = new Set([...(await store.getKv<string[]>(PENDING_KEY)) ?? [], ...duplicated])
     for (const roundId of pending) {
       try {
         if (await voidRound(roundId)) pending.delete(roundId)
