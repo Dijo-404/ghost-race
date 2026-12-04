@@ -1,0 +1,60 @@
+// Rule 6 evidence from the Sepolia receipt: swap direction and size for the ghost wallet.
+import { createPublicClient, http, TransactionReceiptNotFoundError } from 'viem'
+import { sepolia } from 'viem/chains'
+import type { SwapObservation } from '@ghost/protocol/verify'
+import { env } from '../../lib/env'
+
+type ReceiptClient = {
+  getTransactionReceipt(args: { hash: `0x${string}` }): Promise<Receipt>
+}
+
+type Log = { address: string; topics: string[]; data: string }
+type Receipt = { status: 'success' | 'reverted'; logs: Log[] }
+
+// Sepolia token addresses, as in services/settlement/src/uniswap.ts.
+const WETH = '0xfff9976782d46cc05630d1f6ebab18b2324d6b14'
+const USDC = '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238'
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
+const HASH = /^0x[0-9a-fA-F]{64}$/
+
+type Transfer = { token: string; from: string; to: string; value: bigint }
+
+function transfersOf(logs: Log[]): Transfer[] {
+  return logs
+    .filter((l) => l.topics[0] === TRANSFER && l.topics.length === 3)
+    .map((l) => ({
+      token: l.address.toLowerCase(),
+      from: '0x' + l.topics[1]!.slice(-40).toLowerCase(),
+      to: '0x' + l.topics[2]!.slice(-40).toLowerCase(),
+      value: BigInt(l.data),
+    }))
+}
+
+export function sepoliaClient(rpcUrl: string): ReceiptClient {
+  return createPublicClient({ chain: sepolia, transport: http(rpcUrl) }) as unknown as ReceiptClient
+}
+
+export async function buildSwapObservation(
+  hash: string,
+  ghost: string,
+  client: ReceiptClient = sepoliaClient(env.sepoliaRpcUrl),
+): Promise<SwapObservation> {
+  if (!HASH.test(hash)) throw new TypeError(`not a transaction hash: ${hash}`)
+  const wallet = ghost.toLowerCase()
+  let receipt: Receipt
+  try {
+    receipt = await client.getTransactionReceipt({ hash: hash as `0x${string}` })
+  } catch (err) {
+    if (err instanceof TransactionReceiptNotFoundError) {
+      return { hash, found: false, direction: null, sizeUsd: null, slippageBps: null }
+    }
+    throw err
+  }
+  const found = receipt.status === 'success'
+  const transfers = transfersOf(receipt.logs)
+  const weth = transfers.find((t) => t.token === WETH && (t.from === wallet || t.to === wallet))
+  const usdc = transfers.find((t) => t.token === USDC && (t.from === wallet || t.to === wallet))
+  const direction = weth ? (weth.to === wallet ? 'UP' : 'DOWN') : null
+  const sizeUsd = usdc ? Number(usdc.value) / 1e6 : null
+  return { hash, found, direction: found ? direction : null, sizeUsd: found ? sizeUsd : null, slippageBps: null }
+}
