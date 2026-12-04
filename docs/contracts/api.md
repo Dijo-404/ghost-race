@@ -53,7 +53,26 @@ Request body `{"choice":"UP","player":"0.0.123456"}`, `choice` is `UP` or `DOWN`
 
 - No payment header: `402` with the x402 v1 body `{"x402Version":1,"error":"payment required","accepts":[{"scheme":"exact","network":"<hedera testnet id>","asset":"HBAR","payTo":"<ghost account>","maxAmountRequired":"<ENTRY_FEE_TINYBAR>","resource":"<url>","maxTimeoutSeconds":60}]}`. The client retries with request header `X-PAYMENT` (base64 JSON payload); a settled payment adds response header `X-PAYMENT-RESPONSE`. The network ID and exact payload come from the Hedera x402 workshop and the Blocky402 facilitator; confirm and record them in this file in the first PR that learns them.
 - Paid and accepted: `200 {"pick":{"id":"r-…","player":"0.0.123456","choice":"UP","paymentTx":"…"}}`. The pick is saved as pending; settlement logs it to HCS.
-- `409 ENTRY_CLOSED` outside the entry window. `409 PAYMENT_REPLAYED` if `paymentTx` was already used. `422 INVALID_CHOICE`, `422 INVALID_PLAYER`.
+- `409 ENTRY_CLOSED` outside the entry window, or when the round is void or ghost-paused. A void round is one with `void_reason` set or a `refund-needed:<id>` key in `kv`. Both checks run before payment, so no payment is taken. `409 PAYMENT_REPLAYED` if `paymentTx` was already used. `422 INVALID_CHOICE`, `422 INVALID_PLAYER`.
+- Player binding with x402 on (`X402_ENABLED=true`): `player` is checked for format only. The pick and the response `player` are the account that paid (`payer` from the facilitator). A body `player` that differs from the payer is ignored and the pick is not refused, because the payer has already paid for it. If the facilitator returns no payer, the pick is not saved: `500 INTERNAL` with the hint "Do not retry: the payment settled." The API logs `paid_unattributed` with the `paymentTx`, and an operator refunds it from that log.
+- Free mode (`X402_ENABLED=false`, demo only): the body `player` is the pick's player.
+
+## POST /api/demo/pick (server-side payer fallback)
+
+Used only when the browser x402 payment fails. The API pays `ENTRY_FEE_TINYBAR` from the demo payer account and always records the pick for that account, so the browser player's wallet is never charged. Using it drops the Most Profitable Agent claim: the payer is a team account and its revenue is excluded.
+
+Enabled only when `DEMO_PAYER_ENABLED=true`. Request body `{"choice":"UP","player":"0.0.123456"}`. `choice` is `UP` or `DOWN`. `player` is optional; when sent it must equal `PAYER_ACCOUNT_ID`.
+
+- `200 {"pick":{"id":"r-…","player":"<PAYER_ACCOUNT_ID>","choice":"UP","paymentTx":"0.0.N@sec.nanos"}}`. The pick is saved as pending, as for `POST /api/rounds/:id/pick`.
+- `404 NOT_FOUND` when disabled. The route is not reached and no payment is taken.
+- `404 ROUND_NOT_FOUND` when no round has opened yet.
+- `422 INVALID_CHOICE` when `choice` is not `UP` or `DOWN`. `422 INVALID_PLAYER` when `player` is sent and is not the payer.
+- `409 ENTRY_CLOSED` outside the entry window, when the round is void or ghost-paused (same check as above), or when the payer already has a demo pick in this round. All of these run before payment. The one-per-round refusal is reported as `ENTRY_CLOSED`, with the message "The payer already has a demo pick in this round.", because the API has no dedicated code for it yet.
+- `402 PAYMENT_NOT_SETTLED` when the facilitator does not settle the payment. No pick is saved.
+- `503 UPSTREAM_UNAVAILABLE` when the facilitator call fails or times out. No pick is saved.
+- `409 PAYMENT_REPLAYED` when `paymentTx` is already recorded, for example by an earlier round.
+- A payment that settles after the window closes is saved and the response is `409 ENTRY_CLOSED` with the refund hint, as for the race route.
+- `500 INTERNAL` when a settled payment cannot be recorded: the transaction ID is missing or malformed, or the insert fails for a reason other than a replay. The API logs `demo_paid_unrecorded` with the `paymentTx` when known. The hint says not to retry, because the payer was charged; an operator matches the log entry.
 
 ### x402 payment handling (services/api/src/x402.ts, paywall.ts)
 
