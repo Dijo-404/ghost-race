@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { connectWallet, subscribeWallet, type WalletState } from '../../lib/wallet'
+import { connectWallet, subscribePairing, subscribeWallet, type WalletState } from '../../lib/wallet'
 import { FAUCET_URL, nextStep } from './steps'
 
 const SKIP_KEY = 'ghost-race:onboard-skipped'
@@ -18,8 +18,13 @@ export function OnboardFlow() {
   const skipped = useSyncExternalStore(noSubscribe, readSkipped, () => false)
   const [continued, setContinued] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [pairing, setPairing] = useState<string>()
 
   useEffect(() => subscribeWallet(setWallet), [])
+  useEffect(
+    () => subscribePairing((uri) => setPairing(uri.startsWith('wc:') ? uri : undefined)),
+    [],
+  )
 
   const session = wallet.status === 'connected' ? { accountId: wallet.accountId } : null
   const current = nextStep(session, skipped)
@@ -27,6 +32,7 @@ export function OnboardFlow() {
 
   async function connect() {
     setFailed(false)
+    setPairing(undefined)
     try {
       await connectWallet()
     } catch {
@@ -71,6 +77,22 @@ export function OnboardFlow() {
               >
                 {wallet.status === 'connecting' ? 'Connecting…' : 'Connect HashPack'}
               </button>
+              {pairing && (
+                <div className="flex flex-col gap-2">
+                  <p className="text-sm text-muted">Approve the pairing in HashPack. If nothing opened, copy this link into HashPack.</p>
+                  <code className="break-all text-xs text-muted">{pairing}</code>
+                  <button
+                    type="button"
+                    className={BUTTON}
+                    onClick={() => void navigator.clipboard?.writeText(pairing).catch(() => {})}
+                  >
+                    Copy pairing link
+                  </button>
+                  <a href={pairing} className={`${BUTTON} inline-flex items-center`}>
+                    Open pairing link
+                  </a>
+                </div>
+              )}
               {failed && <p role="alert" className="text-sm text-paper">{CONNECT_FAILED}</p>}
             </>
           )}
