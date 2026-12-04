@@ -249,7 +249,7 @@ async function lateRefund(deps: ResultDeps, pick: PicksRow, now: Date): Promise<
   const closeMs = scheduleFor(pick.round_id as RaceId).closeAt.getTime()
   if (now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000) return
   if (await deps.store.getKv(rejectedKey(pick.id))) return
-  // A post in flight: the pick job stores its seq right after the publish, so the next poll sees it.
+  // shortcut: picks.ts writes pick-sent only after its publish returns, so a post still in flight past the grace is refunded here as late; picks.ts must re-check the deadline before publish (#24)
   if (await deps.store.getKv(sentKey(pick.id))) return
   deps.log.warn('pick unposted after reveal grace, late', { round: pick.round_id, pick: pick.id })
   if (isFree(pick)) {
