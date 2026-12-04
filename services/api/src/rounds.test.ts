@@ -95,6 +95,7 @@ describe('GET /api/rounds/current', () => {
     expect(res.status).toBe(200);
     expect(res.body.id).toMatch(/^r-\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/);
     expect(res.body.id).toBe(ID);
+    expect(res.body.state).toBe('sealed');
     expect(res.body.commit).toBeNull();
     expect(res.body.serverTime).toBe('2026-12-05T10:07:30Z');
   });

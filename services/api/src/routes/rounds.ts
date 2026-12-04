@@ -102,14 +102,15 @@ router.get('/rounds/current', async (req, res) => {
     'select * from rounds where opens_at <= $1 and closes_at > $1 order by opens_at desc limit 1',
     [now],
   );
-  let row = open.rows[0];
-  if (!row) {
+  let stored = open.rows[0];
+  if (!stored) {
     const next = await pool.query<RoundsRow>('select * from rounds where opens_at > $1 order by opens_at asc limit 1', [now]);
-    row = next.rows[0] ?? blankRow(alignedOpen(now));
+    stored = next.rows[0];
   }
+  const row = stored ?? blankRow(alignedOpen(now));
   res.json({
     id: row.id,
-    state: roundState(row, now),
+    state: stored ? roundState(row, now) : 'sealed',
     opensAt: iso(row.opens_at),
     entryClosesAt: iso(new Date(row.opens_at.getTime() + ENTRY_WINDOW_SECONDS * 1000)),
     closesAt: iso(row.closes_at),
