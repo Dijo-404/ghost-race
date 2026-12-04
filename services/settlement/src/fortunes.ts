@@ -58,7 +58,7 @@ export function createFortunes(deps: FortuneDeps) {
 
   async function takeClose(id: FortuneId): Promise<Close> {
     let close: Close
-    let message: Message
+    let message: Message | null = null
     try {
       const q = await quote({ chainId: config.QUOTE_CHAIN_ID, amountIn: PAIR.amountIn }, { priority: 'score' })
       const price = priceOf(q.amountIn, q.amountOut)
@@ -79,9 +79,8 @@ export function createFortunes(deps: FortuneDeps) {
     } catch (err) {
       log.warn('close quote failed, voiding fortune', { id, error: errorText(err) })
       close = { voided: true }
-      message = { v: 1, type: 'result', id, status: 'void', reason: 'quote_unavailable' }
     }
-    await hcs.publish('rounds', message)
+    if (message) await hcs.publish('rounds', message)
     await store.setKv(step(id, 1), close)
     return close
   }
@@ -129,10 +128,7 @@ export function createFortunes(deps: FortuneDeps) {
 
     const revealedBefore = await store.getKv<Revealed>(step(id, 2))
     if (!revealedBefore && now.getTime() >= row.deadline.getTime() + GRACE_MS) {
-      const close = await store.getKv<Close>(step(id, 1))
-      if (close?.voided !== true) {
-        await hcs.publish('rounds', { v: 1, type: 'result', id, status: 'void', reason: 'missing_reveal' })
-      }
+      await hcs.publish('rounds', { v: 1, type: 'result', id, status: 'void', reason: 'missing_reveal' })
       await store.setKv(doneKey(id), true)
       return
     }
@@ -140,15 +136,20 @@ export function createFortunes(deps: FortuneDeps) {
     const close = (await store.getKv<Close>(step(id, 1))) ?? (await takeClose(id))
     const revealed = revealedBefore ?? (await reveal(id))
 
-    if (!close.voided && !(await store.getKv(step(id, 3)))) {
-      await hcs.publish('rounds', resultFor(id, revealed.plan, close.price))
-      await store.setKv(step(id, 3), true)
-    }
-
+    // Queue before the result lands: the indexer drops the row once a result lands, so later polls cannot retry this step.
     if (!(await store.getKv(step(id, 4)))) {
       const tx = row.payment_tx
       if (!tx) throw new Error(`fortune ${id} has no payment_tx`)
       await queue({ id, tx, windowStart: row.created_at.toISOString(), windowEnd: row.deadline.toISOString() })
+    }
+
+    // The void waits for the reveal, so a failed reveal keeps the fortune due for the next poll.
+    if (!(await store.getKv(step(id, 3)))) {
+      const result: Message = close.voided
+        ? { v: 1, type: 'result', id, status: 'void', reason: 'quote_unavailable' }
+        : resultFor(id, revealed.plan, close.price)
+      await hcs.publish('rounds', result)
+      await store.setKv(step(id, 3), true)
     }
   }
 

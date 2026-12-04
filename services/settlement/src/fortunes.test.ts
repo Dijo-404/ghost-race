@@ -67,14 +67,15 @@ function harness(opts: {
   const rows = opts.rows ?? [row()]
   const kv = new Map<string, unknown>()
   const base = createFakeHcs({ clock: () => now.getTime() })
-  // The indexer applies an ok result to the fortune row, which drops it from the due list.
+  // The indexer applies an ok or void result to the fortune row, which drops it from the due list.
   const hcs: typeof base = {
     ...base,
     publish: async (topic, message) => {
       const receipt = await base.publish(topic, message)
-      if (message.type === 'result' && message.status === 'ok' && 'hit' in message) {
+      if (message.type === 'result') {
         const r = rows.find((x) => x.id === message.id)
-        if (r) r.outcome = message.hit ? 'hit' : 'miss'
+        if (r && message.status === 'void') r.outcome = 'void'
+        if (r && 'hit' in message) r.outcome = message.hit ? 'hit' : 'miss'
       }
       return receipt
     },
@@ -210,6 +211,53 @@ describe('fortune deadline job', () => {
     expect(h.reveal).toHaveBeenCalledTimes(1)
     expect(h.quote).toHaveBeenCalledTimes(1)
     expect(h.recordRevenue).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed close quote keeps the fortune due when the first reveal throws, then voids and pays once', async () => {
+    let early = true
+    const h = harness({
+      quote: async () => Promise.reject(new Error('uniswap down')),
+      reveal: async () => {
+        if (early) throw new TooEarlyError()
+        return revealed(goodPlan)
+      },
+    })
+    h.setNow(at(0))
+    await h.tick()
+    expect(h.hcs.messages('rounds')).toEqual([])
+    expect(h.rows[0]?.outcome).toBeNull()
+    expect(h.recordRevenue).not.toHaveBeenCalled()
+
+    early = false
+    h.setNow(at(15_000))
+    await h.tick()
+    expect(h.hcs.messages('rounds')).toEqual([{ v: 1, type: 'result', id: ID, status: 'void', reason: 'quote_unavailable' }])
+    expect(h.rows[0]?.outcome).toBe('void')
+    expect(h.reveal).toHaveBeenCalledTimes(2)
+    expect(h.quote).toHaveBeenCalledTimes(1)
+    expect(h.recordRevenue).toHaveBeenCalledTimes(1)
+
+    h.setNow(at(30_000))
+    await h.tick()
+    expect(h.reveal).toHaveBeenCalledTimes(2)
+    expect(h.recordRevenue).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed close quote with no reveal by the grace period voids missing_reveal, not quote_unavailable', async () => {
+    const h = harness({
+      quote: async () => Promise.reject(new Error('uniswap down')),
+      reveal: async () => {
+        throw new TooEarlyError()
+      },
+    })
+    h.setNow(at(GRACE_MS - 1000))
+    await h.tick()
+    expect(h.hcs.messages('rounds')).toEqual([])
+
+    h.setNow(at(GRACE_MS))
+    await h.tick()
+    expect(h.hcs.messages('rounds')).toEqual([{ v: 1, type: 'result', id: ID, status: 'void', reason: 'missing_reveal' }])
+    expect(h.recordRevenue).not.toHaveBeenCalled()
   })
 
   it('voids missing_reveal only at deadline plus the grace period', async () => {
