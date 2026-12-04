@@ -19,3 +19,8 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 - Verify rule 6 checks the swap size within `maxSlipBps` of the plan, in both directions.
 - ENSv2 setup and negative-proof scripts for a per-key scoped hot key on the ghost name.
 - Cross-language hash agreement harness and a Mirror Node end-to-end watcher.
+- `@ghost/pay`: shared Hedera payment package that signs x402 v2 transfers and reads the real payer from a signed transfer; the API refuses a payment whose payee, amount or network differs from the 402 it issued.
+- Browser payment path signs a Hedera transfer through HashPack (sign only) and verifies the signed bytes before sending them to the API.
+- Swap executor handles both plan directions (WETH to USDC and USDC to WETH) with a symmetric size band, an independent reference-price cap, an exact-amount Permit2 permit and a locally built capped approval.
+- Durable pending-refund record and retry job for fortunes whose seal failed after payment.
+- Docs: `docs/run.md`, `docs/demo.md`, `docs/x402.md`, `docs/deploy.md`, `docs/architecture.md`, `docs/prompts/`.
