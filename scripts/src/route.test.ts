@@ -125,11 +125,12 @@ describe('probe', () => {
     expect(h.out[0]).toContain('priceUsd=100')
   })
 
-  it('asks for CLASSIC routing on every quote so the mainnet reply is never a UniswapX order', async () => {
+  it('asks for classic protocols and BEST_PRICE on every quote so the mainnet reply is never a UniswapX order', async () => {
     const h = harness(happy)
     await probe(h.deps)
     for (const c of h.calls.filter((call) => call.path === '/v1/quote')) {
-      expect(c.body.routingPreference).toBe('CLASSIC')
+      expect(c.body.routingPreference).toBe('BEST_PRICE')
+      expect(c.body.protocols).toEqual(['V2', 'V3', 'V4'])
     }
   })
 

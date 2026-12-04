@@ -165,6 +165,20 @@ describe('quote', () => {
     expect(JSON.parse(String(first.init.body)).tokenIn).toBe('0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2')
   })
 
+  it('sends the swapper, classic protocols and BEST_PRICE the live API requires, and passes slippageTolerance through', async () => {
+    const { client, calls, t } = build([json(200, quoteOk), json(200, quoteOk)])
+    await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' }))
+    await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH, slippageTolerance: 0.5 }, { priority: 'score' }))
+    const bodies = calls.map((c) => JSON.parse(String((c as { init: RequestInit }).init.body)))
+    expect(bodies[0]).toMatchObject({
+      swapper: '0x000000000000000000000000000000000000dEaD',
+      protocols: ['V2', 'V3', 'V4'],
+      routingPreference: 'BEST_PRICE',
+    })
+    expect(bodies[0]).not.toHaveProperty('slippageTolerance')
+    expect(bodies[1].slippageTolerance).toBe(0.5)
+  })
+
   it('returns a quote after two 429s and exactly 3 attempts', async () => {
     const { client, calls, t } = build([json(429), json(429), json(200, quoteOk)])
     const quote = await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' }))

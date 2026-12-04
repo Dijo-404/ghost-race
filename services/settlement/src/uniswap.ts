@@ -37,7 +37,9 @@ export class UniswapError extends Error {
 
 export type Json = Record<string, unknown>
 
-export type QuoteRequest = { chainId: number; amountIn: string }
+const QUOTE_SWAPPER = '0x000000000000000000000000000000000000dEaD'
+
+export type QuoteRequest = { chainId: number; amountIn: string; slippageTolerance?: number }
 
 export type Quote = {
   quoteId: string
@@ -61,6 +63,7 @@ export type UniswapClient = {
 export type ClientOptions = {
   apiKey: string
   baseUrl?: string
+  swapper?: string
   fetch: typeof fetch
   clock: () => Date
   sleep: Sleep
@@ -97,6 +100,7 @@ function failure(status: number, json: unknown): UniswapError {
 export function createUniswapClient(opts: ClientOptions): UniswapClient {
   const { apiKey, fetch, clock, sleep, bucket, log } = opts
   const baseUrl = opts.baseUrl ?? BASE_URL
+  const swapper = opts.swapper ?? QUOTE_SWAPPER
   if (!apiKey) throw new Error('UNISWAP_API_KEY is not set')
 
   // The per-attempt timeout uses the injected sleep so tests run on a fake clock.
@@ -139,7 +143,7 @@ export function createUniswapClient(opts: ClientOptions): UniswapClient {
     })
   }
 
-  async function quote({ chainId, amountIn }: QuoteRequest, { priority }: { priority: Priority }): Promise<Quote> {
+  async function quote({ chainId, amountIn, slippageTolerance }: QuoteRequest, { priority }: { priority: Priority }): Promise<Quote> {
     const tokens = tokensFor(chainId)
     if (!AMOUNT.test(amountIn)) throw new Error('amountIn must be a positive integer string')
     const body = {
@@ -149,6 +153,11 @@ export function createUniswapClient(opts: ClientOptions): UniswapClient {
       tokenOutChainId: chainId,
       amount: amountIn,
       type: 'EXACT_INPUT',
+      // live-checked 2026-12-04: /quote requires swapper; BEST_PRICE without protocols returns a UniswapX DUTCH_V2 order on mainnet
+      swapper,
+      protocols: ['V2', 'V3', 'V4'],
+      routingPreference: 'BEST_PRICE',
+      ...(slippageTolerance === undefined ? {} : { slippageTolerance }),
     }
     const requestedAt = clock().toISOString()
     for (let attempt = 1; ; attempt++) {

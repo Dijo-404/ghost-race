@@ -90,7 +90,8 @@ async function probeChain(
     amount: AMOUNT_IN,
     type: 'EXACT_INPUT',
     swapper,
-    routingPreference: 'CLASSIC',
+    protocols: ['V2', 'V3', 'V4'],
+    routingPreference: 'BEST_PRICE',
   })
   if (!quote.ok) return failed(chainId, quote.http, quote.error ?? firstLine(quote.text))
   let parsed: QuoteJson | null
