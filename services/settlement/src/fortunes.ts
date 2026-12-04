@@ -27,17 +27,30 @@ export type FortuneDeps = {
   log: Pick<Logger, 'warn' | 'error'>
 }
 
+const planSchema = z.object({
+  cmp: z.enum(['lt', 'gt']),
+  threshold: z.string().regex(/^\d+(\.\d+)?$/),
+})
+type Plan = z.infer<typeof planSchema>
 type Close = { voided: true } | { voided: false; price: string }
-type Revealed = { plan: unknown }
+type Revealed = { plan: Plan | null }
+// The indexer drops a fortune from the due list once its result lands, so payment checks wait in this queue.
+type Pay = { id: string; tx: string; windowStart: string; windowEnd: string }
 
 const GRACE_MS = REVEAL_GRACE_SECONDS * 1000
-const planSchema = z.object({ cmp: z.enum(['lt', 'gt']), threshold: z.string() })
+const PENDING = 'fortune-pending'
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 const step = (id: string, n: number) => `fortune-step:${id}:${n}`
 const doneKey = (id: string) => `fortune-done:${id}`
 
 export function scoreFortune(plan: { cmp: 'lt' | 'gt'; threshold: string }, closePrice: string) {
   return { hit: evaluateClaim(plan.cmp, plan.threshold, closePrice), price: closePrice }
+}
+
+function resultFor(id: FortuneId, plan: Plan | null, price: string): Message {
+  // shortcut: the contract has no reason for a rejected plan, so it reuses missing_reveal, add invalid_plan with a contract change
+  if (!plan) return { v: 1, type: 'result', id, status: 'void', reason: 'missing_reveal' }
+  return { v: 1, type: 'result', id, status: 'ok', ...scoreFortune(plan, price) }
 }
 
 export function createFortunes(deps: FortuneDeps) {
@@ -75,9 +88,38 @@ export function createFortunes(deps: FortuneDeps) {
 
   async function reveal(id: FortuneId): Promise<Revealed> {
     const res = await ghost.revealFortune(id)
-    const revealed: Revealed = { plan: res.plan }
+    const parsed = planSchema.safeParse(res.plan)
+    if (!parsed.success) log.warn('fortune plan rejected', { id, error: parsed.error.message })
+    const revealed: Revealed = { plan: parsed.success ? parsed.data : null }
     await store.setKv(step(id, 2), revealed)
     return revealed
+  }
+
+  async function queue(pay: Pay): Promise<void> {
+    const list = (await store.getKv<Pay[]>(PENDING)) ?? []
+    if (list.some((p) => p.id === pay.id)) return
+    await store.setKv(PENDING, [...list, pay])
+  }
+
+  async function settle(pay: Pay): Promise<void> {
+    if (!(await store.getKv(step(pay.id, 4)))) {
+      const result = await verify(pay.tx, {
+        payee: config.GHOST_ACCOUNT_ID,
+        amountTinybar: config.FORTUNE_FEE_TINYBAR,
+        windowStart: new Date(pay.windowStart),
+        windowEnd: new Date(pay.windowEnd),
+      })
+      if (!result.ok) {
+        log.warn('fortune payment not verified yet', { fortune: pay.id, reason: result.reason })
+        return
+      }
+      await recordRevenue({ amountTinybar: config.FORTUNE_FEE_TINYBAR, payer: result.payer, tx: pay.tx, ref: pay.id })
+      // shortcut: a crash between the ledger write and its marker records the revenue twice, no transaction spans HCS and the database
+      await store.setKv(step(pay.id, 4), true)
+    }
+    await store.setKv(doneKey(pay.id), true)
+    const list = (await store.getKv<Pay[]>(PENDING)) ?? []
+    await store.setKv(PENDING, list.filter((p) => p.id !== pay.id))
   }
 
   async function process(row: FortunesRow, now: Date): Promise<void> {
@@ -99,30 +141,15 @@ export function createFortunes(deps: FortuneDeps) {
     const revealed = revealedBefore ?? (await reveal(id))
 
     if (!close.voided && !(await store.getKv(step(id, 3)))) {
-      const { hit, price } = scoreFortune(planSchema.parse(revealed.plan), close.price)
-      await hcs.publish('rounds', { v: 1, type: 'result', id, status: 'ok', hit, price })
+      await hcs.publish('rounds', resultFor(id, revealed.plan, close.price))
       await store.setKv(step(id, 3), true)
     }
 
     if (!(await store.getKv(step(id, 4)))) {
       const tx = row.payment_tx
       if (!tx) throw new Error(`fortune ${id} has no payment_tx`)
-      const result = await verify(tx, {
-        payee: config.GHOST_ACCOUNT_ID,
-        amountTinybar: config.FORTUNE_FEE_TINYBAR,
-        windowStart: row.created_at,
-        windowEnd: row.deadline,
-      })
-      if (!result.ok) {
-        log.warn('fortune payment not verified yet', { fortune: id, reason: result.reason })
-        return
-      }
-      await recordRevenue({ amountTinybar: config.FORTUNE_FEE_TINYBAR, payer: result.payer, tx, ref: id })
-      // shortcut: a crash between the ledger write and its marker records the revenue twice, no transaction spans HCS and the database
-      await store.setKv(step(id, 4), true)
+      await queue({ id, tx, windowStart: row.created_at.toISOString(), windowEnd: row.deadline.toISOString() })
     }
-
-    await store.setKv(doneKey(id), true)
   }
 
   return {
@@ -133,6 +160,13 @@ export function createFortunes(deps: FortuneDeps) {
           await process(row, now)
         } catch (err) {
           log.error('fortune step failed', { fortune: row.id, error: errorText(err) })
+        }
+      }
+      for (const pay of (await store.getKv<Pay[]>(PENDING)) ?? []) {
+        try {
+          await settle(pay)
+        } catch (err) {
+          log.error('fortune revenue failed', { fortune: pay.id, error: errorText(err) })
         }
       }
     },

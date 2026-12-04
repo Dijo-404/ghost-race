@@ -1,16 +1,27 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { FortunesRow } from '@ghost/store'
+import { listDueFortunes } from '@ghost/store/fortunes'
 import type { GhostClient } from './ghostclient.js'
 import { TooEarlyError } from './ghostclient.js'
 import { createFakeHcs } from './hcs.js'
 import { createFortunes, scoreFortune, type FortuneStore } from './fortunes.js'
+import fortunes from './jobs/fortunes.js'
+import { runScheduler } from './rounds.js'
 import type { PaymentResult } from './payments.js'
 import type { Quote } from './uniswap.js'
+
+vi.mock('./rounds.js', () => ({ runScheduler: vi.fn() }))
+vi.mock('@ghost/store/fortunes', () => ({ listDueFortunes: vi.fn(async () => []) }))
+vi.mock('./hcs.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./hcs.js')>()),
+  createHcsPublisher: vi.fn(() => ({ publish: vi.fn() })),
+}))
 
 const DEADLINE = new Date('2026-12-06T10:07:31Z')
 const GRACE_MS = 600_000
 const config = { GHOST_ACCOUNT_ID: '0.0.9', FORTUNE_FEE_TINYBAR: '100000000', QUOTE_CHAIN_ID: 1 }
 const ID = 'f-1a2b3c4d'
+const PAID: PaymentResult = { ok: true, payer: '0.0.42', amountTinybar: '100000000', consensusTimestamp: '1', inWindow: true }
 
 const quoteOk: Quote = {
   quoteId: 'q1',
@@ -20,6 +31,12 @@ const quoteOk: Quote = {
   requestedAt: '2026-12-06T10:07:31Z',
   raw: {},
 }
+
+function revealed(plan: Record<string, unknown>) {
+  return { id: ID, plan, salt: 'salt', sequence: 5, consensusTimestamp: '1765015700.000000000' }
+}
+
+const goodPlan = { asset: 'ETH', cmp: 'lt', threshold: '3400.00', deadline: DEADLINE.toISOString(), text: 'x' }
 
 function row(over: Partial<FortunesRow> = {}): FortunesRow {
   return {
@@ -43,13 +60,25 @@ function row(over: Partial<FortunesRow> = {}): FortunesRow {
 function harness(opts: {
   rows?: FortunesRow[]
   quote?: () => Promise<Quote>
-  reveal?: () => Promise<{ id: string; plan: Record<string, unknown>; salt: string; sequence: number; consensusTimestamp: string }>
+  reveal?: () => Promise<ReturnType<typeof revealed>>
   verify?: () => Promise<PaymentResult>
 } = {}) {
   let now = new Date(DEADLINE.getTime())
   const rows = opts.rows ?? [row()]
   const kv = new Map<string, unknown>()
-  const hcs = createFakeHcs({ clock: () => now.getTime() })
+  const base = createFakeHcs({ clock: () => now.getTime() })
+  // The indexer applies an ok result to the fortune row, which drops it from the due list.
+  const hcs: typeof base = {
+    ...base,
+    publish: async (topic, message) => {
+      const receipt = await base.publish(topic, message)
+      if (message.type === 'result' && message.status === 'ok' && 'hit' in message) {
+        const r = rows.find((x) => x.id === message.id)
+        if (r) r.outcome = message.hit ? 'hit' : 'miss'
+      }
+      return receipt
+    },
+  }
   const log = { warn: vi.fn(), error: vi.fn() }
 
   // A repo fake: any write to the fortunes table throws, the engine must only use HCS and kv.
@@ -57,7 +86,7 @@ function harness(opts: {
     throw new Error('fortunes write attempted')
   }
   const store: FortuneStore & { update: () => never; insert: () => never } = {
-    due: async (at) => rows.filter((r) => r.deadline !== null && r.deadline.getTime() <= at.getTime()),
+    due: async (at) => rows.filter((r) => r.outcome === null && r.deadline !== null && r.deadline.getTime() <= at.getTime()),
     getKv: async <T>(key: string) => (kv.get(key) as T | undefined) ?? null,
     setKv: async (key, value) => {
       kv.set(key, value)
@@ -67,17 +96,8 @@ function harness(opts: {
   }
 
   const quote = vi.fn(opts.quote ?? (async () => quoteOk))
-  const reveal = vi.fn(
-    opts.reveal ??
-      (async () => ({
-        id: ID,
-        plan: { asset: 'ETH', cmp: 'lt', threshold: '3400.00', deadline: DEADLINE.toISOString(), text: 'x' },
-        salt: 'salt',
-        sequence: 5,
-        consensusTimestamp: '1765015700.000000000',
-      })),
-  )
-  const verify = vi.fn(opts.verify ?? (async (): Promise<PaymentResult> => ({ ok: true, payer: '0.0.42', amountTinybar: '100000000', consensusTimestamp: '1', inWindow: true })))
+  const reveal = vi.fn(opts.reveal ?? (async () => revealed(goodPlan)))
+  const verify = vi.fn(opts.verify ?? (async (): Promise<PaymentResult> => PAID))
   const recordRevenue = vi.fn(async () => ({ sequence: 9, consensusTimestamp: '1' }))
 
   const engine = createFortunes({
@@ -95,6 +115,7 @@ function harness(opts: {
   return {
     engine,
     hcs,
+    rows,
     quote,
     reveal,
     verify,
@@ -162,13 +183,7 @@ describe('fortune deadline job', () => {
     let early = true
     const reveal = async () => {
       if (early) throw new TooEarlyError()
-      return {
-        id: ID,
-        plan: { asset: 'ETH', cmp: 'lt', threshold: '3400.00', deadline: DEADLINE.toISOString(), text: 'x' },
-        salt: 'salt',
-        sequence: 5,
-        consensusTimestamp: '1765015700.000000000',
-      }
+      return revealed(goodPlan)
     }
     const h = harness({ reveal })
     h.setNow(at(0))
@@ -218,10 +233,30 @@ describe('fortune deadline job', () => {
     expect(h.recordRevenue).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['an unknown cmp', { ...goodPlan, cmp: 'eq' }],
+    ['a threshold with a thousands separator', { ...goodPlan, threshold: '3,400' }],
+  ])('voids a revealed plan with %s as missing_reveal and stops polling', async (_name, plan) => {
+    const h = harness({ reveal: async () => revealed(plan) })
+    h.setNow(at(0))
+    await h.tick()
+    h.setNow(at(15_000))
+    await h.tick()
+    h.setNow(at(30_000))
+    await h.tick()
+    expect(h.hcs.messages('rounds').filter((m) => m.type === 'result')).toEqual([
+      { v: 1, type: 'result', id: ID, status: 'void', reason: 'missing_reveal' },
+    ])
+    expect(h.reveal).toHaveBeenCalledTimes(1)
+    expect(h.quote).toHaveBeenCalledTimes(1)
+    expect(h.recordRevenue).toHaveBeenCalledTimes(1)
+    expect(h.log.error).not.toHaveBeenCalled()
+  })
+
   it('publishes no revenue until the payment verifies, then exactly one entry', async () => {
     let paid = false
     const h = harness({
-      verify: async () => (paid ? { ok: true, payer: '0.0.42', amountTinybar: '100000000', consensusTimestamp: '1', inWindow: true } : { ok: false, reason: 'not_found' }),
+      verify: async () => (paid ? PAID : { ok: false, reason: 'not_found' }),
     })
     h.setNow(at(0))
     await h.tick()
@@ -237,10 +272,103 @@ describe('fortune deadline job', () => {
     expect(h.recordRevenue).toHaveBeenCalledTimes(1)
   })
 
+  it('records revenue that verifies after the ok result has taken the fortune off the due list', async () => {
+    let paid = false
+    const h = harness({ verify: async () => (paid ? PAID : { ok: false, reason: 'not_found' }) })
+    h.setNow(at(0))
+    await h.tick()
+    expect(h.rows[0]?.outcome).toBe('hit')
+    expect(h.recordRevenue).not.toHaveBeenCalled()
+
+    paid = true
+    h.setNow(at(15_000))
+    await h.tick()
+    h.setNow(at(30_000))
+    await h.tick()
+    expect(h.recordRevenue).toHaveBeenCalledTimes(1)
+    expect(h.verify).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries payment verification after a Mirror error and records revenue once', async () => {
+    let calls = 0
+    const h = harness({
+      verify: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('mirror 503')
+        return PAID
+      },
+    })
+    h.setNow(at(0))
+    await h.tick()
+    expect(h.recordRevenue).not.toHaveBeenCalled()
+    expect(h.log.error).toHaveBeenCalledOnce()
+
+    h.setNow(at(15_000))
+    await h.tick()
+    h.setNow(at(30_000))
+    await h.tick()
+    expect(h.recordRevenue).toHaveBeenCalledTimes(1)
+  })
+
   it('never writes the fortunes table', async () => {
     const h = harness()
     h.setNow(at(0))
     await expect(h.tick()).resolves.toBeUndefined()
     expect(h.log.error).not.toHaveBeenCalled()
+  })
+})
+
+describe('fortune job wrapper', () => {
+  type Opts = Parameters<typeof runScheduler>[0]
+  const start = (clock: () => Date, pool: unknown = { connect: vi.fn(), query: vi.fn(async () => ({ rows: [] })) }) =>
+    fortunes.start({
+      config: { GHOST_URL: 'https://ghost.test', INTERNAL_TOKEN: 'token', MIRROR_NODE_URL: 'https://mirror.test' },
+      log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+      clock,
+      fetch: vi.fn(),
+      pool: () => pool,
+      close: async () => {},
+    } as never)
+
+  it('ticks the engine at most once per 15 s', async () => {
+    let captured: Opts | undefined
+    vi.mocked(runScheduler).mockImplementation((opts) => {
+      captured = opts
+      return async () => {}
+    })
+    let now = Date.parse('2026-12-06T10:00:00Z')
+    await start(() => new Date(now))
+    vi.mocked(listDueFortunes).mockClear()
+
+    await captured!.tick()
+    expect(listDueFortunes).toHaveBeenCalledTimes(1)
+    now += 5_000
+    await captured!.tick()
+    now += 9_999
+    await captured!.tick()
+    expect(listDueFortunes).toHaveBeenCalledTimes(1)
+    now += 1
+    await captured!.tick()
+    expect(listDueFortunes).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes the advisory lock on its own key and returns no lease when it is held', async () => {
+    let captured: Opts | undefined
+    vi.mocked(runScheduler).mockImplementation((opts) => {
+      captured = opts
+      return async () => {}
+    })
+    const query = vi.fn(async (sql: string) => (sql.includes('pg_try_advisory_lock') ? { rows: [{ ok: true }] } : { rows: [] }))
+    const release = vi.fn()
+    const pool = { connect: vi.fn(async () => ({ query, release })) }
+    await start(() => new Date(), pool)
+
+    const lease = await captured!.lock()
+    expect(query.mock.calls[0]?.[0]).toContain("hashtext('ghost-race-fortunes')")
+    expect(lease).not.toBeNull()
+
+    query.mockResolvedValueOnce({ rows: [{ ok: false }] })
+    expect(await captured!.lock()).toBeNull()
+    expect(release).toHaveBeenCalledOnce()
   })
 })
