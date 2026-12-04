@@ -6,7 +6,7 @@ import { loadConfig } from './config.js';
 import { ApiError, errorHandler } from './errors.js';
 import type { Ctx } from './ctx.js';
 
-const okFetch = (async () => new Response('{}', { status: 200 })) as typeof fetch;
+const okFetch = (async () => new Response('{"ok":true}', { status: 200 })) as typeof fetch;
 
 function testCtx(overrides: Partial<Ctx> = {}): Ctx {
   return {
@@ -20,7 +20,7 @@ function testCtx(overrides: Partial<Ctx> = {}): Ctx {
 }
 
 describe('api app', () => {
-  it('GET /api/health reports db and mirror flags', async () => {
+  it('GET /api/health reports db, mirror, ghost and settlement flags', async () => {
     const app = await createApp(
       testCtx({
         pool: () => ({ query: async () => ({ rows: [] }) }) as never,
@@ -28,7 +28,7 @@ describe('api app', () => {
     );
     const res = await request(app).get('/api/health');
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ ok: true, version: '0.1.0', db: true, mirror: true });
+    expect(res.body).toEqual({ ok: true, version: '0.1.0', db: true, mirror: true, ghost: true, settlement: true });
   });
 
   it('GET /api/health reports db false when the pool throws', async () => {
