@@ -227,16 +227,22 @@ flowchart LR
     subgraph TRUSTED["Trusted inputs"]
         HCS["Hedera consensus<br/>commits, rounds, ledger"]
         MN["Mirror Node"]
-        ENS["ENSv2 on Sepolia<br/>hedera.topics"]
     end
 
-    GHOST -->|"submit key: commits"| HCS
-    SETTLE -->|"submit key: rounds, ledger"| HCS
+    subgraph UNTRUSTED["Read, not trusted"]
+        ENS["ENSv2 on Sepolia<br/>hedera.topics, ghostrace.record"]
+    end
+
+    GHOST -->|"submit key: commits, ledger (1-of-2)"| HCS
+    SETTLE -->|"submit key: rounds, ledger (1-of-2)"| HCS
     HCS -->|"consensus messages"| MN
+    SETTLE -->|"setText ghostrace.record (hot key)"| ENS
 
     VERIFY -.->|"reads via @ghost/protocol/mirror"| MN
     VERIFY -.->|"resolves topic IDs"| ENS
 ```
+
+Verify reads ENS, but ENS is not trusted. The owner key writes `hedera.topics` offline. If the hot key's scope is per record type, the hot key could also rewrite `hedera.topics` and point Verify at other topics. The diagram draws only the `ghostrace.record` write.
 
 ## Notes and open items
 
