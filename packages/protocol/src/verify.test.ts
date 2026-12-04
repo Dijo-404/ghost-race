@@ -1,0 +1,211 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { buildVerifyInput, type MirrorMessage } from './mirror.js'
+import { verifyRound, type RuleName, type RuleResult, type SwapObservation, type VerifyInput, type VerifyReport } from './verify.js'
+
+const fixtures = new URL('../fixtures/', import.meta.url)
+const RULES: RuleName[] = [
+  'single_commit',
+  'commit_before_open',
+  'commitment_matches',
+  'reveal_after_close',
+  'quotes_match_result',
+  'swap_matches_plan',
+]
+
+interface Scenario {
+  file: string
+  expect: { ok: boolean; failRule: number | null; reason: string | null }
+}
+const manifest = JSON.parse(readFileSync(new URL('manifest.json', fixtures), 'utf8')) as Record<string, Scenario>
+
+interface RawTopic {
+  messages: { consensus_timestamp: string; message: string; sequence_number: number; topic_id: string }[]
+}
+
+function load(name: string): VerifyInput {
+  const raw = JSON.parse(readFileSync(new URL(manifest[name]!.file, fixtures), 'utf8')) as Record<
+    'commits' | 'rounds',
+    RawTopic
+  >
+  const mirror = (topic: RawTopic): MirrorMessage[] =>
+    topic.messages.map((m) => ({
+      sequence: m.sequence_number,
+      consensusTimestamp: m.consensus_timestamp,
+      topicId: m.topic_id,
+      body: JSON.parse(Buffer.from(m.message, 'base64').toString('utf8')),
+    }))
+  const commits = mirror(raw.commits)
+  const id = (commits[0]!.body as { id: string }).id
+  return buildVerifyInput(commits, mirror(raw.rounds), id)
+}
+
+const run = (name: string) => verifyRound(load(name))
+const rule = (report: VerifyReport, name: RuleName): RuleResult => report.rules.find((r) => r.rule === name)!
+const failing = (report: VerifyReport) => report.rules.filter((r) => !r.ok)
+
+describe('fixture scenarios', () => {
+  it.each(Object.keys(manifest))('%s fails exactly the rule the manifest names', async (name) => {
+    const report = await run(name)
+    const want = manifest[name]!.expect
+    expect(report.rules.map((r) => r.rule)).toEqual(RULES)
+    expect(report.ok).toBe(want.ok)
+    if (want.failRule === null) {
+      expect(failing(report)).toEqual([])
+      return
+    }
+    expect(failing(report).map((r) => r.rule)).toEqual([RULES[want.failRule - 1]])
+    expect(failing(report)[0]!.reason).toBe(want.reason)
+  })
+})
+
+describe('valid rounds', () => {
+  it('a valid race passes all six rules and skips the swap with swapError in evidence', async () => {
+    const report = await run('valid')
+    expect(report.ok).toBe(true)
+    expect(rule(report, 'swap_matches_plan')).toMatchObject({
+      ok: true,
+      reason: 'swap_skipped',
+      evidence: { swapError: 'fixture_no_swap' },
+    })
+  })
+
+  it('a valid fortune passes and the price matches the close quote', async () => {
+    const report = await run('fortune-valid')
+    expect(report.ok).toBe(true)
+    expect(rule(report, 'quotes_match_result').evidence.price).toBe('3380.12')
+    expect(rule(report, 'swap_matches_plan')).toMatchObject({ ok: true, reason: 'race_only' })
+  })
+})
+
+describe('rule 1 single commit', () => {
+  it('no commit for this ghost and ID is no_commit, and rules 2 to 4 fail the same way', async () => {
+    const input = load('valid')
+    input.commits = []
+    const report = await verifyRound(input)
+    expect(report.ok).toBe(false)
+    expect(rule(report, 'single_commit')).toMatchObject({ ok: false, reason: 'no_commit' })
+    for (const name of ['commit_before_open', 'commitment_matches', 'reveal_after_close'] as const) {
+      expect(rule(report, name)).toMatchObject({ ok: false, reason: 'no_commit' })
+    }
+  })
+})
+
+describe('rule 2 commit before opensAt', () => {
+  const opensAt = Date.parse('2026-12-05T10:05:00Z') / 1000
+
+  it('a commit at exactly opensAt with zero nanos fails', async () => {
+    const input = load('valid')
+    input.commits[0]!.ref.consensusTimestamp = `${opensAt}.000000000`
+    expect(rule(await verifyRound(input), 'commit_before_open')).toMatchObject({
+      ok: false,
+      reason: 'commit_after_open',
+    })
+  })
+
+  it('a commit at (opensAt - 1).999999999 passes', async () => {
+    const input = load('valid')
+    input.commits[0]!.ref.consensusTimestamp = `${opensAt - 1}.999999999`
+    expect(rule(await verifyRound(input), 'commit_before_open')).toMatchObject({ ok: true })
+  })
+
+  it('a consensus timestamp without nanos is invalid_input', async () => {
+    const input = load('valid')
+    input.commits[0]!.ref.consensusTimestamp = `${opensAt - 1}`
+    expect(rule(await verifyRound(input), 'commit_before_open')).toMatchObject({
+      ok: false,
+      reason: 'invalid_input',
+    })
+  })
+})
+
+describe('rule 3 salt and commitment', () => {
+  it('a salt that is not 64 lowercase hex characters fails salt_format', async () => {
+    const input = load('valid')
+    input.reveal!.message.salt = input.reveal!.message.salt.toUpperCase()
+    expect(rule(await verifyRound(input), 'commitment_matches')).toMatchObject({ ok: false, reason: 'salt_format' })
+  })
+})
+
+describe('rule 4 reveal after closesAt', () => {
+  it('a missing reveal is ok false with reveal_missing on every call', async () => {
+    const input = load('missing-reveal')
+    for (let call = 0; call < 2; call++) {
+      expect(rule(await verifyRound(input), 'reveal_after_close')).toMatchObject({
+        ok: false,
+        reason: 'reveal_missing',
+      })
+    }
+  })
+})
+
+describe('rule 5 quotes and result, race flat band', () => {
+  it.each([
+    ['10003400000', 3, true, 0.1444],
+    ['10003500000', 4, false, 0.3844],
+  ])('close amountOut %s gives move %i with flat %s', async (closeOut, move, flat, brier) => {
+    const input = load('valid')
+    input.quotes.find((q) => q.message.phase === 'open')!.message.amountOut = '10000000000'
+    input.quotes.find((q) => q.message.phase === 'close')!.message.amountOut = closeOut
+    Object.assign(input.result!.message, { moveBps: move, flat, ghostCorrect: false, brier })
+    expect(rule(await verifyRound(input), 'quotes_match_result')).toMatchObject({
+      ok: true,
+      evidence: { moveBps: move, flat },
+    })
+  })
+
+  it('a void result passes with its reason as evidence', async () => {
+    const input = load('valid')
+    input.result = {
+      ref: input.result!.ref,
+      message: { v: 1, type: 'result', id: input.id, status: 'void', reason: 'quote_unavailable' },
+    }
+    expect(rule(await verifyRound(input), 'quotes_match_result')).toMatchObject({
+      ok: true,
+      evidence: { void: 'quote_unavailable' },
+    })
+  })
+
+  it('a fortune hit that disagrees with the claim fails', async () => {
+    const input = load('fortune-valid')
+    Object.assign(input.result!.message, { hit: false })
+    expect(rule(await verifyRound(input), 'quotes_match_result')).toMatchObject({
+      ok: false,
+      reason: 'result_mismatch',
+    })
+  })
+})
+
+describe('rule 6 swap matches plan', () => {
+  const swapped = (observed: Partial<SwapObservation> = {}): VerifyInput => {
+    const input = load('valid')
+    Object.assign(input.reveal!.message, { swapTx: '0xabc', swapError: null })
+    input.swap = { hash: '0xabc', found: true, direction: 'DOWN', sizeUsd: 5, slippageBps: 20, ...observed }
+    return input
+  }
+
+  it('an observation that matches the plan passes', async () => {
+    expect(rule(await verifyRound(swapped()), 'swap_matches_plan')).toMatchObject({ ok: true, reason: 'ok' })
+  })
+
+  it.each([
+    ['wrong direction', { direction: 'UP' as const }],
+    ['found false', { found: false }],
+    ['sizeUsd mismatch', { sizeUsd: 6 }],
+    ['slippage above maxSlipBps', { slippageBps: 51 }],
+    ['slippage unknown', { slippageBps: null }],
+    ['different hash', { hash: '0xdef' }],
+  ])('%s fails', async (_, observed) => {
+    expect(rule(await verifyRound(swapped(observed)), 'swap_matches_plan').ok).toBe(false)
+  })
+
+  it('slippage equal to maxSlipBps passes', async () => {
+    expect(rule(await verifyRound(swapped({ slippageBps: 50 })), 'swap_matches_plan').ok).toBe(true)
+  })
+
+  it('a swapTx with no observation fails', async () => {
+    const input = swapped()
+    input.swap = null
+    expect(rule(await verifyRound(input), 'swap_matches_plan')).toMatchObject({ ok: false, reason: 'swap_missing' })
+  })
+})
