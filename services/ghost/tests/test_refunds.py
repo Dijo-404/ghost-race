@@ -1,0 +1,293 @@
+from collections.abc import Iterator
+from dataclasses import replace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from ghost.app import create_app
+from ghost.config import Settings, get_settings
+from ghost.hcs import FakeHcs, get_publisher
+from ghost.refunds import RefundHeld, RefundRow, get_transferer, refund_cap, tx_id_dashed
+from ghost.routes.refunds import get_mirror_http
+from ghost.vault import get_vault
+
+ROUND = "r-2026-12-05T10:05Z"
+FORTUNE = "f-1a2b3c4d"
+ACCOUNT = "0.0.123456"
+TOKEN = "tok"
+AUTH = {"x-internal-token": TOKEN}
+ENTRY_FEE = "50000000"
+FORTUNE_FEE = "100000000"
+LEDGER_TOPIC = "0.0.7"
+MIRROR = "https://mirror.test"
+FIRST_TX = "0.0.G@1764929501.000000000"
+
+
+class FakeVault:
+    # Stand-in for the refund reservation of #10: stores tx_id and raises while a row is held.
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str], RefundRow] = {}
+        self.hold = False
+
+    def reserve_refund(self, round_id: str, account: str, amount: str, tx_id: str) -> RefundRow:
+        if self.hold:
+            raise RefundHeld()
+        return self.rows.setdefault(
+            (round_id, account), RefundRow(round_id, account, amount, tx_id)
+        )
+
+    def complete_refund(self, round_id: str, account: str, tx: str) -> None:
+        row = self.rows[(round_id, account)]
+        if row.tx is None:
+            self.rows[(round_id, account)] = replace(row, tx=tx)
+
+    def set_refund_ledger(self, round_id: str, account: str, ledger_seq: int) -> None:
+        row = self.rows[(round_id, account)]
+        if row.ledger_seq is None:
+            self.rows[(round_id, account)] = replace(row, ledger_seq=ledger_seq)
+
+
+class FakeTransferer:
+    def __init__(self) -> None:
+        self.attempts: list[tuple[str, int, str]] = []
+        self.sends: list[tuple[str, int, str]] = []
+        self.minted = 0
+        self.fail_next = False
+
+    def new_tx_id(self) -> str:
+        self.minted += 1
+        return f"0.0.G@{1764929500 + self.minted}.000000000"
+
+    def send_hbar(self, to_account: str, tinybar: int, tx_id: str) -> str:
+        self.attempts.append((to_account, tinybar, tx_id))
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("network timeout")
+        self.sends.append((to_account, tinybar, tx_id))
+        return tx_id
+
+
+class FakeMirror:
+    def __init__(self) -> None:
+        self.landed: set[str] = set()
+        self.fail = False
+        self.paths: list[str] = []
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.paths.append(request.url.path)
+        if self.fail:
+            return httpx.Response(503)
+        if request.url.path.rsplit("/", 1)[-1] in self.landed:
+            return httpx.Response(200, json={"transactions": [{"result": "SUCCESS"}]})
+        return httpx.Response(404, json={"_status": {"messages": []}})
+
+
+class FlakyHcs(FakeHcs):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail_next = False
+
+    def publish(self, topic_id, body):
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("hcs down")
+        return super().publish(topic_id, body)
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        internal_token=TOKEN,
+        entry_fee_tinybar=ENTRY_FEE,
+        fortune_fee_tinybar=FORTUNE_FEE,
+        topic_ledger=LEDGER_TOPIC,
+        mirror_node_url=MIRROR,
+    )
+
+
+@pytest.fixture
+def harness(settings: Settings) -> Iterator[dict]:
+    vault, transferer, mirror, hcs = FakeVault(), FakeTransferer(), FakeMirror(), FlakyHcs()
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_vault] = lambda: vault
+    app.dependency_overrides[get_transferer] = lambda: transferer
+    app.dependency_overrides[get_publisher] = lambda: hcs
+    app.dependency_overrides[get_mirror_http] = lambda: httpx.Client(
+        transport=httpx.MockTransport(mirror.handler)
+    )
+    yield {
+        "client": TestClient(app),
+        "vault": vault,
+        "transferer": transferer,
+        "mirror": mirror,
+        "hcs": hcs,
+    }
+
+
+def body(**over: str) -> dict[str, str]:
+    base = {
+        "roundId": ROUND,
+        "account": ACCOUNT,
+        "amountTinybar": ENTRY_FEE,
+        "reason": "player_beats_ghost",
+    }
+    base.update(over)
+    return base
+
+
+def post(harness: dict, payload: dict, headers: dict | None = None) -> httpx.Response:
+    sent = AUTH if headers is None else headers
+    return harness["client"].post("/refunds", json=payload, headers=sent)
+
+
+def ledger_bodies(hcs: FakeHcs) -> list[dict]:
+    return [m.body for m in hcs.messages(LEDGER_TOPIC)]
+
+
+def test_missing_or_wrong_token_is_rejected_without_transfer(harness: dict) -> None:
+    assert post(harness, body(), headers={}).status_code == 401
+    assert post(harness, body(), headers={"x-internal-token": "nope"}).status_code == 401
+    assert harness["transferer"].attempts == []
+
+
+def test_empty_entry_fee_config_is_unavailable_without_transfer(
+    harness: dict, settings: Settings
+) -> None:
+    settings.entry_fee_tinybar = ""
+    response = post(harness, body())
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+    assert harness["transferer"].attempts == []
+
+
+def test_race_amount_one_above_entry_fee_is_rejected(harness: dict) -> None:
+    response = post(harness, body(amountTinybar=str(int(ENTRY_FEE) + 1)))
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert harness["transferer"].attempts == []
+
+
+def test_race_amount_equal_to_entry_fee_is_paid(harness: dict) -> None:
+    assert post(harness, body(amountTinybar=ENTRY_FEE)).status_code == 200
+    assert harness["transferer"].sends[0][1] == int(ENTRY_FEE)
+
+
+def test_fortune_amount_one_above_fortune_fee_is_rejected(harness: dict) -> None:
+    over = body(roundId=FORTUNE, amountTinybar=str(int(FORTUNE_FEE) + 1))
+    assert post(harness, over).status_code == 422
+    assert harness["transferer"].attempts == []
+
+
+def test_fortune_amount_equal_to_fortune_fee_is_paid(harness: dict) -> None:
+    assert post(harness, body(roundId=FORTUNE, amountTinybar=FORTUNE_FEE)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"account": "123"},
+        {"amountTinybar": "0"},
+        {"amountTinybar": "-5"},
+        {"amountTinybar": "1.5"},
+        {"reason": "void"},
+        {"roundId": "x-2026"},
+    ],
+)
+def test_invalid_body_is_rejected_without_transfer(harness: dict, bad: dict) -> None:
+    assert post(harness, body(**bad)).status_code == 422
+    assert harness["transferer"].attempts == []
+
+
+@pytest.mark.parametrize(
+    "reason", ["player_beats_ghost", "void_round", "late_entry", "fortune_seal_failed"]
+)
+def test_each_reason_is_paid(harness: dict, reason: str) -> None:
+    assert post(harness, body(reason=reason)).status_code == 200
+
+
+def test_same_round_and_account_is_paid_once(harness: dict) -> None:
+    first = post(harness, body())
+    second = post(harness, body())
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json() == {"tx": FIRST_TX}
+    assert len(harness["transferer"].sends) == 1
+    assert len(ledger_bodies(harness["hcs"])) == 1
+
+
+def test_concurrent_call_on_held_row_is_pending_without_transfer(harness: dict) -> None:
+    harness["vault"].hold = True
+    response = post(harness, body())
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "REFUND_PENDING"
+    assert harness["transferer"].attempts == []
+
+
+def test_transfer_raising_once_is_retried_with_the_same_tx_id(harness: dict) -> None:
+    harness["transferer"].fail_next = True
+    assert post(harness, body()).status_code == 503
+
+    response = post(harness, body())
+    assert response.status_code == 200
+    first_attempt, second_attempt = harness["transferer"].attempts
+    assert first_attempt[2] == second_attempt[2] == FIRST_TX
+    assert len(harness["transferer"].sends) == 1
+    assert response.json() == {"tx": FIRST_TX}
+
+
+def test_landed_transfer_is_not_sent_again(harness: dict) -> None:
+    harness["transferer"].fail_next = True
+    assert post(harness, body()).status_code == 503
+    harness["mirror"].landed.add(tx_id_dashed(FIRST_TX))
+
+    response = post(harness, body())
+    assert response.status_code == 200
+    assert response.json() == {"tx": FIRST_TX}
+    assert len(harness["transferer"].attempts) == 1
+    assert harness["mirror"].paths[-1] == "/api/v1/transactions/0.0.G-1764929501-000000000"
+
+
+def test_mirror_failure_keeps_row_and_returns_bad_gateway(harness: dict) -> None:
+    harness["mirror"].fail = True
+    assert post(harness, body()).status_code == 502
+    assert harness["transferer"].attempts == []
+
+
+def test_publish_failure_after_transfer_publishes_once_without_transfer(harness: dict) -> None:
+    harness["hcs"].fail_next = True
+    assert post(harness, body()).status_code == 502
+    assert len(harness["transferer"].sends) == 1
+
+    response = post(harness, body())
+    assert response.status_code == 200
+    assert response.json() == {"tx": FIRST_TX}
+    assert len(harness["transferer"].attempts) == 1
+    assert len(ledger_bodies(harness["hcs"])) == 1
+
+
+def test_published_ledger_matches_cost_entry_shape(harness: dict) -> None:
+    assert post(harness, body()).status_code == 200
+    assert ledger_bodies(harness["hcs"]) == [
+        {
+            "v": 1,
+            "type": "ledger",
+            "kind": "cost",
+            "source": "refund",
+            "amount": ENTRY_FEE,
+            "unit": "tinybar",
+            "payee": ACCOUNT,
+            "tx": FIRST_TX,
+            "ref": ROUND,
+        }
+    ]
+
+
+def test_refund_cap_picks_fee_by_round_prefix(settings: Settings) -> None:
+    assert refund_cap(ROUND, settings) == int(ENTRY_FEE)
+    assert refund_cap(FORTUNE, settings) == int(FORTUNE_FEE)
+
+
+def test_tx_id_dashed_matches_mirror_path_form() -> None:
+    assert tx_id_dashed("0.0.G@1764929500.000000000") == "0.0.G-1764929500-000000000"
