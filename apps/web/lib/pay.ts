@@ -48,7 +48,6 @@ const MAX_TINYBAR = 1_000_000_000n
 
 const MESSAGES = {
   notSettled: "Payment didn't settle, your entry wasn't taken. Try again.",
-  paidNotSettled: "Payment didn't settle and the HBAR may have left your wallet. Check HashPack before you try again.",
   paidUnconfirmed: 'The payment was sent but the API could not confirm it. Do not pay again. Check HashPack first.',
   refused: 'The payment request was refused. Nothing was charged.',
   closed: 'The entry window closed. Wait for the next round.',
@@ -156,6 +155,5 @@ function messageFor(err: unknown): string {
 // Used once HBAR has left the wallet, so the message must not say nothing was taken.
 function paidMessageFor(err: unknown): string {
   if (err instanceof ApiError && (err.status === 0 || err.status >= 500)) return MESSAGES.paidUnconfirmed
-  if (err instanceof ApiError && (err.code === 'PAYMENT_NOT_SETTLED' || err.status === 402)) return MESSAGES.paidNotSettled
   return messageFor(err)
 }

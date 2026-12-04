@@ -1,3 +1,4 @@
+import { Transaction, type TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './api'
 import type { FortuneCreated, PickResponse } from './api.types'
@@ -29,10 +30,20 @@ const wc = vi.hoisted(() => {
     request: vi.fn(async (_args: unknown) => ({ transactionId: '0.0.123456@1764929110.000000000' })),
     disconnect: vi.fn(async () => undefined),
   }
-  return { client, handlers, sessions }
+  return { client, handlers, sessions, initFailures: { left: 0 } }
 })
 
-vi.mock('@walletconnect/sign-client', () => ({ default: { init: async () => wc.client } }))
+vi.mock('@walletconnect/sign-client', () => ({
+  default: {
+    init: async () => {
+      if (wc.initFailures.left > 0) {
+        wc.initFailures.left -= 1
+        throw new Error('relay unavailable')
+      }
+      return wc.client
+    },
+  },
+}))
 
 const ROUND = 'r-2026-12-05T10:40Z'
 const BODY = { choice: 'UP' as const, player: '0.0.123456' }
@@ -124,7 +135,7 @@ describe('payEntry', () => {
     expect(deps.pickRound).toHaveBeenNthCalledWith(2, ROUND, BODY, buildPaymentHeader(TX))
   })
 
-  it('fails after one retry when the second answer is another 402, and says the HBAR may have moved', async () => {
+  it('fails after one retry when the second answer is another 402, with the exact not-settled message', async () => {
     const deps = fakeDeps({ pickRound: vi.fn(async () => { throw paymentRequired('PAYMENT_NOT_SETTLED') }) as never })
     const { states, onState } = collect()
 
@@ -134,7 +145,7 @@ describe('payEntry', () => {
     expect(deps.transferHbar).toHaveBeenCalledTimes(1)
     expect(states.at(-1)).toEqual({
       step: 'failed',
-      message: "Payment didn't settle and the HBAR may have left your wallet. Check HashPack before you try again.",
+      message: "Payment didn't settle, your entry wasn't taken. Try again.",
     })
   })
 
@@ -286,7 +297,57 @@ describe('wallet', () => {
   beforeEach(() => {
     wc.sessions.clear()
     wc.client.request.mockClear()
+    wc.initFailures.left = 0
   })
+
+  it('retries the relay after a failed init instead of caching the rejection', async () => {
+    vi.stubEnv('NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID', 'test-project')
+    vi.stubGlobal('window', { location: { origin: 'https://ghost.test' } })
+    vi.resetModules()
+    const wallet = await import('./wallet')
+    wc.initFailures.left = 1
+
+    await expect(wallet.connectWallet()).rejects.toMatchObject({ code: 'unreachable' })
+    await expect(wallet.connectWallet()).resolves.toEqual({ accountId: '0.0.123456' })
+  })
+
+  it('freezes a transfer from the connected account to payTo for the exact amount', async () => {
+    const wallet = await connectedWallet()
+
+    await expect(wallet.transferHbar(REQUIREMENTS)).resolves.toBe(TX)
+
+    expect(wc.client.request).toHaveBeenCalledTimes(1)
+    const args = wc.client.request.mock.calls[0]?.[0] as {
+      topic: string
+      chainId: string
+      request: { method: string; params: { signerAccountId: string; transactionList: string } }
+    }
+    expect(args).toMatchObject({
+      topic: 'topic-1',
+      chainId: 'hedera:testnet',
+      request: {
+        method: 'hedera_signAndExecuteTransaction',
+        params: { signerAccountId: 'hedera:testnet:0.0.123456' },
+      },
+    })
+    const bytes = Uint8Array.from(atob(args.request.params.transactionList), (c) => c.charCodeAt(0))
+    const tx = Transaction.fromBytes(bytes) as TransferTransaction
+    expect(
+      Object.fromEntries(tx.hbarTransfersList.map((t) => [t.accountId.toString(), t.amount.toTinybars().toString()])),
+    ).toEqual({ '0.0.123456': '-50000000', '0.0.9999': '50000000' })
+  })
+
+  it.each([undefined, '', 'not-a-tx-id', '0.0.123456@1764929110'])(
+    'refuses a wallet reply with transactionId %j',
+    async (transactionId) => {
+      const wallet = await connectedWallet()
+      wc.client.request.mockImplementationOnce(async () => ({ transactionId }) as never)
+
+      await expect(wallet.transferHbar(REQUIREMENTS)).rejects.toThrow('The wallet returned no transaction ID.')
+
+      expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
+    },
+  )
 
   it('reports disconnected first and refuses to connect without a WalletConnect project ID', async () => {
     vi.stubEnv('NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID', '')
