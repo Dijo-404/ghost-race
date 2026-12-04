@@ -92,7 +92,7 @@ async function probeChain(
     swapper,
   })
   if (!quote.ok) return failed(chainId, quote.http, quote.error ?? firstLine(quote.text))
-  let parsed: QuoteJson | null = null
+  let parsed: QuoteJson | null
   try {
     parsed = JSON.parse(quote.text) as QuoteJson
   } catch {
