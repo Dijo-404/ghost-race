@@ -68,7 +68,7 @@ async function enter(ctx: Ctx, deps: Deps, choice: 'UP' | 'DOWN', payer: string)
   if (prior.rows.length > 0) {
     throw new ApiError(
       409,
-      'ENTRY_CLOSED',
+      'ALREADY_PICKED',
       'The payer already has a demo pick in this round.',
       'Wait for the next round. No payment was taken.',
     );

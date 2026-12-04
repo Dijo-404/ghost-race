@@ -25,13 +25,11 @@ const enabledEnv = {
 function fakeDb(round: typeof ROUND | null = ROUND) {
   const state = { round, kv: new Set<string>() };
   const inserts: unknown[][] = [];
-  const seen = new Set<string>();
   const query = vi.fn(async (sql: string, params: unknown[] = []) => {
     if (sql.includes('from rounds')) return { rows: state.round ? [state.round] : [] };
     if (sql.includes('insert into picks')) {
       const tx = params[3] as string;
-      if (seen.has(tx)) throw Object.assign(new Error('duplicate key'), { code: '23505' });
-      seen.add(tx);
+      if (inserts.some((p) => p[3] === tx)) throw Object.assign(new Error('duplicate key'), { code: '23505' });
       inserts.push(params);
       return { rows: [] };
     }
@@ -232,7 +230,7 @@ describe('POST /api/demo/pick', () => {
     expect((await post(app, { choice: 'UP' })).status).toBe(200);
     const second = await post(app, { choice: 'DOWN' });
     expect(second.status).toBe(409);
-    expect(second.body.error.code).toBe('ENTRY_CLOSED');
+    expect(second.body.error.code).toBe('ALREADY_PICKED');
     expect(second.body.error.message).toBe('The payer already has a demo pick in this round.');
     expect(pay).toHaveBeenCalledTimes(1);
     expect(db.inserts).toHaveLength(1);
@@ -242,6 +240,17 @@ describe('POST /api/demo/pick', () => {
     const { app, db, pay } = appWith();
     const [a, b] = await Promise.all([post(app, { choice: 'UP' }), post(app, { choice: 'UP' })]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect([a, b].find((r) => r.status === 409)?.body.error.code).toBe('ALREADY_PICKED');
+    expect(pay).toHaveBeenCalledTimes(1);
+    expect(db.inserts).toHaveLength(1);
+  });
+
+  it('returns 409 PAYMENT_REPLAYED, not ALREADY_PICKED, when the settled payment is already recorded in this round', async () => {
+    const { app, db, pay } = appWith();
+    db.inserts.push([ROUND.id, '0.0.1', 'UP', TX, null]);
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('PAYMENT_REPLAYED');
     expect(pay).toHaveBeenCalledTimes(1);
     expect(db.inserts).toHaveLength(1);
   });
