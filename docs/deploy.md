@@ -13,8 +13,8 @@ Rules that apply to every host:
 
 | Service | Dockerfile | Health path | Port | Instances |
 | --- | --- | --- | --- | --- |
-| ghost | `deploy/docker/ghost.Dockerfile` | `/health` | 8001 | 1 |
-| settlement | `deploy/docker/settlement.Dockerfile` | `/health` | 8002 | 1, no autoscaling |
+| ghost (private) | `deploy/docker/ghost.Dockerfile` | `/health`, checked from the api shell | 8001 | 1 |
+| settlement (private) | `deploy/docker/settlement.Dockerfile` | `/health`, checked from the api shell | 8002 | 1, no autoscaling |
 | api | `deploy/docker/api.Dockerfile` | `/api/health` | 8003 | 1 |
 | web | Vercel, Next.js | `/` | n/a | Vercel managed |
 
@@ -97,6 +97,7 @@ One managed Postgres instance, two databases:
 
 - `ghost_race`: `DATABASE_URL` on settlement and api. The Blueprint creates it and fills the value.
 - `ghost_vault`: `GHOST_DATABASE_URL` on ghost only. Create it by hand on the same instance: `CREATE DATABASE ghost_vault;` (the local Compose init does the same in `deploy/docker/postgres-init.sql`). Its connection string goes in the ghost host secret.
+- The Blueprint sets `ipAllowList: []`, which blocks all external connections. Only services in the same Render region reach the database, over the internal URL. For the one-time `CREATE DATABASE` step, add your own IP to the instance's allow list in the Render dashboard, run the command with the external URL, then remove the entry. Do not leave the entry in place.
 
 ## Render setup
 
@@ -105,7 +106,7 @@ Human step. The Blueprint is not validated by this repo, so check it on first de
 1. In Render, create a Blueprint from this repo and set the Blueprint file path to `deploy/platform/render/render.yaml`.
 2. Enter every `sync: false` value in the dashboard. Use the matrix above to choose the value for each name.
 3. Create the `ghost_vault` database (see Postgres) and set `GHOST_DATABASE_URL` on ghost.
-4. Confirm the three services show one instance and the expected health paths.
+4. Confirm ghost and settlement are private services (no public URL) and all three show one instance.
 
 ## Vercel setup
 
@@ -125,15 +126,17 @@ Order matters: each service needs the ones before it.
 4. api: deploy with `X402_ENABLED=true`, then smoke check.
 5. web: deploy on Vercel, then open the app and load a round.
 
-Smoke checks (replace the hosts with the Render and Vercel URLs):
+Smoke checks. ghost and settlement are private, so they have no public URL and cannot be curled from outside. Run their checks from a Render shell on api, using the private hostnames (confirm each name in the Render dashboard on first deploy):
 
 ```bash
-curl -fsS https://<ghost-host>/health
-curl -fsS https://<settlement-host>/health
+# in the api shell
+curl -fsS http://ghost:8001/health
+curl -fsS http://settlement:8002/health
+# from anywhere
 curl -fsS https://<api-host>/api/health
 ```
 
-Each must return 200. The api body should show `"ok":true`.
+Each must return 200. The api body should show `"ok":true`. Private services have no Render health check (`healthCheckPath` is web-only), so a failed deploy is caught by these checks, not by Render.
 
 Pausing: set `GHOST_PAUSED` to `true` on ghost and settlement in the dashboards and restart both. The ghost stops new commits and swaps, and rounds still settle on quotes. Set it back to `false` to resume.
 
