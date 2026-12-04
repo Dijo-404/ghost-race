@@ -83,6 +83,7 @@ class FakeMirror:
     def __init__(self) -> None:
         self.landed: set[str] = set()
         self.failed: dict[str, str] = {}
+        self.head = START + 1000
         self.fail = False
         self.paths: list[str] = []
 
@@ -90,6 +91,8 @@ class FakeMirror:
         self.paths.append(request.url.path)
         if self.fail:
             return httpx.Response(503)
+        if request.url.path == "/api/v1/blocks":
+            return httpx.Response(200, json={"blocks": [{"consensus_end": f"{self.head}.0"}]})
         name = request.url.path.rsplit("/", 1)[-1]
         if name in self.landed:
             return httpx.Response(200, json={"transactions": [{"result": "SUCCESS"}]})
@@ -402,17 +405,40 @@ def test_publish_failure_after_transfer_publishes_once_without_second_transfer(
     assert post(harness, body()).status_code == 502
     assert len(harness["transferer"].sends) == 1
     assert ledger_bodies(harness["hcs"]) == []
-    assert stored(harness)["tx"] == FIRST_TX
+    assert stored(harness)["tx"] is None
+    harness["mirror"].landed.add(tx_id_dashed(FIRST_TX))
 
-    assert post(harness, body()).status_code == 409
-    assert len(harness["transferer"].attempts) == 1
-
-    harness["clock"].seconds += 181
     response = post(harness, body())
     assert response.status_code == 200
     assert response.json() == {"tx": FIRST_TX}
     assert len(harness["transferer"].attempts) == 1
+    assert [entry["tx"] for entry in ledger_bodies(harness["hcs"])] == [FIRST_TX]
+
+    assert post(harness, body()).status_code == 200
+    assert len(harness["transferer"].attempts) == 1
     assert len(ledger_bodies(harness["hcs"])) == 1
+    assert stored(harness)["tx"] == FIRST_TX
+    assert stored(harness)["ledger_seq"] is not None
+
+
+@pytest.mark.parametrize("head", [START, START + 120])
+def test_lagging_mirror_does_not_replace_expired_id(harness: dict, head: int) -> None:
+    harness["transferer"].fail_next = True
+    assert post(harness, body()).status_code == 503
+    harness["clock"].seconds += 200
+    harness["mirror"].head = head
+
+    response = post(harness, body())
+    assert response.status_code == 502
+    assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+    assert [a[2] for a in harness["transferer"].attempts] == [FIRST_TX]
+    assert stored(harness)["tx"] is None
+    assert ledger_bodies(harness["hcs"]) == []
+
+    harness["mirror"].head = START + 121
+    assert post(harness, body()).status_code == 200
+    assert harness["transferer"].attempts[-1][2] != FIRST_TX
+    assert len(harness["transferer"].sends) == 1
 
 
 def test_published_ledger_matches_cost_entry_shape(harness: dict) -> None:

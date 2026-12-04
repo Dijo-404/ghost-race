@@ -2,7 +2,7 @@ import re
 from collections.abc import Callable
 from datetime import datetime
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Depends
@@ -12,6 +12,7 @@ from ghost.config import Settings, get_settings
 from ghost.errors import ApiError
 from ghost.hcs import HcsPublisher, get_publisher
 from ghost.refunds import (
+    TX_VALID_SECONDS,
     RefundHeld,
     RefundRow,
     Transferer,
@@ -61,23 +62,45 @@ def _check(body: RefundBody, cap: int) -> tuple[str, str]:
     return f"0.0.{int(account.group(1))}", str(tinybar)
 
 
-def _mirror_state(http: httpx.Client, mirror_url: str, tx_id: str) -> str:
-    url = f"{mirror_url.rstrip('/')}/api/v1/transactions/{tx_id_dashed(tx_id)}"
+def _mirror_json(http: httpx.Client, url: str) -> Any:
     try:
         response = http.get(url)
     except httpx.HTTPError as exc:
         raise ApiError(502, "UPSTREAM_UNAVAILABLE", "could not read the mirror node") from exc
     if response.status_code == 404:
-        return "absent"
+        return None
     if response.status_code != 200:
         raise ApiError(502, "UPSTREAM_UNAVAILABLE", "could not read the mirror node")
     try:
-        results = [item["result"] for item in response.json()["transactions"]]
-    except (ValueError, KeyError, TypeError) as exc:
+        return response.json()
+    except ValueError as exc:
+        raise ApiError(502, "UPSTREAM_UNAVAILABLE", "unreadable mirror node response") from exc
+
+
+def _mirror_state(http: httpx.Client, mirror_url: str, tx_id: str) -> str:
+    url = f"{mirror_url.rstrip('/')}/api/v1/transactions/{tx_id_dashed(tx_id)}"
+    data = _mirror_json(http, url)
+    if data is None:
+        return "absent"
+    try:
+        results = [item["result"] for item in data["transactions"]]
+    except (KeyError, TypeError) as exc:
         raise ApiError(502, "UPSTREAM_UNAVAILABLE", "unreadable mirror node response") from exc
     if "SUCCESS" in results:
         return "landed"
     return "failed" if results else "absent"
+
+
+def _mirror_past_validity(http: httpx.Client, mirror_url: str, tx_id: str) -> bool:
+    # Mirror ingest past the ID's validity proves an unseen ID can no longer land.
+    data = _mirror_json(http, f"{mirror_url.rstrip('/')}/api/v1/blocks?limit=1&order=desc")
+    try:
+        consensus_end = data["blocks"][0]["consensus_end"]
+        head = int(consensus_end.split(".")[0])
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+        raise ApiError(502, "UPSTREAM_UNAVAILABLE", "unreadable mirror node response") from exc
+    valid_start = int(tx_id.split("@")[1].split(".")[0])
+    return head > valid_start + TX_VALID_SECONDS
 
 
 def _send(vault: Vault, transferer: Transferer, row: RefundRow, tx_id: str) -> None:
@@ -99,6 +122,9 @@ def _pay(
 ) -> str:
     try:
         state = _mirror_state(http, mirror_url, row.tx_id)
+        expired = tx_expired(row.tx_id, clock())
+        if state == "absent" and expired and not _mirror_past_validity(http, mirror_url, row.tx_id):
+            raise ApiError(502, "UPSTREAM_UNAVAILABLE", "mirror node is behind the refund")
     except ApiError:
         vault.release_refund(row.round_id, row.account, row.tx_id)
         raise
@@ -106,7 +132,7 @@ def _pay(
         return row.tx_id
     tx_id = row.tx_id
     # A failed consensus burns its ID; an unseen ID past its validity cannot land any more.
-    if state == "failed" or tx_expired(tx_id, clock()):
+    if state == "failed" or (state == "absent" and expired):
         tx_id = transferer.new_tx_id()
         if not vault.replace_refund_tx_id(row.round_id, row.account, row.tx_id, tx_id):
             raise ApiError(
@@ -155,9 +181,14 @@ def refund(
     tx = row.tx
     if tx is None:
         tx = _pay(vault, transferer, http, settings.mirror_node_url, clock, row)
-        vault.complete_refund(row.round_id, row.account, tx)
 
     if row.ledger_seq is None:
-        seq = _publish_ledger(publisher, settings.topic_ledger, row, tx)
+        try:
+            seq = _publish_ledger(publisher, settings.topic_ledger, row, tx)
+        except ApiError:
+            # Unset tx lets the next call find the transfer on the mirror and skip the send.
+            vault.release_refund(row.round_id, row.account, tx)
+            raise
+        vault.complete_refund(row.round_id, row.account, tx)
         vault.set_refund_ledger(row.round_id, row.account, seq)
     return {"tx": tx}
