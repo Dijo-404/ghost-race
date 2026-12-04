@@ -269,11 +269,12 @@ describe('scorePoll', () => {
     await rounds.tick()
     expect(kv.get(`refund-needed:${ID}`)).toEqual({ reason: 'quote_unavailable' })
     expect(kv.has(`scored:${ID}`)).toBe(false)
-    expect(published).toEqual([])
+    // The same tick also voids older uncommitted rounds as ghost_paused, so only this round's messages count.
+    expect(published.filter((m) => m.type === 'result' && m.id === ID)).toEqual([])
 
     const h = harness([round()], [pick(1, 'UP'), pick(2, 'DOWN')], { kv, published })
     for (const seconds of [60, 70, 80, 90, 100]) await h.poll(at(seconds))
-    expect(published.filter((m) => m.type === 'result')).toEqual([
+    expect(published.filter((m) => m.type === 'result' && m.id === ID)).toEqual([
       { v: 1, type: 'result', id: ID, status: 'void', reason: 'quote_unavailable' },
     ])
     const settled = published.filter((m) => m.type === 'settle') as Array<{ player: string; outcome: string; refundTx: string }>
