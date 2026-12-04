@@ -1,5 +1,6 @@
 import { moveBps } from '@ghost/protocol/score'
 import { describe, expect, it, vi } from 'vitest'
+import { ApiError } from '../../lib/api'
 import type { Quote, Round, RoundState } from '../../lib/api.types'
 import { readRace } from './race'
 
@@ -86,5 +87,37 @@ describe('readRace', () => {
   it('surfaces a failed round read instead of inventing a view', async () => {
     const failing = { getRound: vi.fn(async () => Promise.reject(new Error('down'))), getPrices: vi.fn() }
     await expect(readRace('r', null, failing)).rejects.toThrow('down')
+  })
+
+  it('keeps the round view when the price history is down', async () => {
+    const down = new ApiError({ status: 503, code: 'UPSTREAM_UNAVAILABLE', message: 'Prices are down.', hint: 'Try again.', body: null })
+    const step = await readRace('r', null, { getRound: deps(round('racing')).getRound, getPrices: vi.fn(async () => Promise.reject(down)) })
+    if (step.kind !== 'view') throw new Error('expected a view')
+    expect(step.view.round.state).toBe('racing')
+    expect(step.view.move).toEqual([])
+    expect(step.error).toEqual({ message: 'Prices are down.', hint: 'Try again.' })
+    expect(step.poll).toBe(true)
+  })
+
+  it('names the price history when a non-API error hits the price read', async () => {
+    const step = await readRace('r', null, { getRound: deps(round('racing')).getRound, getPrices: vi.fn(async () => Promise.reject(new Error('socket'))) })
+    expect(step.kind === 'view' && step.error?.message).toBe('Could not load the price history.')
+  })
+
+  it('skips a malformed in-window sample and reports it', async () => {
+    const samples = [
+      { ts: '2026-12-05T10:50:15Z', price: '3419.3751' },
+      { ts: '2026-12-05T10:51:00Z', price: '1e3' },
+    ]
+    const step = await readRace('r', null, { getRound: deps(round('racing')).getRound, getPrices: vi.fn(async () => ({ pair: 'WETH/USDC', samples })) })
+    if (step.kind !== 'view') throw new Error('expected a view')
+    expect(step.view.move).toHaveLength(1)
+    expect(step.view.price).toHaveLength(1)
+    expect(step.error?.message).toBe('Some price samples were skipped.')
+  })
+
+  it('reports no error when every sample is usable', async () => {
+    const step = await readRace('r', null, deps(round('racing')))
+    expect(step.kind === 'view' && step.error).toBe(null)
   })
 })
