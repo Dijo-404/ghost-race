@@ -210,6 +210,12 @@ describe('GET /api/rounds/:id', () => {
     expect(res.body.result).toEqual({ status: 'void', reason: 'quote_unavailable' });
   });
 
+  it('returns a void result for a void reason set before scoring', async () => {
+    await upsertRound(db.pool, { id: ID, opens_at: OPEN, closes_at: CLOSE, void_reason: 'quote_unavailable' });
+    const res = await request(await app()).get(`/api/rounds/${ID}`);
+    expect(res.body.result).toEqual({ status: 'void', reason: 'quote_unavailable' });
+  });
+
   it('returns null result before scoring', async () => {
     await upsertRound(db.pool, { id: ID, opens_at: OPEN, closes_at: CLOSE });
     const res = await request(await app()).get(`/api/rounds/${ID}`);

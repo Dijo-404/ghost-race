@@ -77,8 +77,8 @@ function commitRef(ctx: Ctx, row: RoundsRow) {
 }
 
 function resultOf(ctx: Ctx, row: RoundsRow) {
+  if (row.void_reason !== null) return { status: 'void', reason: row.void_reason };
   if (row.result === null) return null;
-  if (row.result === 'void') return { status: 'void', reason: row.void_reason };
   const move = row.move_bps as number;
   const dir = row.ghost_dir as Dir;
   return {
