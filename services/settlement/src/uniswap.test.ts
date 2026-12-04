@@ -165,6 +165,17 @@ describe('quote', () => {
     expect(JSON.parse(String(first.init.body)).tokenIn).toBe('0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2')
   })
 
+  it('sends USDC as tokenIn and WETH as tokenOut for UP, and WETH in for DOWN by default', async () => {
+    const upOk = { quote: { quoteId: 'quote-2', input: { amount: '5000000' }, output: { amount: '1000000000000000' } } }
+    const { client, calls, t } = build([json(200, upOk), json(200, quoteOk)])
+    await t.settle(client.quote({ chainId: 11155111, direction: 'UP', amountIn: '5000000' }, { priority: 'score' }))
+    await t.settle(client.quote({ chainId: 11155111, direction: 'DOWN', amountIn: ONE_WETH }, { priority: 'score' }))
+    const up = JSON.parse(String((calls[0] as { init: RequestInit }).init.body))
+    const down = JSON.parse(String((calls[1] as { init: RequestInit }).init.body))
+    expect(up).toMatchObject({ tokenIn: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', tokenOut: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14', amount: '5000000' })
+    expect(down).toMatchObject({ tokenIn: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14', tokenOut: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238' })
+  })
+
   it('sends the swapper, classic protocols and BEST_PRICE the live API requires, and passes slippageTolerance through', async () => {
     const { client, calls, t } = build([json(200, quoteOk), json(200, quoteOk)])
     await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' }))

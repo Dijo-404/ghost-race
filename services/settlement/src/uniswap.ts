@@ -39,7 +39,8 @@ export type Json = Record<string, unknown>
 
 const QUOTE_SWAPPER = '0x000000000000000000000000000000000000dEaD'
 
-export type QuoteRequest = { chainId: number; amountIn: string; slippageTolerance?: number; permitAmount?: 'EXACT' }
+// DOWN sells WETH for USDC; UP buys WETH with USDC. amountIn is in the input token's base units.
+export type QuoteRequest = { chainId: number; direction?: 'UP' | 'DOWN'; amountIn: string; slippageTolerance?: number; permitAmount?: 'EXACT' }
 
 export type Quote = {
   quoteId: string
@@ -143,13 +144,14 @@ export function createUniswapClient(opts: ClientOptions): UniswapClient {
     })
   }
 
-  async function quote({ chainId, amountIn, slippageTolerance, permitAmount }: QuoteRequest, { priority }: { priority: Priority }): Promise<Quote> {
+  async function quote({ chainId, direction = 'DOWN', amountIn, slippageTolerance, permitAmount }: QuoteRequest, { priority }: { priority: Priority }): Promise<Quote> {
     const tokens = tokensFor(chainId)
     if (!AMOUNT.test(amountIn)) throw new Error('amountIn must be a positive integer string')
+    const [tokenIn, tokenOut] = direction === 'UP' ? [tokens.USDC, tokens.WETH] : [tokens.WETH, tokens.USDC]
     const body = {
-      tokenIn: tokens.WETH,
+      tokenIn,
       tokenInChainId: chainId,
-      tokenOut: tokens.USDC,
+      tokenOut,
       tokenOutChainId: chainId,
       amount: amountIn,
       type: 'EXACT_INPUT',

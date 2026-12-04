@@ -14,8 +14,9 @@ import { ring, type Ring } from '../prices.js'
 import { errorSummary, executeSwap, type Receipt, type SwapDeps, type TxRequest, type TypedPermit } from '../swap.js'
 import { createUniswapClient, type UniswapClient } from '../uniswap.js'
 
-// Sepolia WETH, as in uniswap.ts TOKENS[11155111].
+// Sepolia WETH and USDC, as in uniswap.ts TOKENS[11155111].
 const SEPOLIA_WETH = '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14' as Address
+const SEPOLIA_USDC = '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238' as Address
 const PRICE_FRESH_MS = 60_000
 
 // Latest mainnet sample from the last 60 s, or null: a stale price vetoes the swap rather than being guessed.
@@ -113,6 +114,7 @@ function liveDeps(): SwapDeps {
     waitForReceipt,
     chainId: config.SWAP_CHAIN_ID,
     weth: SEPOLIA_WETH,
+    usdc: SEPOLIA_USDC,
     now: () => clock().getTime(),
     referencePrice: () => referencePrice(clock().getTime()),
     enforce: async ({ sizeUsd, maxSlipBps }) =>
