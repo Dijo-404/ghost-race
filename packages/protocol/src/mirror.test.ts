@@ -130,17 +130,45 @@ describe('fetchTopicMessages', () => {
     expect(urls).toHaveLength(0)
   })
 
-  it('throws bad_response for a body that is not base64 JSON', async () => {
+  it('returns an undecodable payload as a skipped message, keeping its sequence', async () => {
     const page = { messages: [{ sequence_number: 1, consensus_timestamp: '1.000000001', message: '%%%' }], links: { next: null } }
+    const { fetch } = fakeFetch([{ status: 200, body: page }])
+    const [m] = await fetchTopicMessages(MIRROR, COMMITS, { fetch })
+    expect(m).toMatchObject({ sequence: 1, body: null })
+    expect(m?.bodyError).toBeTruthy()
+  })
+
+  it('returns base64 that is not JSON as a skipped message', async () => {
+    const message = Buffer.from('not json').toString('base64')
+    const page = { messages: [{ sequence_number: 1, consensus_timestamp: '1.000000001', message }], links: { next: null } }
+    const { fetch } = fakeFetch([{ status: 200, body: page }])
+    const [m] = await fetchTopicMessages(MIRROR, COMMITS, { fetch })
+    expect(m).toMatchObject({ sequence: 1, body: null })
+    expect(m?.bodyError).toBeTruthy()
+  })
+
+  it('keeps a garbage message in the middle of a page in order and still reads the rest', async () => {
+    const first = load<{ messages: unknown[] }>('commits-page-1.json').messages[0]
+    const last = load<{ messages: unknown[] }>('commits-page-2.json').messages[0]
+    const garbage = { sequence_number: 99, consensus_timestamp: '9.000000001', message: '%%%' }
+    const page = { messages: [first, garbage, last], links: { next: null } }
+    const { fetch } = fakeFetch([{ status: 200, body: page }])
+    const messages = await fetchTopicMessages(MIRROR, COMMITS, { fetch })
+    expect(messages.map((m) => m.sequence)).toEqual([1, 99, 2])
+    expect(messages.map((m) => m.bodyError === undefined)).toEqual([true, false, true])
+    expect((messages[2]?.body as { type: string }).type).toBe('reveal')
+  })
+
+  it('still fails the page on a malformed envelope', async () => {
+    const page = { messages: [{ sequence_number: 'one', consensus_timestamp: '1.000000001', message: '' }], links: { next: null } }
     const { fetch } = fakeFetch([{ status: 200, body: page }])
     await expect(fetchTopicMessages(MIRROR, COMMITS, { fetch })).rejects.toMatchObject({ kind: 'bad_response' })
   })
 
-  it('throws bad_response for base64 that is not JSON', async () => {
-    const message = Buffer.from('not json').toString('base64')
-    const page = { messages: [{ sequence_number: 1, consensus_timestamp: '1.000000001', message }], links: { next: null } }
-    const { fetch } = fakeFetch([{ status: 200, body: page }])
-    await expect(fetchTopicMessages(MIRROR, COMMITS, { fetch })).rejects.toMatchObject({ kind: 'bad_response' })
+  it('still fails the page on a transport error after a garbage message', async () => {
+    const page = { messages: [{ sequence_number: 1, consensus_timestamp: '1.000000001', message: '%%%' }], links: { next: '/api/v1/topics/0.0.5001/messages?x=1' } }
+    const { fetch } = fakeFetch([{ status: 200, body: page }, { status: 503 }])
+    await expect(fetchTopicMessages(MIRROR, COMMITS, { fetch })).rejects.toMatchObject({ kind: 'server' })
   })
 })
 
@@ -298,6 +326,16 @@ describe('buildVerifyInput', () => {
     expect(input.commits.map((c) => c.ref.sequence)).toEqual([1, 3])
     expect(input.reveal).toBeNull()
     expect(input.result).toBeNull()
+  })
+
+  it('never takes a skipped or unparseable message as evidence', () => {
+    const fixture = load<{ id: string; expected: { commits: { message: unknown }[] } }>('mirror-race.json')
+    const commit = fixture.expected.commits[0]?.message
+    const skipped: MirrorMessage = { topicId: COMMITS, sequence: 1, consensusTimestamp: '1.000000001', body: null, bodyError: 'x' }
+    const typedOnly: MirrorMessage = { topicId: COMMITS, sequence: 2, consensusTimestamp: '1.000000002', body: { type: 'commit', id: fixture.id } }
+    const real: MirrorMessage = { topicId: COMMITS, sequence: 3, consensusTimestamp: '1.000000003', body: commit }
+    const input = buildVerifyInput([skipped, typedOnly, real], [], fixture.id)
+    expect(input.commits.map((c) => c.ref.sequence)).toEqual([3])
   })
 
   it('ignores messages for other IDs and other types', () => {

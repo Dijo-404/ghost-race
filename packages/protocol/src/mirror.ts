@@ -1,4 +1,5 @@
 import type { CommitMessage, GameId, HcsRef, QuoteMessage, ResultMessage, RevealMessage } from './types.js'
+import { parseMessage } from './messages.js'
 import type { ConsensusMessage, VerifyInput } from './verify.js'
 
 export interface MirrorMessage {
@@ -6,6 +7,8 @@ export interface MirrorMessage {
   consensusTimestamp: string
   topicId: string
   body: unknown
+  // Set when the payload is not base64 JSON; body is null then and the message is never evidence.
+  bodyError?: string
 }
 
 export type MirrorErrorKind = 'not_found' | 'server' | 'network' | 'bad_response'
@@ -143,7 +146,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 export function buildVerifyInput(commits: MirrorMessage[], rounds: MirrorMessage[], id: string): VerifyInput {
   const pick = <T>(list: MirrorMessage[], type: string): ConsensusMessage<T>[] =>
-    list.filter((m) => isBody(m, type, id)).map((m) => ({ message: m.body as T, ref: refOf(m) }))
+    list.filter((m) => isEvidence(m, type, id)).map((m) => ({ message: m.body as T, ref: refOf(m) }))
   const commitList = pick<CommitMessage>(commits, 'commit')
   return {
     id: id as GameId,
@@ -160,9 +163,10 @@ function base(mirrorUrl: string): string {
   return mirrorUrl.replace(/\/+$/, '')
 }
 
-function isBody(m: MirrorMessage, type: string, id: string): boolean {
+function isEvidence(m: MirrorMessage, type: string, id: string): boolean {
+  if (m.bodyError !== undefined) return false
   const b = m.body as { type?: unknown; id?: unknown } | null
-  return b?.type === type && b.id === id
+  return b?.type === type && b.id === id && parseMessage(new TextEncoder().encode(JSON.stringify(m.body))).ok
 }
 
 function refOf(m: MirrorMessage): HcsRef {
@@ -216,14 +220,14 @@ function toMessage(raw: unknown, topicId: string): MirrorMessage {
   if (typeof r?.sequence_number !== 'number' || typeof r.consensus_timestamp !== 'string' || typeof r.message !== 'string') {
     throw new MirrorError('bad_response', 'message has an unexpected shape')
   }
-  return { sequence: r.sequence_number, consensusTimestamp: r.consensus_timestamp, topicId, body: decodeBody(r.message) }
+  return { sequence: r.sequence_number, consensusTimestamp: r.consensus_timestamp, topicId, ...decodeBody(r.message) }
 }
 
-function decodeBody(b64: string): unknown {
+function decodeBody(b64: string): Pick<MirrorMessage, 'body' | 'bodyError'> {
   try {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    return { body: JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
   } catch {
-    throw new MirrorError('bad_response', 'message is not base64-encoded JSON')
+    return { body: null, bodyError: 'message is not base64-encoded JSON' }
   }
 }
