@@ -137,6 +137,18 @@ describe('POST /rounds/:id/pick', () => {
     expect(await rows()).toEqual([{ payment_tx: PAYMENT, hcs_seq: null, outcome: null }]);
   });
 
+  it('records the paying account, not a body player that differs from it', async () => {
+    const other: RequestHandler = (req, res, next) => {
+      res.locals.payment = { id: PAYMENT, payer: '0.0.999999', amountTinybar: '50000000', mode: 'x402' };
+      next();
+    };
+    const res = await request(appWith(other)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(200);
+    expect(res.body.pick.player).toBe('0.0.999999');
+    const { rows: stored } = await db.pool.query<{ player_account: string }>('select player_account from picks');
+    expect(stored).toEqual([{ player_account: '0.0.999999' }]);
+  });
+
   it('returns 409 PAYMENT_REPLAYED when the same payment is sent twice', async () => {
     const first = await post(ID, { choice: 'UP', player: '0.0.123456' });
     expect(first.status).toBe(200);

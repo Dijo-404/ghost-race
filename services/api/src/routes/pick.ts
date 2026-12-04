@@ -66,9 +66,11 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
       const round = res.locals.round as RoundsRow;
       const { choice, player } = res.locals.pick as { choice: 'UP' | 'DOWN'; player: string };
       const payment = res.locals.payment as { id: string; payer: string | null };
+      // The facilitator's payer is the account that paid; the body value is only a fallback when it is missing.
+      const account = payment.payer ?? player;
       const now = clock();
       const late = windowError(round.opens_at, now);
-      const pick = { round_id: round.id, player_account: player, choice, payment_tx: payment.id, paid_at: now.toISOString() };
+      const pick = { round_id: round.id, player_account: account, choice, payment_tx: payment.id, paid_at: now.toISOString() };
 
       if (late) {
         console.error(JSON.stringify({ event: 'late_payment', round_id: round.id, payment_tx: payment.id, payer: payment.payer }));
@@ -77,7 +79,7 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
       }
 
       await save(ctx.pool(), pick);
-      res.json({ pick: { id: round.id, player, choice, paymentTx: payment.id } });
+      res.json({ pick: { id: round.id, player: account, choice, paymentTx: payment.id } });
     },
   );
 
