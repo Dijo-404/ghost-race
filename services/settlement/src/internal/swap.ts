@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { createPublicClient, createWalletClient, http, type Address, type Hex } from 'viem'
+import { createPublicClient, createWalletClient, http, type Address, type Hex, type Transport } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { sepolia } from 'viem/chains'
 import { z } from 'zod'
@@ -10,7 +10,7 @@ import { createHcsPublisher } from '../hcs.js'
 import { recordGas } from '../ledger.js'
 import { createLogger } from '../log.js'
 import { ring } from '../prices.js'
-import { executeSwap, type SwapDeps } from '../swap.js'
+import { executeSwap, type Receipt, type SwapDeps, type TxRequest, type TypedPermit } from '../swap.js'
 import { sharedClient } from '../uniswap.js'
 
 // Sepolia WETH, as in uniswap.ts TOKENS[11155111].
@@ -46,27 +46,38 @@ export function createSwapRouter(getDeps: () => SwapDeps): Router {
 
 let live: SwapDeps | undefined
 
+export function buildWallet(key: Hex, chainId: number, transport: Transport) {
+  if (chainId !== sepolia.id) throw new Error(`SWAP_CHAIN_ID ${chainId} has no chain config`)
+  const account = privateKeyToAccount(key)
+  const wallet = createWalletClient({ account, chain: sepolia, transport })
+  const publicClient = createPublicClient({ chain: sepolia, transport })
+  return {
+    wallet: {
+      address: account.address,
+      sendTransaction: (tx: TxRequest) => wallet.sendTransaction({ to: tx.to, data: tx.data, value: tx.value }),
+      signTypedData: (permit: TypedPermit) => wallet.signTypedData({ account, ...permit }),
+    },
+    waitForReceipt: async (hash: Hex, timeoutMs: number): Promise<Receipt> => {
+      const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: timeoutMs })
+      return { status: receipt.status, gasUsed: receipt.gasUsed, effectiveGasPrice: receipt.effectiveGasPrice }
+    },
+  }
+}
+
 // Built on the first request, not at import: the loader imports this module before config is needed.
 function liveDeps(): SwapDeps {
   if (live) return live
   const ctx = createContext(loadConfig())
   const { config, clock } = ctx
-  if (config.SWAP_CHAIN_ID !== sepolia.id) throw new Error(`SWAP_CHAIN_ID ${config.SWAP_CHAIN_ID} has no chain config`)
-  const account = privateKeyToAccount(config.GHOST_EVM_KEY as Hex)
-  const transport = http(config.SEPOLIA_RPC_URL)
-  const wallet = createWalletClient({ account, chain: sepolia, transport })
-  const publicClient = createPublicClient({ chain: sepolia, transport })
+  const { wallet, waitForReceipt } = buildWallet(config.GHOST_EVM_KEY as Hex, config.SWAP_CHAIN_ID, http(config.SEPOLIA_RPC_URL))
   const hcs = createHcsPublisher(config)
   live = {
     uniswap: sharedClient(ctx),
-    wallet: {
-      address: account.address,
-      sendTransaction: (tx) => wallet.sendTransaction({ to: tx.to, data: tx.data, value: tx.value }),
-      signTypedData: (permit) => wallet.signTypedData({ account, ...permit }),
-    },
-    waitForReceipt: (hash) => publicClient.waitForTransactionReceipt({ hash }),
+    wallet,
+    waitForReceipt,
     chainId: config.SWAP_CHAIN_ID,
     weth: SEPOLIA_WETH,
+    now: () => clock().getTime(),
     latestPriceUsd: () => {
       const last = ring.since(clock().getTime() - PRICE_FRESH_MS).at(-1)
       return last ? Number(last.price) : null

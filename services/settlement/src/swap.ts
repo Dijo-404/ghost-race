@@ -23,9 +23,10 @@ export type SwapDeps = {
     sendTransaction: (tx: TxRequest) => Promise<Hex>
     signTypedData: (permit: TypedPermit) => Promise<Hex>
   }
-  waitForReceipt: (hash: Hex) => Promise<Receipt>
+  waitForReceipt: (hash: Hex, timeoutMs: number) => Promise<Receipt>
   chainId: number
   weth: Address
+  now: () => number
   latestPriceUsd: () => number | null
   enforce: (req: { roundId: string; sizeUsd: number; maxSlipBps: number }) => Promise<Check>
   addDailySpend: (sizeUsd: number) => Promise<void>
@@ -33,6 +34,14 @@ export type SwapDeps = {
   recordGas: (event: { roundId: string; amountWei: string; tx: Hex }) => Promise<unknown>
   log: Logger
 }
+
+// Uniswap Universal Router per chain. Settlement only sends to these addresses.
+export const ROUTERS: Record<number, Address> = {
+  11155111: '0x3A9D48AB9751398BbFa63ad67599Bb04e4BdF98b',
+}
+
+// The ghost gives up after 60 s; the executor returns before that, so the hash reaches the reveal.
+const DEADLINE_MS = 40_000
 
 // Failure before any broadcast; the code is the route error string.
 class Stop extends Error {
@@ -50,16 +59,28 @@ const txJson = z.looseObject({
     .string()
     .regex(/^(0x[0-9a-fA-F]+|\d+)$/)
     .optional(),
+  chainId: z.number().int().optional(),
 })
 const permitJson = z.looseObject({
   domain: z.record(z.string(), z.unknown()),
   types: z.record(z.string(), z.array(z.looseObject({ name: z.string(), type: z.string() }))),
   values: z.record(z.string(), z.unknown()),
 })
+const slippageJson = z.object({ quote: z.object({ slippage: z.number() }) })
 
-function toTx(raw: unknown): TxRequest {
-  const tx = txJson.parse(raw)
-  return { to: tx.to as Address, data: tx.data as Hex, value: BigInt(tx.value ?? 0) }
+// Only a plain call to `to`, with no ETH value and calldata, on the expected chain.
+function toTx(raw: unknown, to: Address, stop: string, chainId: number): TxRequest {
+  const parsed = txJson.safeParse(raw)
+  if (!parsed.success) throw new Stop(stop)
+  const tx = parsed.data
+  const value = BigInt(tx.value ?? 0)
+  const ok =
+    tx.to.toLowerCase() === to.toLowerCase() &&
+    value === 0n &&
+    tx.data.length > 2 &&
+    (tx.chainId === undefined || tx.chainId === chainId)
+  if (!ok) throw new Stop(stop)
+  return { to, data: tx.data as Hex, value }
 }
 
 // The primary type is the one no other struct references.
@@ -79,9 +100,13 @@ function wethAmount(sizeUsd: number, priceUsd: number): string {
 export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<SwapResult> {
   if (req.dir === 'FLAT') return { swapTx: null, error: 'flat_no_trade', vetoed: false }
   const { roundId, sizeUsd, maxSlipBps } = req
+  const deadline = deps.now() + DEADLINE_MS
+  const left = () => deadline - deps.now()
   let spent = false
-  // Set from broadcast until the receipt lands: an unknown outcome reports this hash.
-  let inFlight: Hex | null = null
+  // Any broadcast, approval included: a failure after it is an unknown outcome, not a route error.
+  let broadcasted = false
+  // Only the swap hash is reported; an approval hash is never returned as the swap.
+  let swapHash: Hex | null = null
 
   const ledger = async (label: string, write: () => Promise<unknown>): Promise<void> => {
     try {
@@ -91,23 +116,24 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     }
   }
 
-  const broadcast = async (tx: TxRequest, stop: string): Promise<{ hash: Hex; receipt: Receipt }> => {
+  const broadcast = async (tx: TxRequest, stop: string, isSwap: boolean): Promise<{ hash: Hex; receipt: Receipt }> => {
+    if (left() <= 0) throw new Stop('quote_failed')
     let hash: Hex
     try {
       hash = await deps.wallet.sendTransaction(tx)
     } catch {
       throw new Stop(stop)
     }
-    inFlight = hash
+    broadcasted = true
+    if (isSwap) swapHash = hash
     if (!spent) {
       spent = true
       await deps.addDailySpend(sizeUsd)
     }
-    const receipt = await deps.waitForReceipt(hash)
+    const receipt = await deps.waitForReceipt(hash, left())
     await ledger('gas', () =>
       deps.recordGas({ roundId, amountWei: (receipt.gasUsed * receipt.effectiveGasPrice).toString(), tx: hash }),
     )
-    inFlight = null
     return { hash, receipt }
   }
 
@@ -118,13 +144,18 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       return { swapTx: null, error: check.reason, vetoed: true }
     }
 
+    // shortcut: #18's client quotes WETH->USDC only, so UP (USDC->WETH) has no route; upgrade when #18 adds a direction or tokenIn field.
+    if (req.dir === 'UP') throw new Stop('no_route')
+    const router = ROUTERS[deps.chainId]
+    if (!router) throw new Stop('chain_mismatch')
+
     const price = deps.latestPriceUsd()
     if (price === null || !(price > 0)) throw new Stop('quote_failed')
     const amountIn = wethAmount(sizeUsd, price)
 
     let approval: unknown
     try {
-      const res = z.object({ approval: txJson.nullable().optional() }).parse(
+      const res = z.object({ approval: z.unknown().nullable().optional() }).parse(
         await deps.uniswap.checkApproval({
           walletAddress: deps.wallet.address,
           token: deps.weth,
@@ -137,7 +168,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       throw new Stop('approval_failed')
     }
     if (approval) {
-      const { receipt } = await broadcast(toTx(approval), 'approval_failed')
+      const { receipt } = await broadcast(toTx(approval, deps.weth, 'approval_failed', deps.chainId), 'approval_failed', false)
       if (receipt.status === 'reverted') return { swapTx: null, error: 'approval_failed', vetoed: false }
     }
 
@@ -149,6 +180,13 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       throw new Stop(noRoute ? 'no_route' : 'quote_failed')
     }
     if (quote.chainId !== deps.chainId) return { swapTx: null, error: 'chain_mismatch', vetoed: false }
+
+    // shortcut: quote slippage is checked after the quote, not sent as slippageTolerance; send it once #18 has the field.
+    const slippage = slippageJson.safeParse(quote.raw)
+    if (!slippage.success || slippage.data.quote.slippage > maxSlipBps / 100) {
+      await ledger('veto', () => deps.recordVeto({ reason: 'slippage_too_high', sizeUsd, roundId }))
+      return { swapTx: null, error: 'slippage_too_high', vetoed: true }
+    }
 
     let signature: Hex | undefined
     let permitData: Json | undefined
@@ -162,19 +200,21 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       }
     }
 
-    let tx: TxRequest
+    let built: Json
     try {
-      const built = await deps.uniswap.swap({ quote: quote.raw.quote as Json, signature, permitData })
-      tx = toTx(built.swap)
+      built = await deps.uniswap.swap({ quote: quote.raw.quote as Json, signature, permitData })
     } catch {
       throw new Stop('quote_failed')
     }
-    const { hash, receipt } = await broadcast(tx, 'sign_failed')
+    const tx = toTx(built.swap, router, 'quote_failed', deps.chainId)
+    const { hash, receipt } = await broadcast(tx, 'sign_failed', true)
     if (receipt.status === 'reverted') return { swapTx: null, error: 'reverted', vetoed: false }
     return { swapTx: hash, error: null, vetoed: false }
   } catch (err) {
     deps.log.error('swap stopped', { roundId, error: String(err) })
-    if (inFlight) return { swapTx: inFlight, error: 'swap_outcome_unknown', vetoed: false }
-    return { swapTx: null, error: err instanceof Stop ? err.code : 'sign_failed', vetoed: false }
+    if (swapHash) return { swapTx: swapHash, error: 'swap_outcome_unknown', vetoed: false }
+    if (err instanceof Stop) return { swapTx: null, error: err.code, vetoed: false }
+    if (broadcasted) return { swapTx: null, error: 'swap_outcome_unknown', vetoed: false }
+    return { swapTx: null, error: 'sign_failed', vetoed: false }
   }
 }
