@@ -1,5 +1,4 @@
-import type { Address, Hex } from 'viem'
-import { custom } from 'viem'
+import { InsufficientFundsError, NonceTooLowError, custom, keccak256, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
@@ -13,8 +12,8 @@ const WALLET = '0x1111111111111111111111111111111111111111' as Address
 const WETH = '0x2222222222222222222222222222222222222222' as Address
 const ROUTER = ROUTERS[11155111]!
 const OTHER = '0x3333333333333333333333333333333333333333' as Address
-const HASH = ('0x' + 'ab'.repeat(32)) as Hex
-const APPROVE_HASH = ('0x' + 'cd'.repeat(32)) as Hex
+const RAW = ('0x02' + 'ee'.repeat(40)) as Hex
+const HASH = keccak256(RAW)
 const KEY = ('0x' + '42'.repeat(32)) as Hex
 const ROUND = 'r-2026-12-05T10:05Z'
 const SIZE = 5
@@ -47,7 +46,8 @@ function makeDeps(over: Partial<SwapDeps> = {}) {
     },
     wallet: {
       address: WALLET,
-      sendTransaction: vi.fn(async () => HASH),
+      signTransaction: vi.fn(async () => RAW),
+      sendRawTransaction: vi.fn(async () => HASH),
       signTypedData: vi.fn(async () => ('0x' + '11'.repeat(65)) as Hex),
     },
     waitForReceipt: vi.fn(async (): Promise<Receipt> => ({ status: 'success', gasUsed: 100_000n, effectiveGasPrice: 2n })),
@@ -74,7 +74,7 @@ describe('executeSwap', () => {
     expect(out).toEqual({ swapTx: null, error: 'flat_no_trade', vetoed: false })
     expect(deps.uniswap.checkApproval).not.toHaveBeenCalled()
     expect(deps.uniswap.quote).not.toHaveBeenCalled()
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it.each(['paused', 'over_swap_cap', 'over_daily_cap'] as const)(
@@ -85,19 +85,19 @@ describe('executeSwap', () => {
       expect(out).toEqual({ swapTx: null, error: reason, vetoed: true })
       expect(deps.recordVeto).toHaveBeenCalledWith({ reason, sizeUsd: SIZE, roundId: ROUND })
       expect(deps.uniswap.quote).not.toHaveBeenCalled()
-      expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
       expect(deps.addDailySpend).not.toHaveBeenCalled()
     },
   )
 
-  it('returns no_route for UP without any approval, quote or send', async () => {
+  it('returns direction_unsupported for UP without any approval, quote or send', async () => {
     const deps = makeDeps()
     const out = await executeSwap(deps, { ...REQ, dir: 'UP' })
-    expect(out).toEqual({ swapTx: null, error: 'no_route', vetoed: false })
+    expect(out).toEqual({ swapTx: null, error: 'direction_unsupported', vetoed: false })
     expect(deps.enforce).toHaveBeenCalledTimes(1)
     expect(deps.uniswap.checkApproval).not.toHaveBeenCalled()
     expect(deps.uniswap.quote).not.toHaveBeenCalled()
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it('still vetoes UP when a guardrail breaches', async () => {
@@ -110,21 +110,29 @@ describe('executeSwap', () => {
     vi.mocked(deps.uniswap.quote).mockRejectedValueOnce(new UniswapError('NO_ROUTE', 'HTTP 404'))
     const out = await executeSwap(deps, REQ)
     expect(out).toEqual({ swapTx: null, error: 'no_route', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it('returns quote_failed for other quote errors', async () => {
     const deps = makeDeps()
     vi.mocked(deps.uniswap.quote).mockRejectedValueOnce(new UniswapError('UPSTREAM', 'HTTP 503'))
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'quote_failed', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it('returns chain_mismatch when the quote is for another chain', async () => {
     const deps = makeDeps()
     vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor(1))
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'chain_mismatch', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+  })
+
+  it('never sends a swap built for another signer', async () => {
+    const deps = makeDeps()
+    vi.mocked(deps.uniswap.swap).mockResolvedValueOnce({ swap: { ...swapTx, from: OTHER } })
+    expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'quote_failed', vetoed: false })
+    expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it('reports reverted with null hash, raises spend once and records gas once', async () => {
@@ -143,7 +151,7 @@ describe('executeSwap', () => {
     const deps = makeDeps()
     const out = await executeSwap(deps, REQ)
     expect(out).toEqual({ swapTx: HASH, error: null, vetoed: false })
-    expect(deps.wallet.sendTransaction).toHaveBeenCalledTimes(1)
+    expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(1)
     expect(deps.addDailySpend).toHaveBeenCalledTimes(1)
     expect(deps.recordGas).toHaveBeenCalledTimes(1)
   })
@@ -167,10 +175,9 @@ describe('executeSwap', () => {
       waitForReceipt: vi.fn(async (): Promise<Receipt> => ({ status: 'reverted', gasUsed: 50_000n, effectiveGasPrice: 1n })),
     })
     vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: approvalTx })
-    vi.mocked(deps.wallet.sendTransaction).mockResolvedValueOnce(APPROVE_HASH)
     const out = await executeSwap(deps, REQ)
     expect(out).toEqual({ swapTx: null, error: 'approval_failed', vetoed: false })
-    expect(deps.wallet.sendTransaction).toHaveBeenCalledTimes(1)
+    expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(1)
     expect(deps.uniswap.quote).not.toHaveBeenCalled()
   })
 
@@ -179,18 +186,17 @@ describe('executeSwap', () => {
       waitForReceipt: vi.fn(async () => Promise.reject(new Error('rpc timeout'))),
     })
     vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: approvalTx })
-    vi.mocked(deps.wallet.sendTransaction).mockResolvedValueOnce(APPROVE_HASH)
     const out = await executeSwap(deps, REQ)
     expect(out).toEqual({ swapTx: null, error: 'swap_outcome_unknown', vetoed: false })
     expect(deps.uniswap.quote).not.toHaveBeenCalled()
-    expect(deps.wallet.sendTransaction).toHaveBeenCalledTimes(1)
+    expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(1)
   })
 
   it('returns approval_failed without a send when checkApproval throws', async () => {
     const deps = makeDeps()
     vi.mocked(deps.uniswap.checkApproval).mockRejectedValueOnce(new Error('boom'))
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'approval_failed', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -202,7 +208,7 @@ describe('executeSwap', () => {
     const deps = makeDeps()
     vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: tx })
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'approval_failed', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -214,7 +220,7 @@ describe('executeSwap', () => {
     const deps = makeDeps()
     vi.mocked(deps.uniswap.swap).mockResolvedValueOnce({ swap: tx })
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'quote_failed', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
     expect(deps.addDailySpend).not.toHaveBeenCalled()
   })
 
@@ -226,7 +232,7 @@ describe('executeSwap', () => {
     vi.mocked(deps.uniswap.quote).mockResolvedValueOnce({ ...quote, raw: { ...quote.raw, ...raw } })
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'slippage_too_high', vetoed: true })
     expect(deps.recordVeto).toHaveBeenCalledWith({ reason: 'slippage_too_high', sizeUsd: SIZE, roundId: ROUND })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it('accepts slippage equal to maxSlipBps / 100', async () => {
@@ -244,9 +250,8 @@ describe('executeSwap', () => {
       }),
     })
     vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: approvalTx })
-    vi.mocked(deps.wallet.sendTransaction).mockResolvedValueOnce(APPROVE_HASH)
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'quote_failed', vetoed: false })
-    expect(deps.wallet.sendTransaction).toHaveBeenCalledTimes(1)
+    expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(1)
   })
 
   it('signs permit data and passes the signature to swap', async () => {
@@ -283,31 +288,65 @@ describe('executeSwap', () => {
     const deps = makeDeps({
       wallet: {
         address: WALLET,
-        sendTransaction: vi.fn(async () => HASH),
+        signTransaction: vi.fn(async () => RAW),
+        sendRawTransaction: vi.fn(async () => HASH),
         signTypedData: vi.fn(async () => Promise.reject(new Error('user rejected'))),
       },
     })
     vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor(11155111, { permitData }))
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'sign_failed', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
-  it('returns sign_failed with no spend when the send is rejected before broadcast', async () => {
+  it('returns sign_failed with no spend and no send when signing the transaction throws', async () => {
     const deps = makeDeps({
       wallet: {
         address: WALLET,
-        sendTransaction: vi.fn(async () => Promise.reject(new Error('nonce too low'))),
+        signTransaction: vi.fn(async () => Promise.reject(new Error('no gas estimate'))),
+        sendRawTransaction: vi.fn(async () => HASH),
         signTypedData: vi.fn(),
       },
     })
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'sign_failed', vetoed: false })
     expect(deps.addDailySpend).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
+
+  it('reports the hash as unknown and keeps the spend when the send times out', async () => {
+    const deps = makeDeps({
+      wallet: {
+        address: WALLET,
+        signTransaction: vi.fn(async () => RAW),
+        sendRawTransaction: vi.fn(async () => Promise.reject(new Error('socket timeout'))),
+        signTypedData: vi.fn(),
+      },
+    })
+    expect(await executeSwap(deps, REQ)).toEqual({ swapTx: HASH, error: 'swap_outcome_unknown', vetoed: false })
+    expect(deps.addDailySpend).toHaveBeenCalledTimes(1)
+    expect(deps.waitForReceipt).not.toHaveBeenCalled()
+  })
+
+  it.each([new NonceTooLowError(), new InsufficientFundsError()])(
+    'returns broadcast_rejected with no hash when the node rejects the raw tx (%s)',
+    async (rejection) => {
+      const deps = makeDeps({
+        wallet: {
+          address: WALLET,
+          signTransaction: vi.fn(async () => RAW),
+          sendRawTransaction: vi.fn(async () => Promise.reject(rejection)),
+          signTypedData: vi.fn(),
+        },
+      })
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'broadcast_rejected', vetoed: false })
+      expect(deps.waitForReceipt).not.toHaveBeenCalled()
+      expect(deps.recordGas).not.toHaveBeenCalled()
+    },
+  )
 
   it('returns sign_failed and sends nothing when the guard check throws', async () => {
     const deps = makeDeps({ enforce: vi.fn(async () => Promise.reject(new Error('db down'))) })
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'sign_failed', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it('returns quote_failed and never quotes when no fresh price is known', async () => {
@@ -393,11 +432,14 @@ describe('buildWallet', () => {
     expect(() => buildWallet(KEY, 1, fakeRpc().transport)).toThrow('SWAP_CHAIN_ID 1 has no chain config')
   })
 
-  it('broadcasts the signed transaction and returns its hash', async () => {
+  it('signs locally and only sends the raw transaction when asked', async () => {
     const rpc = fakeRpc()
     const { wallet } = buildWallet(KEY, 11155111, rpc.transport)
     expect(wallet.address).toBe(privateKeyToAccount(KEY).address)
-    expect(await wallet.sendTransaction({ to: ROUTER, data: '0xdead', value: 0n })).toBe(HASH)
+    const raw = await wallet.signTransaction({ to: ROUTER, data: '0xdead', value: 0n })
+    expect(raw).toMatch(/^0x02/)
+    expect(rpc.calls).not.toContain('eth_sendRawTransaction')
+    await wallet.sendRawTransaction(raw)
     expect(rpc.calls).toContain('eth_sendRawTransaction')
   })
 
@@ -471,15 +513,15 @@ describe('POST /internal/swap', () => {
     const res = await send(deps, REQ)
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ swapTx: null, error: 'paused', vetoed: true })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
-  it('answers 200 no_route for UP', async () => {
+  it('answers 200 direction_unsupported for UP', async () => {
     const deps = makeDeps()
     const res = await send(deps, { ...REQ, dir: 'UP' })
     expect(res.status).toBe(200)
-    expect(res.body).toEqual({ swapTx: null, error: 'no_route', vetoed: false })
-    expect(deps.wallet.sendTransaction).not.toHaveBeenCalled()
+    expect(res.body).toEqual({ swapTx: null, error: 'direction_unsupported', vetoed: false })
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it('never answers 500 when the Uniswap client throws a non-Uniswap error', async () => {

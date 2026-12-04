@@ -1,4 +1,4 @@
-import type { Address, Hex } from 'viem'
+import { BaseError, InsufficientFundsError, NonceTooLowError, keccak256, type Address, type Hex } from 'viem'
 import { z } from 'zod'
 import type { Check } from './guardrails.js'
 import type { Logger } from './log.js'
@@ -20,7 +20,8 @@ export type SwapDeps = {
   uniswap: UniswapClient
   wallet: {
     address: Address
-    sendTransaction: (tx: TxRequest) => Promise<Hex>
+    signTransaction: (tx: TxRequest) => Promise<Hex>
+    sendRawTransaction: (raw: Hex) => Promise<unknown>
     signTypedData: (permit: TypedPermit) => Promise<Hex>
   }
   waitForReceipt: (hash: Hex, timeoutMs: number) => Promise<Receipt>
@@ -53,6 +54,7 @@ class Stop extends Error {
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/
 const HEX = /^0x[0-9a-fA-F]*$/
 const txJson = z.looseObject({
+  from: z.string().regex(ADDRESS).optional(),
   to: z.string().regex(ADDRESS),
   data: z.string().regex(HEX),
   value: z
@@ -68,14 +70,15 @@ const permitJson = z.looseObject({
 })
 const slippageJson = z.object({ quote: z.object({ slippage: z.number() }) })
 
-// Only a plain call to `to`, with no ETH value and calldata, on the expected chain.
-function toTx(raw: unknown, to: Address, stop: string, chainId: number): TxRequest {
+// Only a plain call to `to`, with no ETH value and calldata, on the expected chain, signed by `from`.
+function toTx(raw: unknown, to: Address, from: Address, stop: string, chainId: number): TxRequest {
   const parsed = txJson.safeParse(raw)
   if (!parsed.success) throw new Stop(stop)
   const tx = parsed.data
   const value = BigInt(tx.value ?? 0)
   const ok =
     tx.to.toLowerCase() === to.toLowerCase() &&
+    (tx.from === undefined || tx.from.toLowerCase() === from.toLowerCase()) &&
     value === 0n &&
     tx.data.length > 2 &&
     (tx.chainId === undefined || tx.chainId === chainId)
@@ -91,6 +94,11 @@ function toPermit(raw: unknown): TypedPermit {
   const roots = names.filter((name) => !referenced.has(name))
   if (roots.length !== 1) throw new Error('permit data has no single primary type')
   return { domain: permit.domain, types: permit.types, primaryType: roots[0]!, message: permit.values }
+}
+
+// A node rejection means the tx never entered the pool; a timeout or drop does not.
+function nodeRejected(err: unknown): boolean {
+  return err instanceof BaseError && err.walk((e) => e instanceof NonceTooLowError || e instanceof InsufficientFundsError) !== null
 }
 
 function wethAmount(sizeUsd: number, priceUsd: number): string {
@@ -118,18 +126,27 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
 
   const broadcast = async (tx: TxRequest, stop: string, isSwap: boolean): Promise<{ hash: Hex; receipt: Receipt }> => {
     if (left() <= 0) throw new Stop('quote_failed')
-    let hash: Hex
+    let raw: Hex
     try {
-      hash = await deps.wallet.sendTransaction(tx)
+      raw = await deps.wallet.signTransaction(tx)
     } catch {
       throw new Stop(stop)
     }
-    broadcasted = true
-    if (isSwap) swapHash = hash
+    const hash = keccak256(raw)
+    // Counted before the send, so a send that times out after the node took the tx is still counted.
     if (!spent) {
       spent = true
       await deps.addDailySpend(sizeUsd)
     }
+    broadcasted = true
+    try {
+      await deps.wallet.sendRawTransaction(raw)
+    } catch (err) {
+      if (nodeRejected(err)) throw new Stop(isSwap ? 'broadcast_rejected' : 'approval_failed')
+      if (isSwap) swapHash = hash
+      throw err
+    }
+    if (isSwap) swapHash = hash
     const receipt = await deps.waitForReceipt(hash, left())
     await ledger('gas', () =>
       deps.recordGas({ roundId, amountWei: (receipt.gasUsed * receipt.effectiveGasPrice).toString(), tx: hash }),
@@ -144,8 +161,8 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       return { swapTx: null, error: check.reason, vetoed: true }
     }
 
-    // shortcut: #18's client quotes WETH->USDC only, so UP (USDC->WETH) has no route; upgrade when #18 adds a direction or tokenIn field.
-    if (req.dir === 'UP') throw new Stop('no_route')
+    // shortcut: #18's client quotes WETH->USDC only, so UP (USDC->WETH) cannot be quoted; upgrade when #18 adds a tokenIn or direction field.
+    if (req.dir === 'UP') throw new Stop('direction_unsupported')
     const router = ROUTERS[deps.chainId]
     if (!router) throw new Stop('chain_mismatch')
 
@@ -168,7 +185,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       throw new Stop('approval_failed')
     }
     if (approval) {
-      const { receipt } = await broadcast(toTx(approval, deps.weth, 'approval_failed', deps.chainId), 'approval_failed', false)
+      const { receipt } = await broadcast(toTx(approval, deps.weth, deps.wallet.address, 'approval_failed', deps.chainId), 'approval_failed', false)
       if (receipt.status === 'reverted') return { swapTx: null, error: 'approval_failed', vetoed: false }
     }
 
@@ -206,7 +223,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     } catch {
       throw new Stop('quote_failed')
     }
-    const tx = toTx(built.swap, router, 'quote_failed', deps.chainId)
+    const tx = toTx(built.swap, router, deps.wallet.address, 'quote_failed', deps.chainId)
     const { hash, receipt } = await broadcast(tx, 'sign_failed', true)
     if (receipt.status === 'reverted') return { swapTx: null, error: 'reverted', vetoed: false }
     return { swapTx: hash, error: null, vetoed: false }

@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { createPublicClient, createWalletClient, http, type Address, type Hex, type Transport } from 'viem'
+import { createPublicClient, createWalletClient, http, type Address, type Hex, type Transport, type TransactionSerializable } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { sepolia } from 'viem/chains'
 import { z } from 'zod'
@@ -54,7 +54,11 @@ export function buildWallet(key: Hex, chainId: number, transport: Transport) {
   return {
     wallet: {
       address: account.address,
-      sendTransaction: (tx: TxRequest) => wallet.sendTransaction({ to: tx.to, data: tx.data, value: tx.value }),
+      signTransaction: async (tx: TxRequest): Promise<Hex> => {
+        const request = await wallet.prepareTransactionRequest({ account, to: tx.to, data: tx.data, value: tx.value })
+        return account.signTransaction(request as TransactionSerializable)
+      },
+      sendRawTransaction: (raw: Hex) => publicClient.sendRawTransaction({ serializedTransaction: raw }),
       signTypedData: (permit: TypedPermit) => wallet.signTypedData({ account, ...permit }),
     },
     waitForReceipt: async (hash: Hex, timeoutMs: number): Promise<Receipt> => {
