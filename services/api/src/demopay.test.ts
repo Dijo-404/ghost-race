@@ -9,7 +9,11 @@ import { demopayRouter, type Pay } from './routes/demopay.js';
 
 const PAYER = '0.0.777';
 const TX = '0.0.9@1764929110.000000000';
-const ROUND = { id: 'r-2026-12-05T10:05Z', opens_at: new Date('2026-12-05T10:05:00Z') };
+const ROUND: { id: string; opens_at: Date; void_reason: string | null } = {
+  id: 'r-2026-12-05T10:05Z',
+  opens_at: new Date('2026-12-05T10:05:00Z'),
+  void_reason: null,
+};
 
 const enabledEnv = {
   DEMO_PAYER_ENABLED: 'true',
@@ -19,7 +23,7 @@ const enabledEnv = {
 };
 
 function fakeDb(round: typeof ROUND | null = ROUND) {
-  const state = { round };
+  const state = { round, kv: new Set<string>() };
   const inserts: unknown[][] = [];
   const seen = new Set<string>();
   const query = vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -31,6 +35,11 @@ function fakeDb(round: typeof ROUND | null = ROUND) {
       inserts.push(params);
       return { rows: [] };
     }
+    if (sql.includes('from picks')) {
+      const taken = inserts.some((p) => p[0] === params[0] && p[1] === params[1]);
+      return { rows: taken ? [{ '?column?': 1 }] : [] };
+    }
+    if (sql.includes('from kv')) return { rows: state.kv.has(params[0] as string) ? [{ value: 'void_round' }] : [] };
     throw new Error(`unexpected sql: ${sql}`);
   });
   return { pool: () => ({ query }) as never, query, inserts, state };
@@ -181,7 +190,11 @@ describe('POST /api/demo/pick', () => {
 
   it('logs and returns 500 without a retry hint when a settled insert fails', async () => {
     const { app, db } = appWith();
-    db.query.mockResolvedValueOnce({ rows: [ROUND] }).mockRejectedValueOnce(new Error('connection terminated'));
+    db.query
+      .mockResolvedValueOnce({ rows: [ROUND] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockRejectedValueOnce(new Error('connection terminated'));
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = await post(app, { choice: 'UP' });
     expect(res.status).toBe(500);
@@ -214,14 +227,43 @@ describe('POST /api/demo/pick', () => {
     expect(paidAt).toBe(new Date(ROUND.opens_at.getTime() + 10_000).toISOString());
   });
 
-  it('returns 409 PAYMENT_REPLAYED when the same payment is used again in the same round', async () => {
+  it('refuses a second demo pick by the payer in the same round before paying', async () => {
     const { app, db, pay } = appWith();
     expect((await post(app, { choice: 'UP' })).status).toBe(200);
-    const second = await post(app, { choice: 'UP' });
+    const second = await post(app, { choice: 'DOWN' });
     expect(second.status).toBe(409);
-    expect(second.body.error.code).toBe('PAYMENT_REPLAYED');
-    expect(pay).toHaveBeenCalledTimes(2);
+    expect(second.body.error.code).toBe('ENTRY_CLOSED');
+    expect(second.body.error.message).toBe('The payer already has a demo pick in this round.');
+    expect(pay).toHaveBeenCalledTimes(1);
     expect(db.inserts).toHaveLength(1);
+  });
+
+  it('lets only one of two concurrent demo picks in a round pay', async () => {
+    const { app, db, pay } = appWith();
+    const [a, b] = await Promise.all([post(app, { choice: 'UP' }), post(app, { choice: 'UP' })]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(pay).toHaveBeenCalledTimes(1);
+    expect(db.inserts).toHaveLength(1);
+  });
+
+  it('refuses a void round before paying', async () => {
+    const { app, pay, db } = appWith({ round: { ...ROUND, void_reason: 'ghost_paused' } });
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(res.body.error.message).toBe('The round is void, so it takes no entries.');
+    expect(pay).not.toHaveBeenCalled();
+    expect(db.inserts).toEqual([]);
+  });
+
+  it('refuses a round settlement marked refund-needed before paying', async () => {
+    const { app, pay, db } = appWith();
+    db.state.kv.add(`refund-needed:${ROUND.id}`);
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(pay).not.toHaveBeenCalled();
+    expect(db.inserts).toEqual([]);
   });
 
   it('returns 409 PAYMENT_REPLAYED when the same payment is used in another round', async () => {

@@ -15,11 +15,11 @@ const PLAYER = /^0\.0\.\d+$/;
 type Clock = () => Date;
 
 // Settlement sets refund-needed as soon as it voids a round, before the indexer mirrors the result.
-export async function isVoid(pool: Pool, round: RoundsRow): Promise<boolean> {
-  return round.void_reason !== null || (await getKv(pool, `refund-needed:${round.id}`)) !== null;
+export async function isVoid(pool: Pool, round: { id: string; void_reason: string | null }): Promise<boolean> {
+  return Boolean(round.void_reason) || (await getKv(pool, `refund-needed:${round.id}`)) !== null;
 }
 
-function voidError(): ApiError {
+export function voidError(): ApiError {
   return new ApiError(
     409,
     'ENTRY_CLOSED',

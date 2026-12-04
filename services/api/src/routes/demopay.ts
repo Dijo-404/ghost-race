@@ -3,6 +3,7 @@ import { ENTRY_WINDOW_SECONDS } from '@ghost/protocol/constants';
 import { insertPick, PaymentReplayedError } from '@ghost/store/picks';
 import { ctxOf, type Ctx } from '../ctx.js';
 import { ApiError } from '../errors.js';
+import { isVoid, voidError } from './pick.js';
 
 export interface PayResult {
   settled: boolean;
@@ -18,6 +19,14 @@ const WINDOW_MS = ENTRY_WINDOW_SECONDS * 1000;
 const unwired: Pay = async () => {
   throw new Error('payEntry is not wired: #31 has not landed');
 };
+
+// shortcut: serialises demo entries within one API process, so the one-pick check and the payment cannot interleave; a second API instance needs a unique index on picks (round_id, player_account)
+let queue: Promise<unknown> = Promise.resolve();
+function serial<T>(task: () => Promise<T>): Promise<T> {
+  const run = queue.then(task);
+  queue = run.catch(() => undefined);
+  return run;
+}
 
 function secondsPastWindow(opensAt: Date | string, now: Date): number | null {
   const elapsed = now.getTime() - new Date(opensAt).getTime();
@@ -35,9 +44,87 @@ function paidUnrecorded(fields: Record<string, unknown>): ApiError {
   );
 }
 
+interface Deps {
+  pay: Pay;
+  clock: () => Date;
+}
+
+async function enter(ctx: Ctx, deps: Deps, choice: 'UP' | 'DOWN', payer: string): Promise<{ roundId: string; paymentTx: string }> {
+  const now = deps.clock();
+  const { rows } = await ctx.pool().query<{ id: string; opens_at: Date | string; void_reason: string | null }>(
+    'select id, opens_at, void_reason from rounds where opens_at <= $1 order by opens_at desc limit 1',
+    [now],
+  );
+  const round = rows[0];
+  if (!round) {
+    throw new ApiError(404, 'ROUND_NOT_FOUND', 'No round is open for entry.', 'Wait for the round to be scheduled.');
+  }
+  const closedFor = secondsPastWindow(round.opens_at, now);
+  if (closedFor !== null) {
+    throw new ApiError(409, 'ENTRY_CLOSED', `The entry window closed ${closedFor} s ago.`, 'Wait for the next round.');
+  }
+  if (await isVoid(ctx.pool(), round)) throw voidError();
+  const prior = await ctx.pool().query('select 1 from picks where round_id = $1 and player_account = $2 limit 1', [round.id, payer]);
+  if (prior.rows.length > 0) {
+    throw new ApiError(
+      409,
+      'ENTRY_CLOSED',
+      'The payer already has a demo pick in this round.',
+      'Wait for the next round. No payment was taken.',
+    );
+  }
+
+  let paid: PayResult;
+  try {
+    paid = await deps.pay(ctx, ctx.config.ENTRY_FEE_TINYBAR, payer);
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    console.error(JSON.stringify({ event: 'demo_pay_failed', error: err instanceof Error ? err.message : String(err) }));
+    throw new ApiError(503, 'UPSTREAM_UNAVAILABLE', 'The payment facilitator did not answer.', 'Retry in a few seconds.');
+  }
+  if (!paid.settled) {
+    throw new ApiError(402, 'PAYMENT_NOT_SETTLED', 'The facilitator did not settle this payment.', 'Retry the demo entry.');
+  }
+  if (!paid.paymentTx || !TX_ID.test(paid.paymentTx)) {
+    throw paidUnrecorded({ reason: 'invalid_tx', round_id: round.id, payer, payment_tx: paid.paymentTx });
+  }
+
+  const paidAt = deps.clock();
+  const lateFor = secondsPastWindow(round.opens_at, paidAt);
+  try {
+    await insertPick(ctx.pool(), {
+      round_id: round.id,
+      player_account: payer,
+      choice,
+      payment_tx: paid.paymentTx,
+      paid_at: paidAt.toISOString(),
+    });
+  } catch (err) {
+    if (err instanceof PaymentReplayedError || (err as { code?: unknown } | null)?.code === '23505') {
+      throw new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
+    }
+    throw paidUnrecorded({
+      reason: 'insert_failed',
+      round_id: round.id,
+      payer,
+      payment_tx: paid.paymentTx,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  if (lateFor !== null) {
+    console.error(JSON.stringify({ event: 'late_payment', round_id: round.id, payment_tx: paid.paymentTx, payer }));
+    throw new ApiError(
+      409,
+      'ENTRY_CLOSED',
+      `The entry window closed ${lateFor} s ago.`,
+      'Payment received after the window closed. A refund is requested.',
+    );
+  }
+  return { roundId: round.id, paymentTx: paid.paymentTx };
+}
+
 export function demopayRouter(opts: { pay?: Pay; clock?: () => Date } = {}): Router {
-  const pay = opts.pay ?? unwired;
-  const clock = opts.clock ?? (() => new Date());
+  const deps: Deps = { pay: opts.pay ?? unwired, clock: opts.clock ?? (() => new Date()) };
   const router = Router();
 
   router.post('/demo/pick', async (req, res, next) => {
@@ -61,68 +148,9 @@ export function demopayRouter(opts: { pay?: Pay; clock?: () => Date } = {}): Rou
       );
     }
 
-    const now = clock();
-    const { rows } = await ctx.pool().query<{ id: string; opens_at: Date | string }>(
-      'select id, opens_at from rounds where opens_at <= $1 order by opens_at desc limit 1',
-      [now],
-    );
-    const round = rows[0];
-    if (!round) {
-      throw new ApiError(404, 'ROUND_NOT_FOUND', 'No round is open for entry.', 'Wait for the round to be scheduled.');
-    }
-    const closedFor = secondsPastWindow(round.opens_at, now);
-    if (closedFor !== null) {
-      throw new ApiError(409, 'ENTRY_CLOSED', `The entry window closed ${closedFor} s ago.`, 'Wait for the next round.');
-    }
-
-    let paid: PayResult;
-    try {
-      paid = await pay(ctx, ctx.config.ENTRY_FEE_TINYBAR, payer);
-    } catch (err) {
-      if (err instanceof ApiError) throw err;
-      console.error(JSON.stringify({ event: 'demo_pay_failed', error: err instanceof Error ? err.message : String(err) }));
-      throw new ApiError(503, 'UPSTREAM_UNAVAILABLE', 'The payment facilitator did not answer.', 'Retry in a few seconds.');
-    }
-    if (!paid.settled) {
-      throw new ApiError(402, 'PAYMENT_NOT_SETTLED', 'The facilitator did not settle this payment.', 'Retry the demo entry.');
-    }
-    if (!paid.paymentTx || !TX_ID.test(paid.paymentTx)) {
-      throw paidUnrecorded({ reason: 'invalid_tx', round_id: round.id, payer, payment_tx: paid.paymentTx });
-    }
-
-    const paidAt = clock();
-    const lateFor = secondsPastWindow(round.opens_at, paidAt);
-    try {
-      await insertPick(ctx.pool(), {
-        round_id: round.id,
-        player_account: payer,
-        choice: body.choice,
-        payment_tx: paid.paymentTx,
-        paid_at: paidAt.toISOString(),
-      });
-    } catch (err) {
-      if (err instanceof PaymentReplayedError || (err as { code?: unknown } | null)?.code === '23505') {
-        throw new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
-      }
-      throw paidUnrecorded({
-        reason: 'insert_failed',
-        round_id: round.id,
-        payer,
-        payment_tx: paid.paymentTx,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-    if (lateFor !== null) {
-      console.error(JSON.stringify({ event: 'late_payment', round_id: round.id, payment_tx: paid.paymentTx, payer }));
-      throw new ApiError(
-        409,
-        'ENTRY_CLOSED',
-        `The entry window closed ${lateFor} s ago.`,
-        'Payment received after the window closed. A refund is requested.',
-      );
-    }
-
-    res.json({ pick: { id: round.id, player: payer, choice: body.choice, paymentTx: paid.paymentTx } });
+    const choice = body.choice;
+    const { roundId, paymentTx } = await serial(() => enter(ctx, deps, choice, payer));
+    res.json({ pick: { id: roundId, player: payer, choice, paymentTx } });
   });
 
   return router;
