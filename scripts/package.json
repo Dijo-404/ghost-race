@@ -11,6 +11,8 @@
     "run": "tsx src/run.ts"
   },
   "dependencies": {
-    "@ghost/protocol": "*"
+    "@ghost/protocol": "*",
+    "@hashgraph/sdk": "^2.81.0",
+    "viem": "^2.58.8"
   }
 }

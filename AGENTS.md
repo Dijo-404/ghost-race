@@ -37,7 +37,10 @@ Every package auto-loads new modules, so adding a feature means adding files:
 - Each issue lists **Owned paths**. Edit only those paths. Never edit another area's files; if you need a change there, open an issue or comment on the owner's issue.
 - Shared seams are fixed by `docs/contracts/` and `docs/test-vectors.json`. Code to the contract and mock the other side. If the contract is wrong or incomplete, open a PR that changes the contract first and say so in the issue.
 - Root files (`package.json`, `tsconfig.base.json`, `.env.example`, `README.md`, `CHANGELOG.md`) are shared. Touch them only when the issue says so, and keep the change to the smallest hunk.
-- Never commit secrets. Add new variables to `.env.example` with no value.
+- Package manifests (`package.json`, `pyproject.toml`) and lockfiles: add dependencies only to the package your issue belongs to, one line each. On a merge conflict keep both sides, then run `npm install` or `uv lock` and commit.
+- Config: a new env var goes in your own service's config file (`config.ts`, `config.py`, `lib/env.ts`) and as one line in the matching section of `.env.example`, with no value. Append; never reorder.
+- Contract changes (`docs/contracts/`, `packages/store/schema.sql`) go in their own small PR first, linked from your issue. Where a contract and `docs/spec.md` disagree, the contract wins.
+- Never commit secrets.
 
 ## Work loop
 
