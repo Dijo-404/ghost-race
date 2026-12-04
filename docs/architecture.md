@@ -21,7 +21,7 @@ Ghost Race is three small services between the player and four external systems.
 | --- | --- |
 | Hedera network | HCS topics `commits`, `rounds`, `ledger`; Mirror Node; HashScan links; HBAR accounts for x402 payments and refunds |
 | Uniswap Trading API | Opening and closing WETH to USDC quotes; the testnet swap of a revealed plan |
-| ENSv2 on Sepolia | `moth.parent.eth` (the ghost's name): topic IDs, account, x402 endpoint, and `ghostrace.record` |
+| ENSv2 on Sepolia | `moth.<parent>.eth` (the ghost's name): topic IDs, account, x402 endpoint, and `ghostrace.record` |
 | Blocky402 x402 facilitator | Verifies and settles the x402 payment on Hedera for `api` |
 
 HashPack is the player's wallet. It is drawn as a client only; the app never runs it.
@@ -66,7 +66,7 @@ flowchart LR
     end
 
     UNI["Uniswap Trading API"]
-    ENS["ENSv2 on Sepolia<br/>moth.parent.eth"]
+    ENS["ENSv2 on Sepolia<br/>ghost name under the parent"]
     BLK["Blocky402<br/>x402 facilitator"]
 
     WEB -->|"pick and fortune calls with x402 payment"| API
@@ -166,7 +166,7 @@ sequenceDiagram
         A-->>P: 409 ENTRY_CLOSED
     else inside entry window
         A-->>P: 402 payment requirements
-        P->>A: retry with X-PAYMENT
+        P->>A: retry with PAYMENT-SIGNATURE
         A->>F: verify and settle payment
         F-->>A: settled, paymentTx
         A->>DB: insert picks row, hcs_seq null
@@ -197,7 +197,7 @@ sequenceDiagram
     S->>H: rounds topic: settle (outcome, refundTx)
 
     Note over P,H: Fortune seal failure after payment
-    P->>A: POST /api/fortunes with X-PAYMENT
+    P->>A: POST /api/fortunes with PAYMENT-SIGNATURE
     A->>F: verify and settle payment
     F-->>A: settled
     A->>G: POST /fortunes
