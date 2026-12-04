@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
+import { encodeMessage } from '@ghost/protocol/messages'
+import type { Message } from '@ghost/protocol/types'
 import type { PicksRow, RoundsRow } from '@ghost/store'
 import type { GhostClient } from '../ghostclient.js'
 import { createFakeHcs } from '../hcs.js'
 import { createLogger } from '../log.js'
-import { createPicks, type Claim, type PickDeps, type PickStore, type VerifyResult } from './picks.js'
+import { createPicks, PUBLISH_LIMIT_MS, type Claim, type PickDeps, type PickStore, type VerifyResult } from './picks.js'
 import { scorePoll, type ResultStore } from './results.js'
 
 const OPEN = new Date('2026-12-05T10:05:00Z')
@@ -19,7 +21,7 @@ function pickRow(over: Partial<PicksRow> = {}): PicksRow {
     round_id: ID,
     player_account: '0.0.123',
     choice: 'UP',
-    payment_tx: '0.0.1@7',
+    payment_tx: '0.0.1@1764929107.000000000',
     paid_at: null,
     hcs_ts: null,
     created_at: new Date(OPEN.getTime() + 5_000),
@@ -32,12 +34,22 @@ function pickRow(over: Partial<PicksRow> = {}): PicksRow {
 }
 
 // One kv map and one pick table shared by the picks job and the results job, as in production.
-function world(rows: PicksRow[], refund?: GhostClient['refund']) {
+// validate: the topic fake refuses any message the protocol encoder refuses, as the real publisher does.
+// score: the closed round is handed to scoring; off by default so picks-only tests never see a settle or void.
+function world(rows: PicksRow[], opts: { refund?: GhostClient['refund']; validate?: boolean; score?: boolean } = {}) {
   let now = new Date(OPEN.getTime() + 10_000)
   const data = new Map(rows.map((r) => [r.id, { ...r }]))
   const kv = new Map<string, unknown>()
-  const hcs = createFakeHcs({ clock: () => now.getTime() })
-  const refundFn = vi.fn<GhostClient['refund']>(refund ?? (async () => ({ tx: 'refund-1' })))
+  const fake = createFakeHcs({ clock: () => now.getTime() })
+  const hcs = opts.validate
+    ? {
+        publish: (topic: 'rounds' | 'ledger', message: Message) => {
+          encodeMessage(message)
+          return fake.publish(topic, message)
+        },
+      }
+    : fake
+  const refundFn = vi.fn<GhostClient['refund']>(opts.refund ?? (async () => ({ tx: 'refund-1' })))
   const ghost = { refund: refundFn } as unknown as Pick<GhostClient, 'refund'>
   const log = createLogger(() => {})
   let verify: PickDeps['verify'] = async (): Promise<VerifyResult> => ({ ok: true, inWindow: true })
@@ -67,7 +79,10 @@ function world(rows: PicksRow[], refund?: GhostClient['refund']) {
   }
   const resultStore: ResultStore = {
     ...shared,
-    closedUnscored: async () => [],
+    closedUnscored: async (at) =>
+      opts.score && at >= CLOSE && !kv.has(`scored:${ID}`)
+        ? [{ id: ID, closes_at: CLOSE, void_reason: null, reveal_seq: null, open_quote: null, close_quote: null, plan: null } as unknown as RoundsRow]
+        : [],
     unrowedRefunds: async () => [],
     unposted: async () => [...data.values()].filter((r) => r.hcs_seq === null && r.outcome === null && r.refund_tx === null),
     picks: async () => [...data.values()],
@@ -105,7 +120,8 @@ function world(rows: PicksRow[], refund?: GhostClient['refund']) {
         clock: () => now,
         log,
       }),
-    sent: () => hcs.messages('rounds').filter((m) => m.type === 'pick'),
+    sent: () => fake.messages('rounds').filter((m) => m.type === 'pick'),
+    results: () => fake.messages('rounds').filter((m) => m.type === 'result'),
   }
 }
 
@@ -123,10 +139,12 @@ describe('results job late refunds', () => {
 
   it('a failed late refund keeps the claim and the next poll refunds once', async () => {
     let calls = 0
-    const w = world([pickRow()], async () => {
-      calls += 1
-      if (calls === 1) throw new Error('ghost down')
-      return { tx: 'refund-2' }
+    const w = world([pickRow()], {
+      refund: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('ghost down')
+        return { tx: 'refund-2' }
+      },
     })
     w.setNow(GRACE_END)
     await w.poll()
@@ -146,13 +164,38 @@ describe('results job late refunds', () => {
     expect(w.data.get('p1')!.outcome).toBeNull()
   })
 
-  it('a publish claim with no sequence yet is not refunded late', async () => {
+  it('a publish claim with no sequence yet is not refunded late before the publish limit', async () => {
     const w = world([pickRow()])
     w.kv.set('pick-claim:p1', 'publish')
     w.setNow(GRACE_END)
     await w.poll()
     expect(w.refund).not.toHaveBeenCalled()
     expect(w.kv.get('pick-claim:p1')).toBe('publish')
+  })
+})
+
+describe('publish claim with no pick message', () => {
+  it('holds the round until the publish limit, then the pick is late and the round is scored', async () => {
+    const limit = new Date(GRACE_END.getTime() + PUBLISH_LIMIT_MS)
+    const w = world([pickRow()], { score: true })
+    w.kv.set('pick-claim:p1', 'publish')
+
+    w.setNow(GRACE_END)
+    await w.poll()
+    expect(w.results()).toHaveLength(0)
+    expect(w.kv.has('scored:' + ID)).toBe(false)
+
+    w.setNow(new Date(limit.getTime() - 1_000))
+    await w.poll()
+    expect(w.results()).toHaveLength(0)
+    expect(w.refund).not.toHaveBeenCalled()
+
+    w.setNow(limit)
+    await w.poll()
+    expect(w.refund).toHaveBeenCalledTimes(1)
+    expect(w.data.get('p1')!.outcome).toBe('late')
+    expect(w.results()).toHaveLength(1)
+    expect(w.kv.get('scored:' + ID)).toBe(true)
   })
 })
 
@@ -189,5 +232,21 @@ describe('picks job and results job racing on one pick', () => {
     expect(w.sent()).toHaveLength(0)
     expect(w.refund).toHaveBeenCalledTimes(1)
     expect(w.data.get('p1')!.outcome).toBe('late')
+  })
+})
+
+describe('free pick the protocol refuses', () => {
+  it('is claimed late before the grace, so the round still scores with a result on the rounds topic', async () => {
+    const w = world([pickRow({ id: 'p50', payment_tx: 'free-p50' })], { validate: true, score: true })
+    await w.picks.tick()
+    expect(w.kv.get('pick-claim:p50')).toBe('late')
+    expect(w.data.get('p50')!.outcome).toBe('late')
+
+    w.setNow(GRACE_END)
+    await w.poll()
+    expect(w.sent()).toHaveLength(0)
+    expect(w.refund).not.toHaveBeenCalled()
+    expect(w.results()).toHaveLength(1)
+    expect(w.kv.get('scored:' + ID)).toBe(true)
   })
 })

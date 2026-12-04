@@ -11,7 +11,7 @@ import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher } from '../hcs.js'
 import type { Logger } from '../log.js'
 import { runScheduler, scheduleFor, type Lease } from '../rounds.js'
-import { claimKv, type Claim } from './picks.js'
+import { claimKv, PUBLISH_LIMIT_MS, type Claim } from './picks.js'
 import {
   buildRaceResult,
   buildVoidResult,
@@ -129,9 +129,10 @@ async function scoreRound(deps: ResultDeps, round: RoundView, now: Date): Promis
       if (await deps.store.getKv(rejectedKey(pick.id))) continue
       // A pick without its pick message may still turn out late, so the round waits for it until the reveal grace ends.
       if (now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000) return
-      // Past the grace the pick is late, unless picks.ts already claimed a publish: then the round waits for its seq.
+      // Past the grace the pick is late, unless picks.ts already claimed a publish: then the round waits for its seq, up to the publish limit.
       if (await deps.store.getKv(sentKey(pick.id))) return
-      if ((await deps.store.claim(claimKey(pick.id), 'late')).value === 'publish') return
+      const claimed = (await deps.store.claim(claimKey(pick.id), 'late')).value
+      if (claimed === 'publish' && now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000 + PUBLISH_LIMIT_MS) return
       deps.log.warn('pick unposted after reveal grace, left out of the result', { round: id, pick: pick.id })
       continue
     }
@@ -251,14 +252,19 @@ async function refundPick(deps: ResultDeps, pick: PicksRow): Promise<void> {
 
 // Runs before scoring: an unposted pick past the grace is late, gets no settle, and is refunded alone, so a failing refund never holds a round.
 // The late claim is the same kv key picks.ts checks before it publishes, so a pick is either published or late, never both.
+// shortcut: a publish still in flight at the limit, or a pick sent but never marked (crash), is refunded and also on the Mirror; alert on the error log and reconcile by hand
 async function lateRefund(deps: ResultDeps, pick: PicksRow, now: Date): Promise<void> {
   const closeMs = scheduleFor(pick.round_id as RaceId).closeAt.getTime()
   if (now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000) return
   if (await deps.store.getKv(rejectedKey(pick.id))) return
   if (await deps.store.getKv(sentKey(pick.id))) return
   const claim = await deps.store.claim(claimKey(pick.id), 'late')
-  if (claim.value !== 'late') return
-  deps.log.warn('pick unposted after reveal grace, late', { round: pick.round_id, pick: pick.id })
+  if (claim.value === 'publish') {
+    if (now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000 + PUBLISH_LIMIT_MS) return
+    deps.log.error('publish claim never produced a pick message, pick left late', { round: pick.round_id, pick: pick.id })
+  } else {
+    deps.log.warn('pick unposted after reveal grace, late', { round: pick.round_id, pick: pick.id })
+  }
   if (isFree(pick)) {
     await deps.store.setOutcome(pick.id, 'late', null)
     return
