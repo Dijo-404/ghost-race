@@ -3,7 +3,7 @@ import { createPool } from './index.js'
 import { migrate } from './migrate.js'
 import { startTestDb, type TestDb } from './testing.js'
 
-const tables = 'cursor, fortunes, kv, ledger, picks, rounds'
+const tables = 'cursor, fortunes, kv, ledger, pending_refunds, picks, rounds'
 
 describe('migrate', () => {
   let db: TestDb
@@ -16,7 +16,7 @@ describe('migrate', () => {
     await db.close()
   })
 
-  it('runs twice without error and creates exactly the six tables', async () => {
+  it('runs twice without error and creates exactly the seven tables', async () => {
     await migrate(db.pool)
     await migrate(db.pool)
     const { rows } = await db.pool.query<{ table_name: string }>(

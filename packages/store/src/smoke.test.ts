@@ -15,7 +15,7 @@ describe('store', () => {
     const tables = [...schema.matchAll(/create table if not exists (\w+)/g)].flatMap((m) => (m[1] ? [m[1]] : []))
     expect(tables.length).toBeGreaterThan(0)
     for (const table of tables) {
-      const name = `${table.charAt(0).toUpperCase()}${table.slice(1)}Row`
+      const name = `${table.split('_').map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`).join('')}Row`
       expect(typesSource, `missing interface ${name}`).toMatch(new RegExp(`export interface ${name} `))
     }
   })

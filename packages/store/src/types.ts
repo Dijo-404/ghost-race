@@ -76,3 +76,18 @@ export interface KvRow {
   value: unknown
   updated_at: Date
 }
+
+export interface PendingRefundsRow {
+  id: string
+  payment_tx: string
+  payer: string | null
+  amount_tinybar: string
+  ref: string
+  reason: 'fortune_seal_failed'
+  status: 'pending' | 'done'
+  attempts: number
+  last_error: string | null
+  next_attempt_at: Date
+  created_at: Date
+  done_at: Date | null
+}
