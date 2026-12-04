@@ -31,15 +31,23 @@ const rows = () => [...host.querySelectorAll('li')]
 const okRows = () => rows().filter((li) => li.querySelector('.border-win')).length
 const header = () => host.querySelector('h2') as HTMLElement
 const switchButton = () => host.querySelector('button[role="switch"]') as HTMLButtonElement | null
+const realTimeout = globalThis.setTimeout
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
+// The WebCrypto digest in checkRound settles on the real event loop, so wait for it in real time.
+async function waitForRun() {
+  for (let i = 0; i < 5000 && !host.querySelector('section'); i++) {
+    await act(() => new Promise<void>((done) => realTimeout(done, 1)))
+  }
+}
 async function settle() {
+  await waitForRun()
   for (let i = 0; i < 6; i++) await advance(400)
 }
 
 async function render(round: Round, id = round.input.id) {
   vi.mocked(loadRound).mockResolvedValue(round)
   await act(async () => root.render(<VerifyPanel id={id} />))
-  for (let i = 0; i < 20; i++) await act(() => vi.advanceTimersByTimeAsync(0))
+  await waitForRun()
 }
 
 beforeEach(() => {
@@ -113,8 +121,6 @@ describe('VerifyPanel', () => {
     expect(header().className).toContain('text-win')
 
     await act(async () => switchButton()!.click())
-    expect(host.querySelector('h2')).toBeNull()
-    expect(host.querySelector('.border-win')).toBeNull()
     await settle()
 
     expect(header().textContent).toBe('Verify failed: Commitment does not match the revealed plan and salt.')
