@@ -29,6 +29,15 @@ export function inputOf(raw: RawFixture): VerifyInput {
   return buildVerifyInput(commits, rounds, (commits[0]!.body as { id: string }).id)
 }
 
+// Next passes dynamic segments percent-encoded, so the `:` in a race ID arrives as `%3A`.
+export function roundParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
 export type RoundDeps = {
   ghost: string
   getGhostTopics: typeof getGhostTopics
