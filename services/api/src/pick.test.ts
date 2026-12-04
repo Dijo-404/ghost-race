@@ -178,16 +178,36 @@ describe('POST /rounds/:id/pick', () => {
     expect(await rows()).toEqual([]);
   });
 
-  it('never records a body player when a settled x402 payment has no payer', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const noPayer: RequestHandler = (_req, res, next) => {
-      res.locals.payment = { id: PAYMENT, payer: null, amountTinybar: '50000000', mode: 'x402' };
+  it.each([null, '0xabc'])('never records a body player when a settled x402 payment has payer %s', async (payer) => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const unattributed: RequestHandler = (_req, res, next) => {
+      res.locals.payment = { id: PAYMENT, payer, amountTinybar: '50000000', mode: 'x402' };
       next();
     };
-    const res = await request(appWith(noPayer)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    const res = await request(appWith(unattributed)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
     expect(res.status).toBe(500);
     expect(res.body.error.code).toBe('INTERNAL');
     expect(res.body.error.hint).toMatch(/Do not retry/);
+    expect(await rows()).toEqual([]);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'paid_unattributed', round_id: ID, payment_tx: PAYMENT, payer }),
+    );
+    const { rows: marker } = await db.pool.query<{ value: unknown }>('select value from kv where key = $1', [`paid-unattributed:${PAYMENT}`]);
+    expect(marker).toEqual([{ value: { round_id: ID, payer } }]);
+  });
+
+  it('logs and returns 500 without a retry hint when the pick insert fails for a reason other than a replay', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const real = db.pool.query.bind(db.pool);
+    vi.spyOn(db.pool, 'query').mockImplementation(((sql: string, params?: unknown[]) =>
+      sql.includes('insert into picks') ? Promise.reject(new Error('connection terminated')) : real(sql, params)) as never);
+    const res = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe('INTERNAL');
+    expect(res.body.error.hint).toMatch(/Do not retry/);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'paid_unrecorded', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456' }),
+    );
     expect(await rows()).toEqual([]);
   });
 

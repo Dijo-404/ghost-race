@@ -1,7 +1,7 @@
 import { Router, type RequestHandler } from 'express';
 import { ENTRY_WINDOW_SECONDS } from '@ghost/protocol/constants';
 import type { Pool } from 'pg';
-import { getKv } from '@ghost/store/kv';
+import { getKv, setKv } from '@ghost/store/kv';
 import { insertPick, PaymentReplayedError, type NewPick } from '@ghost/store/picks';
 import { getRound } from '@ghost/store/rounds';
 import type { RoundsRow } from '@ghost/store';
@@ -87,7 +87,8 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
       const now = clock();
       const late = windowError(round.opens_at, now);
       if (!account || !PLAYER.test(account)) {
-        console.error(JSON.stringify({ event: 'paid_unattributed', round_id: round.id, payment_tx: payment.id }));
+        console.error(JSON.stringify({ event: 'paid_unattributed', round_id: round.id, payment_tx: payment.id, payer: payment.payer }));
+        await setKv(ctx.pool(), `paid-unattributed:${payment.id}`, { round_id: round.id, payer: payment.payer });
         throw new ApiError(
           500,
           'INTERNAL',
@@ -118,7 +119,13 @@ async function save(pool: Pool, pick: NewPick): Promise<void> {
     if (err instanceof PaymentReplayedError) {
       throw new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
     }
-    throw err;
+    console.error(JSON.stringify({ event: 'paid_unrecorded', round_id: pick.round_id, payment_tx: pick.payment_tx, payer: pick.player_account }));
+    throw new ApiError(
+      500,
+      'INTERNAL',
+      'The payment settled but the pick was not saved.',
+      'Do not retry: the payment settled. An operator must match the paid_unrecorded log entry.',
+    );
   }
 }
 
