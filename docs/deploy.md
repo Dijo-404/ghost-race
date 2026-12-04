@@ -13,8 +13,8 @@ Rules that apply to every host:
 
 | Service | Dockerfile | Health path | Port | Instances |
 | --- | --- | --- | --- | --- |
-| ghost | `deploy/docker/ghost.Dockerfile` | `/health` (Render health check, uptime.yml) | 8001 | 1 |
-| settlement | `deploy/docker/settlement.Dockerfile` | `/health` (Render health check, uptime.yml) | 8002 | 1, no autoscaling |
+| ghost | `deploy/docker/ghost.Dockerfile` | `/health` (private; probed by api `/api/health`) | 8001 | 1 |
+| settlement | `deploy/docker/settlement.Dockerfile` | `/health` (private; probed by api `/api/health`) | 8002 | 1, no autoscaling |
 | api | `deploy/docker/api.Dockerfile` | `/api/health` | 8003 | 1 |
 | web | Vercel, Next.js | `/` | n/a | Vercel managed |
 
@@ -52,7 +52,7 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `GHOST_PAUSED` | optional | optional | - | - | - | ghost and settlement hosts; kill switch |
 | `GHOST_PRIVATE_KEY` | required | - | - | - | required | ghost host secret |
 | `GHOST_TEST_DATABASE_URL` | - | - | - | - | - | local test runs only |
-| `GHOST_URL` | optional | required | required | - | required | each host's own internal URL; GitHub repository variable for `uptime.yml` (public URL) |
+| `GHOST_URL` | optional | required | required | - | required | each host's own internal URL; api host probes `/health` on it |
 | `HEDERA_NETWORK` | optional | optional | optional | - | optional | Blueprint (`testnet`) |
 | `INTERNAL_TOKEN` | required | required | required | - | - | ghost, settlement, api hosts; same value on all three |
 | `MAX_DAILY_USD` | optional | optional | - | - | - | ghost and settlement hosts |
@@ -77,7 +77,7 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `SEAL_LEAD_SECONDS` | optional | optional | - | - | - | ghost, settlement hosts |
 | `SEPOLIA_RPC_URL` | - | required | - | - | required | settlement host secret; operator shell for ENS and negative setup |
 | `SETTLEMENT_PORT` | - | optional | - | - | - | settlement host (`PORT` in Blueprint) |
-| `SETTLEMENT_URL` | required | - | required | - | required | ghost and api hosts; GitHub repository variable for `uptime.yml` (public URL) |
+| `SETTLEMENT_URL` | required | - | required | - | required | ghost and api hosts; api host probes `/health` on it |
 | `SWAP_CHAIN_ID` | - | optional | - | - | optional | settlement host |
 | `TEAM_ACCOUNTS` | required | required | required | - | optional | ghost, settlement, api hosts; team wallets excluded from revenue |
 | `TOPIC_COMMITS` | required | required | required | - | required | ghost, settlement, api hosts; GitHub repository variable for `uptime.yml` |
@@ -108,9 +108,9 @@ Human step. The Blueprint is not validated by this repo, so check it on first de
 1. In Render, create a Blueprint from this repo and set the Blueprint file path to `deploy/platform/render/render.yaml`.
 2. Enter every `sync: false` value in the dashboard. Use the matrix above to choose the value for each name.
 3. Create the `ghost_vault` database (see Postgres) and set `GHOST_DATABASE_URL` on ghost.
-4. Confirm ghost and settlement show a public URL, a passing `/health` check, and one instance each.
+4. Confirm ghost and settlement are `pserv` services with no public URL, and one instance each. Confirm `/api/health` shows `ghost` and `settlement` as `true`.
 
-**Health decision (#60, #61).** ghost and settlement are `web` services with `healthCheckPath: /health` in the Blueprint. Render checks `/health` on each deploy, and `.github/workflows/uptime.yml` checks `${GHOST_URL}/health` and `${SETTLEMENT_URL}/health` from GitHub Actions. This gives both services a public HTTPS URL. Only `/health` is public: ghost and settlement mount every other route behind `x-internal-token`. The alternative, a private `pserv` with no health check, cannot satisfy the spec's "with health checks" or the external uptime checks.
+**Private services and health (#60, #61).** ghost and settlement are private `pserv` services in the Blueprint: no public URL and no Render health check, because Render health checks apply only to web services. They move funds (refunds, swaps) and are guarded only by one shared static `x-internal-token`, so they must not be reachable from the internet. Only the api is public. The api reaches them over Render's private network through `GHOST_URL` and `SETTLEMENT_URL` (private hostnames, for example `http://<ghost-private-host>:8001`), and its `GET /api/health` probes each one's `/health` with a 2.5 s timeout. `.github/workflows/uptime.yml` runs `watch`, which calls only the public api health and fails when `ghost` or `settlement` is `false`. The api answers 200 with `ok: false` when a peer is down, so the uptime check fails loudly. Render uses the api `/api/health` check only to gate an api deploy, so a ghost or settlement outage blocks that deploy until they recover.
 
 ## Vercel setup
 
@@ -125,20 +125,18 @@ Human step.
 Order matters: each service needs the ones before it.
 
 1. Postgres: instance up, `ghost_race` and `ghost_vault` both exist.
-2. ghost: deploy, then smoke check.
-3. settlement: deploy, then smoke check.
+2. ghost: deploy, then smoke check through the api once the api is up.
+3. settlement: deploy, then smoke check through the api once the api is up.
 4. api: deploy with `X402_ENABLED=true`, then smoke check.
 5. web: deploy on Vercel, then open the app and load a round.
 
-Smoke checks, from anywhere:
+Smoke check, from anywhere. ghost and settlement have no public URL, so check them through the api:
 
 ```bash
-curl -fsS https://<ghost-host>/health
-curl -fsS https://<settlement-host>/health
 curl -fsS https://<api-host>/api/health
 ```
 
-Each must return 200. The api body should show `"ok":true`. Render uses the `/health` check to decide whether a deploy is live, and uptime.yml repeats these checks every 5 minutes.
+It must return 200. The body should show `"ok":true`, `"ghost":true` and `"settlement":true`. Render uses the `/api/health` check to gate the api deploy, and uptime.yml repeats this check every 5 minutes.
 
 Pausing: set `GHOST_PAUSED` to `true` on ghost and settlement in the dashboards and restart both. The ghost stops new commits and swaps, and rounds still settle on quotes. Set it back to `false` to resume.
 
@@ -147,5 +145,5 @@ Pausing: set `GHOST_PAUSED` to `true` on ghost and settlement in the dashboards 
 - `docs/spec.md` "Repo, environment and deployment": host choice, one instance per service, environment variable list, 24 hours of live rounds before submission.
 - `docs/spec.md` "Security and guardrails": key handling, guardrails, kill switch, threats table.
 - `docs/contracts/internal.md` "Ownership": settlement is the single writer for its jobs; the ghost vault has its own database.
-- `docs/contracts/api.md` "GET /api/health": api health route.
+- `docs/contracts/api.md` "GET /api/health": api health route, including the ghost and settlement flags.
 - `deploy/docker/*.Dockerfile` (#59): images and start commands.
