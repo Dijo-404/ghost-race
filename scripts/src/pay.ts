@@ -128,7 +128,7 @@ function fortuneOf(body: unknown): Fortune {
 }
 
 // Refuses a 402 that names another payee, asset, network, or more than the expected fee.
-function checkTerms(req: PaymentRequirements, t: Terms): void {
+export function checkTerms(req: PaymentRequirements, t: Terms): void {
   if (req.asset !== HBAR_ASSET) throw new Error(`asset ${req.asset}, expected ${HBAR_ASSET}`)
   if (req.payTo !== t.ghost) throw new Error(`payTo ${req.payTo} differs from GHOST_ACCOUNT_ID ${t.ghost}`)
   if (req.network !== t.network) throw new Error(`network ${req.network}, expected ${t.network}`)
@@ -138,8 +138,10 @@ function checkTerms(req: PaymentRequirements, t: Terms): void {
 }
 
 // Builds and signs the payer's half of the Hedera transfer. The facilitator adds the fee payer's signature.
+// DER only: the SDK reads a raw 64-hex key as Ed25519 even when it is ECDSA, so the signature would not match the account.
 export function payerSigner(p: { payer: string; key: string; client?: Client }): Signer {
-  const key = PrivateKey.fromString(p.key)
+  if (/^(0x)?[0-9a-f]{64}$/i.test(p.key)) throw new Error('payer key is raw hex: use the DER key (toStringDer), not the raw key')
+  const key = PrivateKey.fromStringDer(p.key)
   return async (req, terms) => {
     checkTerms(req, terms)
     const feePayer = req.extra.feePayer
@@ -147,11 +149,17 @@ export function payerSigner(p: { payer: string; key: string; client?: Client }):
     if (req.payTo === p.payer) throw new Error('payTo is the payer account')
     const tiny = Number(req.amount)
     if (!Number.isSafeInteger(tiny) || tiny <= 0) throw new Error(`amount ${req.amount} is not a positive tinybar count`)
-    const tx = new TransferTransaction()
-      .setTransactionId(TransactionId.generate(AccountId.fromString(feePayer)))
-      .addHbarTransfer(p.payer, Hbar.fromTinybars(-tiny))
-      .addHbarTransfer(req.payTo, Hbar.fromTinybars(tiny))
-      .freezeWith(p.client ?? Client.forTestnet())
+    const client = p.client ?? Client.forTestnet()
+    let tx: TransferTransaction
+    try {
+      tx = new TransferTransaction()
+        .setTransactionId(TransactionId.generate(AccountId.fromString(feePayer)))
+        .addHbarTransfer(p.payer, Hbar.fromTinybars(-tiny))
+        .addHbarTransfer(req.payTo, Hbar.fromTinybars(tiny))
+        .freezeWith(client)
+    } finally {
+      if (p.client === undefined) await client.close()
+    }
     await tx.sign(key)
     const accepted = {
       scheme: req.scheme,
@@ -175,6 +183,17 @@ export function termsFor(ctx: Ctx, maxTinybar: string): Terms {
 // Terms come from env when the caller gives none, so seed.ts keeps working without passing them.
 function envTerms(maxName: 'ENTRY_FEE_TINYBAR' | 'FORTUNE_FEE_TINYBAR'): Terms {
   return { ghost: need('GHOST_ACCOUNT_ID'), network: EXPECTED_NETWORK, maxTinybar: need(maxName) }
+}
+
+// Asks the pick route for its 402 without paying, and checks the terms. Seed uses it before it creates any account.
+export async function quotePick(
+  d: Net & { roundId: string; choice: Choice; player: string; terms: Terms },
+): Promise<PaymentRequirements> {
+  const reply = await call(d, `/api/rounds/${encodeURIComponent(d.roundId)}/pick`, { choice: d.choice, player: d.player })
+  if (reply.status !== 402) throw new Error(`expected 402 before payment, got ${failure(reply)}`)
+  const req = parseRequirements(reply.body)
+  checkTerms(req, d.terms)
+  return req
 }
 
 async function paid(d: Net, path: string, body: unknown, signPayment: Signer, terms: Terms): Promise<Reply> {

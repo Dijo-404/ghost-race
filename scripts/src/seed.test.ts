@@ -4,11 +4,18 @@ import { join } from 'node:path'
 import { PrivateKey, Transaction, TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EcdsaAccount } from './accounts.js'
-import { payPick } from './pay.js'
+import { payPick, quotePick } from './pay.js'
 import { defaultSignFor, parseSeedArgs, runSeed, type SeedDeps } from './seed.js'
 
 const ROUND = 'r-2026-12-05T10:05Z'
 const GHOST = '0.0.900'
+const FEE = '100000000'
+const QUOTE = {
+  x402Version: 2,
+  error: 'payment required',
+  resource: { url: 'http://api.test/api/rounds/r/pick' },
+  accepts: [{ scheme: 'exact', network: 'hedera:testnet', asset: '0.0.0', payTo: GHOST, amount: FEE, maxTimeoutSeconds: 60, extra: { feePayer: '0.0.7162784' } }],
+}
 
 let dir: string
 let envFile: string
@@ -26,10 +33,11 @@ function fakeCreate() {
 
 const OPEN_AT = Date.parse('2026-12-05T10:05:30Z')
 
-// One state per GET /api/rounds/current call, the last one repeats.
-function fakeFetch(states: string[] = ['entry'], seen: string[] = []): typeof fetch {
+// One state per GET /api/rounds/current call, the last one repeats. A POST to the pick route gets the 402 quote.
+function fakeFetch(states: string[] = ['entry'], seen: string[] = [], quote: unknown = QUOTE): typeof fetch {
   let call = 0
-  return (async (url: string) => {
+  return (async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') return new Response(JSON.stringify(quote), { status: 402 })
     seen.push(url)
     const state = states[Math.min(call++, states.length - 1)]
     const body = { id: ROUND, state, entryClosesAt: '2026-12-05T10:06:00Z' }
@@ -49,6 +57,7 @@ function deps(over: Partial<SeedDeps> = {}) {
     fetch: fakeFetch(),
     createAccount: create.createAccount,
     pick,
+    quote: quotePick,
     signFor: () => async () => 'hdr',
     envFile,
     log: (line) => logs.push(line),
@@ -194,6 +203,39 @@ describe('runSeed', () => {
   })
 
 
+  it('refuses before creating any account when the fund cannot pay the entry fee', async () => {
+    const { d, create } = deps()
+    await expect(runSeed(['--accounts', '2', '--picks', '1', '--fund-hbar', '0.5'], d)).rejects.toThrow('below the entry fee')
+    expect(create.calls).toHaveLength(0)
+    expect(existsSync(envFile)).toBe(false)
+  })
+
+  it.each([
+    ['the API answers 200 because X402_ENABLED is false', async () => new Response('{}', { status: 200 }), 'expected 402 before payment, got HTTP 200'],
+    ['the facilitator is down and the API answers 503', async () => new Response('{}', { status: 503 }), 'expected 402 before payment, got HTTP 503'],
+  ])('refuses before creating any account when %s', async (_label, answer, message) => {
+    const get = fakeFetch()
+    const fetch: typeof globalThis.fetch = async (url, init) => (init?.method === 'POST' ? answer() : get(url, init))
+    const { d, create, picks } = deps({ fetch })
+    await expect(runSeed(['--accounts', '2', '--picks', '1'], d)).rejects.toThrow(message)
+    expect(create.calls).toHaveLength(0)
+    expect(picks).toHaveLength(0)
+    expect(existsSync(envFile)).toBe(false)
+  })
+
+  it.each([
+    ['payTo', { payTo: '0.0.777' }, 'payTo 0.0.777 differs'],
+    ['network', { network: 'hedera:mainnet' }, 'network hedera:mainnet, expected'],
+    ['asset', { asset: '0.0.999' }, 'asset 0.0.999, expected 0.0.0'],
+    ['amount', { amount: '100000001' }, 'exceeds expected fee'],
+  ])('refuses before creating any account when the 402 names another %s', async (_label, change, message) => {
+    const quote = { ...QUOTE, accepts: [{ ...QUOTE.accepts[0], ...change }] }
+    const { d, create, picks } = deps({ fetch: fakeFetch(['entry'], [], quote) })
+    await expect(runSeed(['--accounts', '2', '--picks', '1'], d)).rejects.toThrow(message)
+    expect(create.calls).toHaveLength(0)
+    expect(picks).toHaveLength(0)
+  })
+
   it('refuses before creating any account when ENTRY_FEE_TINYBAR is unset', async () => {
     vi.stubEnv('ENTRY_FEE_TINYBAR', '')
     const { d, create } = deps()
@@ -208,32 +250,29 @@ describe('runSeed', () => {
     expect(create.calls).toHaveLength(1)
   })
 
-  it('seeded account signs its own pick, and the signer refuses a payTo other than GHOST_ACCOUNT_ID', async () => {
-    const account = { accountId: '0.0.1001', privateKey: PrivateKey.generateECDSA().toStringRaw(), evmAddress: '' }
+  it('seeded account signs its own pick with its own key, and the signer refuses a payTo other than GHOST_ACCOUNT_ID', async () => {
+    const key = PrivateKey.generateECDSA()
+    const account = { accountId: '0.0.1001', privateKey: key.toStringDer(), evmAddress: '' }
     const req = { x402Version: 2, resource: { url: '/api/rounds/r/pick' }, scheme: 'exact', network: 'hedera:testnet', asset: '0.0.0', payTo: '0.0.777', amount: '1', maxTimeoutSeconds: 60, extra: { feePayer: '0.0.7162784' } }
     const terms = { ghost: GHOST, network: 'hedera:testnet', maxTinybar: '1' }
     await expect(defaultSignFor(account)(req, terms)).rejects.toThrow('payTo 0.0.777 differs')
     const header = await defaultSignFor(account)({ ...req, payTo: GHOST }, terms)
     const tx = Transaction.fromBytes(Buffer.from(JSON.parse(Buffer.from(header, 'base64').toString()).payload.transaction, 'base64')) as TransferTransaction
     expect(tx.hbarTransfersList.map((t) => t.accountId.toString())).toContain('0.0.1001')
+    expect(key.publicKey.verifyTransaction(tx)).toBe(true)
+    expect(PrivateKey.generateECDSA().publicKey.verifyTransaction(tx)).toBe(false)
   })
 
   it('does not sign when the 402 names a payTo other than GHOST_ACCOUNT_ID', async () => {
     const signed: string[] = []
-    const fetch402 = (async () =>
-      new Response(
-        JSON.stringify({
-          x402Version: 1,
-          accepts: [{ scheme: 'exact', network: 'hedera-testnet', asset: 'HBAR', payTo: '0.0.777', maxAmountRequired: '1', resource: '/x', maxTimeoutSeconds: 60 }],
-        }),
-        { status: 402 },
-      )) as typeof fetch
     const signFor: SeedDeps['signFor'] = () => async (req) => {
       signed.push(req.payTo)
       return 'hdr'
     }
-    const { d } = deps({ pick: payPick, fetch: fetch402, signFor })
-    await expect(runSeed(['--accounts', '1', '--picks', '1', '--round', ROUND], d)).rejects.toThrow('1 of 1 seeded picks failed')
+    const quote = { ...QUOTE, accepts: [{ ...QUOTE.accepts[0], payTo: '0.0.777' }] }
+    const { d, create } = deps({ pick: payPick, fetch: fakeFetch(['entry'], [], quote), signFor })
+    await expect(runSeed(['--accounts', '1', '--picks', '1', '--round', ROUND], d)).rejects.toThrow('payTo 0.0.777 differs from GHOST_ACCOUNT_ID')
+    expect(create.calls).toHaveLength(0)
     expect(signed).toEqual([])
   })
 })

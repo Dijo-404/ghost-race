@@ -1,6 +1,6 @@
-import { PrivateKey, Transaction, TransferTransaction } from '@hashgraph/sdk'
+import { Client, PrivateKey, Transaction, TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { liveCtx, parseRequirements, payCheck, payFortune, payerSigner, payPick, runPay, type Ctx, type Signer, type Terms } from './pay.js'
+import { liveCtx, parseRequirements, payCheck, payFortune, payerSigner, payPick, quotePick, runPay, type Ctx, type Signer, type Terms } from './pay.js'
 
 const GHOST = '0.0.900'
 const PAYER = '0.0.123456'
@@ -354,7 +354,7 @@ describe('liveCtx', () => {
   })
 
   function setEnv() {
-    process.env.PAYER_PRIVATE_KEY = PrivateKey.generateECDSA().toStringRaw()
+    process.env.PAYER_PRIVATE_KEY = PrivateKey.generateECDSA().toStringDer()
     process.env.PAYER_ACCOUNT_ID = PAYER
     process.env.GHOST_ACCOUNT_ID = GHOST
     process.env.ENTRY_FEE_TINYBAR = FEE
@@ -378,7 +378,7 @@ describe('liveCtx', () => {
 
 describe('payerSigner', () => {
   const key = PrivateKey.generateECDSA()
-  const signer = payerSigner({ payer: PAYER, key: key.toStringRaw() })
+  const signer = payerSigner({ payer: PAYER, key: key.toStringDer() })
 
   function decode(header: string) {
     const payload = JSON.parse(Buffer.from(header, 'base64').toString())
@@ -391,6 +391,8 @@ describe('payerSigner', () => {
     const { payload, tx, legs } = decode(await signer(REQ, TERMS))
     expect(payload).toMatchObject({ x402Version: 2, resource: RESOURCE, accepted: { payTo: GHOST, amount: FEE, asset: '0.0.0' } })
     expect(tx.transactionId?.accountId?.toString()).toBe(FEE_PAYER)
+    expect(key.publicKey.verifyTransaction(tx)).toBe(true)
+    expect(PrivateKey.generateECDSA().publicKey.verifyTransaction(tx)).toBe(false)
     expect(legs).toHaveLength(2)
     expect(legs).toEqual(
       expect.arrayContaining([
@@ -413,7 +415,45 @@ describe('payerSigner', () => {
   })
 
   it('never signs for a payer that is also the payTo', async () => {
-    const same = payerSigner({ payer: GHOST, key: key.toStringRaw() })
+    const same = payerSigner({ payer: GHOST, key: key.toStringDer() })
     await expect(same({ ...REQ, payTo: GHOST }, { ...TERMS, ghost: GHOST })).rejects.toThrow('payTo is the payer account')
+  })
+
+  it('refuses a raw hex key, which the SDK can read as the wrong key type', () => {
+    expect(() => payerSigner({ payer: PAYER, key: key.toStringRaw() })).toThrow('payer key is raw hex')
+  })
+
+  it('closes the client it creates, so the process can exit', async () => {
+    const close = vi.spyOn(Client.prototype, 'close')
+    await signer(REQ, TERMS)
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a client it was given open', async () => {
+    const client = Client.forTestnet()
+    const close = vi.spyOn(client, 'close')
+    await payerSigner({ payer: PAYER, key: key.toStringDer(), client })(REQ, TERMS)
+    expect(close).not.toHaveBeenCalled()
+    await client.close()
+  })
+})
+
+describe('quotePick', () => {
+  const quoteArgs = { apiUrl: API, roundId: 'r-1', choice: 'UP' as const, player: PAYER, terms: TERMS }
+
+  it('returns the requirements of a 402 without paying', async () => {
+    const fake = fakeApi()
+    const req = await quotePick({ ...quoteArgs, fetch: fake.fetch })
+    expect(req).toMatchObject({ payTo: GHOST, amount: FEE, asset: '0.0.0' })
+    expect(fake.hits).toHaveLength(1)
+    expect(fake.hits[0]?.header).toBeUndefined()
+  })
+
+  it.each([
+    ['the API answers 200', () => json(200, { pick: {} })],
+    ['the 402 names another payee', () => json(402, { x402Version: 2, resource: RESOURCE, accepts: [{ ...ACCEPT, payTo: '0.0.777' }] })],
+  ])('refuses when %s', async (_label, answer) => {
+    const fetch = (async () => answer()) as unknown as typeof globalThis.fetch
+    await expect(quotePick({ ...quoteArgs, fetch })).rejects.toThrow(/expected 402|payTo 0.0.777 differs/)
   })
 })

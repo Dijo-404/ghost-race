@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createEcdsaAccount, type EcdsaAccount } from './accounts.js'
 import { need, opt } from './env.js'
-import { EXPECTED_NETWORK, payerSigner, payPick, type Choice, type Signer, type Terms } from './pay.js'
+import { EXPECTED_NETWORK, payerSigner, payPick, quotePick, type Choice, type Signer, type Terms } from './pay.js'
 import { isRoundId } from './lib/e2e/round.js'
 
 const LABEL = 'seeded test account (team list)'
@@ -17,6 +17,7 @@ export type SeedDeps = {
   fetch: typeof fetch
   createAccount: (opts: { payerId: string; payerKey: string; network: string; initialHbar: number }) => Promise<EcdsaAccount>
   pick: typeof payPick
+  quote: typeof quotePick
   signFor: (account: EcdsaAccount) => Signer
   envFile: string
   log: (line: string) => void
@@ -92,6 +93,7 @@ const defaults = (envFile: string): SeedDeps => ({
   fetch: globalThis.fetch,
   createAccount: (opts) => createEcdsaAccount(opts),
   pick: payPick,
+  quote: quotePick,
   signFor: defaultSignFor,
   envFile,
   log: (line) => console.log(line),
@@ -111,8 +113,13 @@ export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Pro
   let terms: Terms | undefined
   if (opts.picks > 0) {
     // Checked before any account exists: a funded account that cannot pick wastes testnet HBAR.
-    terms = { ghost, network: EXPECTED_NETWORK, maxTinybar: need('ENTRY_FEE_TINYBAR') }
-    await pickRound(deps, apiUrl, opts.round)
+    const entry = need('ENTRY_FEE_TINYBAR')
+    terms = { ghost, network: EXPECTED_NETWORK, maxTinybar: entry }
+    if (opts.fund * 1e8 < Number(entry)) {
+      throw new Error(`--fund-hbar ${opts.fund} is below the entry fee ${entry} tinybar: a seeded account could not pay`)
+    }
+    const quoted = await pickRound(deps, apiUrl, opts.round)
+    await deps.quote({ apiUrl, fetch: deps.fetch, roundId: quoted, choice: 'UP', player: payer.id, terms })
   }
 
   const existing = opt('TEAM_ACCOUNTS', '')
