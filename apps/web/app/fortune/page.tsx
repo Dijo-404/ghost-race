@@ -2,13 +2,11 @@
 
 import { useRouter } from 'next/navigation'
 import { useState } from 'react'
-import { ApiError, createFortune } from '@/lib/api'
-import { buildFortuneRequest } from '@/components/fortune/request'
+import { createFortune } from '@/lib/api'
+import { buyFortune } from '@/components/fortune/buy'
 
-const FAILED: Partial<Record<string, string>> = {
-  INVALID_HORIZON: 'That cookie is not available right now. Try again with the standard cookie.',
-  UPSTREAM_UNAVAILABLE: 'The fortune could not be made. Your payment is being refunded.',
-}
+// shortcut: stands in for payFortune from #48 in mock mode, where the mock only checks the header is present
+const MOCK_PAYMENT = 'mock-payment'
 
 export default function FortunePage() {
   const router = useRouter()
@@ -16,21 +14,17 @@ export default function FortunePage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // shortcut: stands in for payFortune from #48, which sends no payment header yet
   async function buy() {
     setBusy(true)
     setError(null)
-    try {
-      const created = await createFortune(buildFortuneRequest(speed))
-      router.push(`/fortune/${created.id}`)
-    } catch (err) {
-      setBusy(false)
-      if (!(err instanceof ApiError)) {
-        setError('Could not buy a fortune. Try again.')
-        return
-      }
-      setError(FAILED[err.code] ?? `${err.message} ${err.hint}`)
+    const paid = process.env.NEXT_PUBLIC_USE_MOCK === 'true' ? MOCK_PAYMENT : undefined
+    const result = await buyFortune(speed, paid, createFortune)
+    if (result.ok) {
+      router.push(`/fortune/${result.id}`)
+      return
     }
+    setBusy(false)
+    setError(result.message)
   }
 
   return (
