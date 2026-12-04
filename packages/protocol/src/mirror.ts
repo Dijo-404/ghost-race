@@ -1,4 +1,5 @@
-import type { VerifyInput } from './verify.js'
+import type { CommitMessage, GameId, HcsRef, QuoteMessage, ResultMessage, RevealMessage } from './types.js'
+import type { ConsensusMessage, VerifyInput } from './verify.js'
 
 export interface MirrorMessage {
   sequence: number
@@ -7,25 +8,66 @@ export interface MirrorMessage {
   body: unknown
 }
 
-export function toMirrorTxId(txId: string): string {
-  throw new Error('not implemented')
+export type MirrorErrorKind = 'not_found' | 'server' | 'network' | 'bad_response'
+
+export class MirrorError extends Error {
+  readonly kind: MirrorErrorKind
+  readonly status?: number
+
+  constructor(kind: MirrorErrorKind, message: string, status?: number) {
+    super(message)
+    this.name = 'MirrorError'
+    this.kind = kind
+    this.status = status
+  }
 }
 
-export function fetchTopicMessages(
+const PAGE_SIZE = 100
+const RETRIES = 3
+const BACKOFF_MS = 250
+const TX_ID = /^(0\.0\.\d+)@(\d+)\.(\d{9})$/
+const MIRROR_TX_ID = /^0\.0\.\d+-\d+-\d{9}$/
+
+export function toMirrorTxId(txId: string): string {
+  const m = TX_ID.exec(txId)
+  if (!m) throw new TypeError(`not a Hedera transaction ID: ${txId}`)
+  return `${m[1]}-${m[2]}-${m[3]}`
+}
+
+export async function fetchTopicMessages(
   mirrorUrl: string,
   topicId: string,
-  opts?: { afterSequence?: number; limit?: number; fetch?: typeof fetch },
+  opts: { afterSequence?: number; limit?: number; fetch?: typeof fetch } = {},
 ): Promise<MirrorMessage[]> {
-  throw new Error('not implemented')
+  const fetchFn = opts.fetch ?? fetch
+  const afterSequence = opts.afterSequence ?? 0
+  const limit = opts.limit ?? Infinity
+  const out: MirrorMessage[] = []
+  const seen = new Set<string>()
+  let url: string | null = `${base(mirrorUrl)}/api/v1/topics/${topicId}/messages?order=asc&sequencenumber=gt:${afterSequence}&limit=${PAGE_SIZE}`
+  while (url !== null && out.length < limit) {
+    if (seen.has(url)) throw new MirrorError('bad_response', 'links.next repeats a page')
+    seen.add(url)
+    const page = await getJson(url, fetchFn)
+    if (page === undefined) throw new MirrorError('not_found', `topic ${topicId} not found`, 404)
+    const { messages, next } = pageOf(page, url)
+    for (const raw of messages) {
+      if (out.length >= limit) break
+      out.push(toMessage(raw, topicId))
+    }
+    url = next === null ? null : new URL(next, mirrorUrl).toString()
+  }
+  return out
 }
 
-export function fetchMessageBySequence(
+export async function fetchMessageBySequence(
   mirrorUrl: string,
   topicId: string,
   sequence: number,
-  opts?: { fetch?: typeof fetch },
+  opts: { fetch?: typeof fetch } = {},
 ): Promise<MirrorMessage | null> {
-  throw new Error('not implemented')
+  const raw = await getJson(`${base(mirrorUrl)}/api/v1/topics/${topicId}/messages/${sequence}`, opts.fetch ?? fetch)
+  return raw === undefined ? null : toMessage(raw, topicId)
 }
 
 export interface MirrorTransaction {
@@ -35,18 +77,118 @@ export interface MirrorTransaction {
   transfers: { account: string; amount: string }[]
 }
 
-export function fetchTransaction(
+export async function fetchTransaction(
   mirrorUrl: string,
   txId: string,
-  opts?: { fetch?: typeof fetch },
+  opts: { fetch?: typeof fetch } = {},
 ): Promise<MirrorTransaction | null> {
-  throw new Error('not implemented')
+  if (!MIRROR_TX_ID.test(txId)) throw new TypeError(`expected 0.0.N-sec-nanos, got ${txId}`)
+  const raw = await getJson(`${base(mirrorUrl)}/api/v1/transactions/${txId}`, opts.fetch ?? fetch)
+  if (raw === undefined) return null
+  const list = (raw as { transactions?: unknown }).transactions
+  if (!Array.isArray(list)) throw new MirrorError('bad_response', 'transactions is not a list')
+  if (list.length === 0) return null
+  const t = list[0] as {
+    transaction_id?: unknown
+    consensus_timestamp?: unknown
+    result?: unknown
+    transfers?: unknown
+  }
+  if (
+    typeof t.transaction_id !== 'string' ||
+    typeof t.consensus_timestamp !== 'string' ||
+    typeof t.result !== 'string' ||
+    !Array.isArray(t.transfers)
+  ) {
+    throw new MirrorError('bad_response', 'transaction has an unexpected shape')
+  }
+  const transfers = t.transfers as { account?: unknown; amount?: unknown }[]
+  return {
+    transactionId: t.transaction_id,
+    consensusTimestamp: t.consensus_timestamp,
+    result: t.result,
+    transfers: transfers.map((x) => ({ account: String(x.account), amount: String(x.amount) })),
+  }
 }
 
-export function buildVerifyInput(
-  commits: MirrorMessage[],
-  rounds: MirrorMessage[],
-  id: string,
-): VerifyInput {
-  throw new Error('not implemented')
+export function buildVerifyInput(commits: MirrorMessage[], rounds: MirrorMessage[], id: string): VerifyInput {
+  const pick = <T>(list: MirrorMessage[], type: string): ConsensusMessage<T>[] =>
+    list.filter((m) => isBody(m, type, id)).map((m) => ({ message: m.body as T, ref: refOf(m) }))
+  const commitList = pick<CommitMessage>(commits, 'commit')
+  return {
+    id: id as GameId,
+    ghost: commitList[0]?.message.ghost ?? '',
+    commits: commitList,
+    reveal: pick<RevealMessage>(commits, 'reveal')[0] ?? null,
+    quotes: pick<QuoteMessage>(rounds, 'quote'),
+    result: pick<ResultMessage>(rounds, 'result')[0] ?? null,
+    swap: null,
+  }
+}
+
+function base(mirrorUrl: string): string {
+  return mirrorUrl.replace(/\/+$/, '')
+}
+
+function isBody(m: MirrorMessage, type: string, id: string): boolean {
+  const b = m.body as { type?: unknown; id?: unknown } | null
+  return b?.type === type && b.id === id
+}
+
+function refOf(m: MirrorMessage): HcsRef {
+  return {
+    topicId: m.topicId,
+    sequence: m.sequence,
+    consensusTimestamp: m.consensusTimestamp,
+    url: `https://hashscan.io/testnet/topic/${m.topicId}?s=${m.sequence}`,
+  }
+}
+
+async function send(url: string, fetchFn: typeof fetch): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const failure = await fetchFn(url).then(
+      (res) => (res.status < 500 ? res : new MirrorError('server', `Mirror Node returned ${res.status}`, res.status)),
+      (err: unknown) => new MirrorError('network', `Mirror Node unreachable: ${String(err)}`),
+    )
+    if (failure instanceof Response) return failure
+    if (attempt === RETRIES) throw failure
+    await new Promise((done) => setTimeout(done, BACKOFF_MS * 2 ** attempt))
+  }
+}
+
+async function getJson(url: string, fetchFn: typeof fetch): Promise<unknown> {
+  const res = await send(url, fetchFn)
+  if (res.status === 404) return undefined
+  if (!res.ok) throw new MirrorError('bad_response', `Mirror Node returned ${res.status}`, res.status)
+  try {
+    return await res.json()
+  } catch {
+    throw new MirrorError('bad_response', 'Mirror Node body is not JSON', res.status)
+  }
+}
+
+function pageOf(raw: unknown, url: string): { messages: unknown[]; next: string | null } {
+  const page = raw as { messages?: unknown; links?: { next?: unknown } | null } | null
+  const next = page?.links?.next ?? null
+  if (!Array.isArray(page?.messages) || (next !== null && typeof next !== 'string')) {
+    throw new MirrorError('bad_response', `unexpected page shape from ${url}`)
+  }
+  return { messages: page.messages, next }
+}
+
+function toMessage(raw: unknown, topicId: string): MirrorMessage {
+  const r = raw as { sequence_number?: unknown; consensus_timestamp?: unknown; message?: unknown } | null
+  if (typeof r?.sequence_number !== 'number' || typeof r.consensus_timestamp !== 'string' || typeof r.message !== 'string') {
+    throw new MirrorError('bad_response', 'message has an unexpected shape')
+  }
+  return { sequence: r.sequence_number, consensusTimestamp: r.consensus_timestamp, topicId, body: decodeBody(r.message) }
+}
+
+function decodeBody(b64: string): unknown {
+  try {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  } catch {
+    throw new MirrorError('bad_response', 'message is not base64-encoded JSON')
+  }
 }
