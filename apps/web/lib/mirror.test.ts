@@ -52,7 +52,7 @@ describe('fetchVerifyInput', () => {
   it('returns empty parts and no unparsed payloads for empty topics', async () => {
     fetchTopicMessages.mockResolvedValue([])
     const read = await fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })
-    expect(read.input).toEqual({ id: RACE_ID, ghost: '', commits: [], reveal: null, quotes: [], result: null })
+    expect(read.input).toEqual({ id: RACE_ID, ghost: GHOST, commits: [], reveal: null, quotes: [], result: null })
     expect(read.unparsed).toEqual([])
   })
 
@@ -66,6 +66,19 @@ describe('fetchVerifyInput', () => {
     expect(read.input.commits.map((c) => c.ref.sequence)).toEqual([1])
     expect(read.input.quotes.length).toBeGreaterThan(0)
 
+    const report = await verifyRound({ ...read.input, swap: null })
+    expect(report.ok).toBe(true)
+  })
+
+  it('verifies the requested ghost even when a decoy commit comes first on the topic', async () => {
+    const actual = await vi.importActual<typeof protocolMirror>('@ghost/protocol/mirror')
+    const validCommit = JSON.parse(Buffer.from(valid.commits.messages[0]!.message, 'base64').toString())
+    const decoy = encodedMessage(0, { ...validCommit, ghost: 'decoy.eth' })
+    const fetchFn = pageFetch({ '0.0.1001': { messages: [decoy, ...valid.commits.messages] }, '0.0.1002': valid.rounds })
+    fetchTopicMessages.mockImplementation((url, topic) => actual.fetchTopicMessages(url, topic, { fetch: fetchFn }))
+
+    const read = await fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })
+    expect(read.input.ghost).toBe(GHOST)
     const report = await verifyRound({ ...read.input, swap: null })
     expect(report.ok).toBe(true)
   })

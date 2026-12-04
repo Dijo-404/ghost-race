@@ -36,7 +36,7 @@ export async function fetchVerifyInput(args: {
   return {
     input: {
       id: built.id,
-      ghost: built.ghost,
+      ghost: args.ghost,
       commits: built.commits,
       reveal: built.reveal,
       quotes: built.quotes,
