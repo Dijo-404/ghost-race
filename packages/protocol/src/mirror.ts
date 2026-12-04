@@ -101,16 +101,12 @@ export async function fetchTransaction(
   if (!MIRROR_TX_ID.test(txId)) throw new TypeError(`expected 0.0.N-sec-nanos, got ${txId}`)
   const raw = await getJson(`${base(mirrorUrl)}/api/v1/transactions/${txId}`, opts.fetch ?? fetch)
   if (raw === undefined) return null
-  const list = (raw as { transactions?: unknown }).transactions
+  const list = isObject(raw) ? raw.transactions : undefined
   if (!Array.isArray(list)) throw new MirrorError('bad_response', 'transactions is not a list')
   if (list.length === 0) return null
-  const t = list[0] as {
-    transaction_id?: unknown
-    consensus_timestamp?: unknown
-    result?: unknown
-    transfers?: unknown
-  }
+  const t = list[0]
   if (
+    !isObject(t) ||
     typeof t.transaction_id !== 'string' ||
     typeof t.consensus_timestamp !== 'string' ||
     typeof t.result !== 'string' ||
@@ -118,13 +114,31 @@ export async function fetchTransaction(
   ) {
     throw new MirrorError('bad_response', 'transaction has an unexpected shape')
   }
-  const transfers = t.transfers as { account?: unknown; amount?: unknown }[]
   return {
     transactionId: t.transaction_id,
     consensusTimestamp: t.consensus_timestamp,
     result: t.result,
-    transfers: transfers.map((x) => ({ account: String(x.account), amount: String(x.amount) })),
+    transfers: t.transfers.map(transferOf),
   }
+}
+
+function transferOf(x: unknown): { account: string; amount: string } {
+  const account = isObject(x) ? x.account : undefined
+  const amount = isObject(x) ? amountOf(x.amount) : null
+  if (typeof account !== 'string' || amount === null) {
+    throw new MirrorError('bad_response', 'transfer has an unexpected shape')
+  }
+  return { account, amount }
+}
+
+function amountOf(v: unknown): string | null {
+  if (typeof v === 'number' && Number.isSafeInteger(v)) return String(v)
+  if (typeof v === 'string' && /^-?\d+$/.test(v)) return v
+  return null
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
 export function buildVerifyInput(commits: MirrorMessage[], rounds: MirrorMessage[], id: string): VerifyInput {
@@ -162,12 +176,17 @@ function refOf(m: MirrorMessage): HcsRef {
 
 async function send(url: string, fetchFn: typeof fetch): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
-    const failure = await fetchFn(url).then(
-      (res) => (res.status < 500 ? res : new MirrorError('server', `Mirror Node returned ${res.status}`, res.status)),
-      (err: unknown) => new MirrorError('network', `Mirror Node unreachable: ${String(err)}`),
-    )
-    if (failure instanceof Response) return failure
-    if (attempt === RETRIES) throw failure
+    const last = attempt === RETRIES
+    let res: Response
+    try {
+      res = await fetchFn(url)
+    } catch (err) {
+      if (last) throw new MirrorError('network', `Mirror Node unreachable: ${String(err)}`)
+      await new Promise((done) => setTimeout(done, BACKOFF_MS * 2 ** attempt))
+      continue
+    }
+    if (res.status < 500) return res
+    if (last) throw new MirrorError('server', `Mirror Node returned ${res.status}`, res.status)
     await new Promise((done) => setTimeout(done, BACKOFF_MS * 2 ** attempt))
   }
 }

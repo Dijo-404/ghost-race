@@ -40,6 +40,23 @@ function routedFetch(topics: Record<string, unknown[]>) {
   return { fetch: handler as unknown as typeof fetch, urls }
 }
 
+function plainFetch(status: number, body?: unknown) {
+  const urls: string[] = []
+  const handler = async (input: string | URL | Request) => {
+    urls.push(String(input))
+    return { ok: status < 400, status, json: async () => body }
+  }
+  return { fetch: handler as unknown as typeof fetch, urls }
+}
+
+function txBody(transfers: unknown) {
+  return {
+    transactions: [
+      { transaction_id: '0.0.7001-1764929110-000000001', consensus_timestamp: '1764929110.000000001', result: 'SUCCESS', transfers },
+    ],
+  }
+}
+
 afterEach(() => vi.useRealTimers())
 
 describe('toMirrorTxId', () => {
@@ -170,6 +187,28 @@ describe('fetchMessageBySequence', () => {
     expect(await failed).toMatchObject({ kind: 'network' })
     expect(urls).toHaveLength(4)
   })
+
+  it('accepts a response-like object that is not a global Response', async () => {
+    const { fetch, urls } = plainFetch(200, load('message.json'))
+    const m = await fetchMessageBySequence(MIRROR, COMMITS, 1, { fetch })
+    expect(m?.sequence).toBe(1)
+    expect(urls).toHaveLength(1)
+  })
+
+  it('returns null for a 404 response-like object after one request', async () => {
+    const { fetch, urls } = plainFetch(404)
+    expect(await fetchMessageBySequence(MIRROR, COMMITS, 99, { fetch })).toBeNull()
+    expect(urls).toHaveLength(1)
+  })
+
+  it('retries a 503 response-like object and throws MirrorError server', async () => {
+    vi.useFakeTimers()
+    const { fetch, urls } = plainFetch(503)
+    const failed = fetchMessageBySequence(MIRROR, COMMITS, 1, { fetch }).catch((e: unknown) => e)
+    await vi.runAllTimersAsync()
+    expect(await failed).toMatchObject({ kind: 'server', status: 503 })
+    expect(urls).toHaveLength(4)
+  })
 })
 
 describe('fetchTransaction', () => {
@@ -198,6 +237,35 @@ describe('fetchTransaction', () => {
     const { fetch, urls } = fakeFetch([{ status: 200, body: load('transaction.json') }])
     await expect(fetchTransaction(MIRROR, '0.0.7001@1764929110.000000001', { fetch })).rejects.toThrow(TypeError)
     expect(urls).toHaveLength(0)
+  })
+
+  it.each([
+    ['empty object', {}],
+    ['missing account', [{ amount: 1 }]],
+    ['missing amount', [{ account: '0.0.98' }]],
+    ['null entry', [null]],
+    ['fractional amount', [{ account: '0.0.98', amount: 1.5 }]],
+    ['non-numeric string amount', [{ account: '0.0.98', amount: 'undefined' }]],
+    ['numeric account', [{ account: 98, amount: 1 }]],
+  ])('throws bad_response for a malformed transfer: %s', async (_label, transfers) => {
+    const { fetch, urls } = plainFetch(200, txBody(transfers))
+    await expect(fetchTransaction(MIRROR, '0.0.7001-1764929110-000000001', { fetch })).rejects.toMatchObject({ kind: 'bad_response' })
+    expect(urls).toHaveLength(1)
+  })
+
+  it.each([
+    ['null transaction', { transactions: [null] }],
+    ['transactions not a list', { transactions: 'x' }],
+    ['null body', null],
+  ])('throws bad_response for %s', async (_label, body) => {
+    const { fetch } = plainFetch(200, body)
+    await expect(fetchTransaction(MIRROR, '0.0.7001-1764929110-000000001', { fetch })).rejects.toMatchObject({ kind: 'bad_response' })
+  })
+
+  it('accepts string amounts and a plain-object response', async () => {
+    const { fetch } = plainFetch(200, txBody([{ account: '0.0.98', amount: '-42' }]))
+    const tx = await fetchTransaction(MIRROR, '0.0.7001-1764929110-000000001', { fetch })
+    expect(tx?.transfers).toEqual([{ account: '0.0.98', amount: '-42' }])
   })
 })
 
