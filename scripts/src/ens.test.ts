@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_CONTEXT, checkPlan, runEns, viemPort, type EnsPort, type Grant } from './ens.js'
+import type { Hex } from 'viem'
+import { AGENT_CONTEXT, ENS_CONTRACTS, checkPlan, runEns, sendAndWait, viemPort, type EnsPort, type Grant, type Plan } from './ens.js'
 
-const OWNER = '0x00000000000000000000000000000000000000b1'
+const OWNER = '0x00000000000000000000000000000000000000B1'
 const HOT = '0x00000000000000000000000000000000000000c1'
 const BASE: Record<string, string> = {
   ENS_PARENT: 'ghostrace.eth',
@@ -15,17 +16,35 @@ const BASE: Record<string, string> = {
   ENS_OWNER_KEY: '0xdeadbeefdeadbeef',
 }
 
+const GOOD_PLAN: Plan = {
+  parent: 'ghostrace.eth',
+  name: 'moth.ghostrace.eth',
+  ghostAddr: BASE.GHOST_EVM_ADDRESS!,
+  apiUrl: 'https://api.example.com',
+  account: '0.0.1001',
+  topics: { commits: '0.0.2001', rounds: '0.0.2002', ledger: '0.0.2003' },
+  now: '2026-12-05T10:00:00.000Z',
+}
+
 function fakePort() {
   const writes: string[] = []
   const grantCalls: Grant[] = []
   const texts = new Map<string, string>()
   const granted = new Set<string>()
-  const state = { owner: '', addr: '' }
+  const state = { owner: '', resolver: '', addr: '' }
+  const flags = { failResolver: false }
   const port: EnsPort = {
-    owner: async () => state.owner,
-    createSubname: async (parent, label, owner) => {
-      writes.push(`createSubname:${label}.${parent}`)
+    // Lowercases like viemPort, so a checksummed owner must still compare equal.
+    owner: async () => state.owner.toLowerCase(),
+    createSubname: async (_parent, _label, owner) => {
+      writes.push('createSubname:moth.ghostrace.eth')
       state.owner = owner
+    },
+    resolverOf: async () => state.resolver.toLowerCase(),
+    setResolver: async () => {
+      if (flags.failResolver) throw new Error('resolver tx failed')
+      writes.push('setResolver')
+      state.resolver = ENS_CONTRACTS.resolver
     },
     addr: async () => state.addr,
     setAddr: async (_name, addr) => {
@@ -44,7 +63,7 @@ function fakePort() {
       granted.add(JSON.stringify([grant, account]))
     },
   }
-  return { port, writes, grantCalls, texts }
+  return { port, writes, grantCalls, texts, flags }
 }
 
 function setup(over: Record<string, string> = {}, port = fakePort()) {
@@ -66,6 +85,7 @@ describe('ens script', () => {
     await runEns([], deps)
     expect(fake.writes).toEqual([
       'createSubname:moth.ghostrace.eth',
+      'setResolver',
       'setAddr',
       'setText:agent-context',
       'setText:agent-endpoint[x402]',
@@ -77,12 +97,39 @@ describe('ens script', () => {
     expect(lines).toContain('scope=per-key')
   })
 
-  it('writes nothing on a second run', async () => {
+  it('writes nothing on a second run, even when the owner is checksummed', async () => {
     const { deps, fake } = setup()
     await runEns([], deps)
     fake.writes.length = 0
     await runEns([], deps)
     expect(fake.writes).toEqual([])
+  })
+
+  it('sets the resolver on a rerun when the owner tx landed but the resolver tx failed', async () => {
+    const fake = fakePort()
+    fake.flags.failResolver = true
+    const { deps } = setup({}, fake)
+    await expect(runEns([], deps)).rejects.toThrow(/resolver tx failed/)
+    fake.flags.failResolver = false
+    fake.writes.length = 0
+    await runEns([], deps)
+    expect(fake.writes).toEqual([
+      'setResolver',
+      'setAddr',
+      'setText:agent-context',
+      'setText:agent-endpoint[x402]',
+      'setText:hedera.account',
+      'setText:hedera.topics',
+      'setText:ghostrace.record',
+      'grant',
+    ])
+  })
+
+  it('fails the read-back when the registry resolver is not ENS_CONTRACTS.resolver', async () => {
+    const fake = fakePort()
+    fake.port.resolverOf = async () => '0x00000000000000000000000000000000000000d0'
+    const { deps } = setup({}, fake)
+    await expect(runEns([], deps)).rejects.toThrow(/registry resolver/)
   })
 
   it('writes hedera.topics with keys in commits, rounds, ledger order', async () => {
@@ -154,14 +201,24 @@ describe('ens script', () => {
   })
 
   it('checkPlan accepts the base plan', () => {
-    expect(() => checkPlan({
-      parent: 'ghostrace.eth',
-      name: 'moth.ghostrace.eth',
-      ghostAddr: BASE.GHOST_EVM_ADDRESS!,
-      apiUrl: 'https://api.example.com',
-      account: '0.0.1001',
-      topics: { commits: '0.0.2001', rounds: '0.0.2002', ledger: '0.0.2003' },
-      now: '2026-12-05T10:00:00.000Z',
-    })).not.toThrow()
+    expect(() => checkPlan(GOOD_PLAN)).not.toThrow()
+  })
+
+  it.each([
+    ['plain http', 'http://api.example.com'],
+    ['localhost', 'https://localhost:8003'],
+    ['loopback IP', 'https://127.0.0.1:8003'],
+    ['query', 'https://api.example.com?x=1'],
+    ['fragment', 'https://api.example.com#f'],
+    ['trailing /api', 'https://api.example.com/api'],
+    ['trailing /api/', 'https://api.example.com/api/'],
+  ])('checkPlan rejects API_PUBLIC_URL with %s', (_label, apiUrl) => {
+    expect(() => checkPlan({ ...GOOD_PLAN, apiUrl })).toThrow(/API_PUBLIC_URL/)
+  })
+
+  it('sendAndWait throws with the tx hash when the mined tx reverted', async () => {
+    const hash = `0x${'ab'.repeat(32)}` as Hex
+    await expect(sendAndWait(Promise.resolve(hash), async () => ({ status: 'reverted' }))).rejects.toThrow(hash)
+    await expect(sendAndWait(Promise.resolve(hash), async () => ({ status: 'success' }))).resolves.toBeUndefined()
   })
 })

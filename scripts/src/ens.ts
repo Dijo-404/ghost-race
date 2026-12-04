@@ -32,6 +32,7 @@ export const registryAbi = [
     ],
     outputs: [],
   },
+  { type: 'function', name: 'resolver', stateMutability: 'view', inputs: [{ name: 'node', type: 'bytes32' }], outputs: [{ name: '', type: 'address' }] },
 ] as const
 
 export const resolverAbi = [
@@ -103,6 +104,8 @@ export type Grant = { mechanism: 'per-key'; key: string } | { mechanism: 'per-ty
 export type EnsPort = {
   owner(name: string): Promise<string>
   createSubname(parent: string, label: string, owner: string): Promise<void>
+  resolverOf(name: string): Promise<string>
+  setResolver(name: string): Promise<void>
   addr(name: string): Promise<string>
   setAddr(name: string, addr: string): Promise<void>
   text(name: string, key: string): Promise<string>
@@ -150,20 +153,29 @@ export function buildPlan(env: (name: string) => string, now: Date): Plan {
   }
 }
 
-function isHttpUrl(value: string): boolean {
+const LOOPBACK = /(^|\.)localhost$|^\[::1\]$|^127\.|^0\.0\.0\.0$/
+
+function publicUrlOk(value: string): boolean {
+  let url: URL
   try {
-    const { protocol } = new URL(value)
-    return protocol === 'https:' || protocol === 'http:'
+    url = new URL(value)
   } catch {
     return false
   }
+  return (
+    url.protocol === 'https:' &&
+    !LOOPBACK.test(url.hostname) &&
+    url.search === '' &&
+    url.hash === '' &&
+    !/\/api$/.test(url.pathname.replace(/\/+$/, ''))
+  )
 }
 
 export function checkPlan(plan: Plan): void {
   const bad: string[] = []
   if (!ENS_NAME.test(plan.parent)) bad.push('ENS_PARENT must be a lowercase ENS name, for example ghostrace.eth')
   if (!isAddress(plan.ghostAddr)) bad.push('GHOST_EVM_ADDRESS must be a 0x EVM address')
-  if (!isHttpUrl(plan.apiUrl)) bad.push('API_PUBLIC_URL must be an http or https URL')
+  if (!publicUrlOk(plan.apiUrl)) bad.push('API_PUBLIC_URL must be an https URL on a public host, with no query, fragment or trailing /api')
   if (!HEDERA_ID.test(plan.account)) bad.push('GHOST_ACCOUNT_ID must look like 0.0.N')
   for (const [key, id] of Object.entries(plan.topics)) {
     if (!HEDERA_ID.test(id)) bad.push(`TOPIC_${key.toUpperCase()} must look like 0.0.N`)
@@ -197,11 +209,18 @@ const recordJson = (plan: Plan) => JSON.stringify({ w: 0, l: 0, t: 0, n: 0, brie
 export const steps: Step[] = [
   {
     name: 'create-subname',
-    detail: (plan) => `${plan.name} owned by ENS_OWNER_KEY`,
+    detail: (plan) => `${plan.name} owned by ENS_OWNER_KEY, resolver set to ENS_CONTRACTS.resolver`,
     run: async (port, { plan, owner }) => {
-      if ((await port.owner(plan.name)) === owner) return false
-      await port.createSubname(plan.parent, LABEL, owner)
-      return true
+      let wrote = false
+      if ((await port.owner(plan.name)).toLowerCase() !== owner.toLowerCase()) {
+        await port.createSubname(plan.parent, LABEL, owner)
+        wrote = true
+      }
+      if ((await port.resolverOf(plan.name)).toLowerCase() !== ENS_CONTRACTS.resolver.toLowerCase()) {
+        await port.setResolver(plan.name)
+        wrote = true
+      }
+      return wrote
     },
   },
   {
@@ -287,11 +306,22 @@ export async function runEns(argv: string[], deps: EnsDeps): Promise<void> {
   }
 
   deps.log(`read-back ${plan.name}:`)
+  const resolver = await port.resolverOf(plan.name)
+  if (resolver.toLowerCase() !== ENS_CONTRACTS.resolver.toLowerCase()) {
+    throw new Error(`registry resolver for ${plan.name} is ${resolver}, not ENS_CONTRACTS.resolver`)
+  }
+  deps.log(`  resolver=${resolver}`)
   deps.log(`  addr=${await port.addr(plan.name)}`)
   for (const key of READ_KEYS) deps.log(`  text[${key}]=${await port.text(plan.name, key)}`)
   deps.log(`  hot key setText grant=${await port.hasGrant(plan.name, grantFor(mechanism), ctx.hot)}`)
   deps.log(`scope=${mechanism}`)
   deps.log(README[mechanism])
+}
+
+export async function sendAndWait(hash: Promise<Hex>, wait: (tx: Hex) => Promise<{ status: string }>): Promise<void> {
+  const tx = await hash
+  const receipt = await wait(tx)
+  if (receipt.status !== 'success') throw new Error(`transaction ${tx} reverted`)
 }
 
 export function viemPort(rpcUrl: string, ownerKey: Hex): EnsPort {
@@ -302,20 +332,17 @@ export function viemPort(rpcUrl: string, ownerKey: Hex): EnsPort {
   const transport = http(rpcUrl)
   const pub = createPublicClient({ chain: sepolia, transport })
   const wallet = createWalletClient({ account: privateKeyToAccount(ownerKey), chain: sepolia, transport })
-  const send = async (hash: Promise<Hex>) => {
-    await pub.waitForTransactionReceipt({ hash: await hash })
-  }
+  const send = (hash: Promise<Hex>) => sendAndWait(hash, (tx) => pub.waitForTransactionReceipt({ hash: tx }))
   const resourceOf = (name: string, grant: Grant): Hex =>
     keccak256(encodePacked(['bytes32', 'string'], [namehash(name), grant.mechanism === 'per-key' ? `text:${grant.key}` : 'text']))
 
   return {
     owner: async (name) => (await pub.readContract({ address: registry, abi: registryAbi, functionName: 'owner', args: [namehash(name)] })).toLowerCase(),
-    createSubname: async (parent, label, owner) => {
-      await send(
-        wallet.writeContract({ address: registry, abi: registryAbi, functionName: 'setSubnodeOwner', args: [namehash(parent), labelhash(label), owner as Address] }),
-      )
-      await send(wallet.writeContract({ address: registry, abi: registryAbi, functionName: 'setResolver', args: [namehash(`${label}.${parent}`), resolver] }))
-    },
+    createSubname: (parent, label, owner) =>
+      send(wallet.writeContract({ address: registry, abi: registryAbi, functionName: 'setSubnodeOwner', args: [namehash(parent), labelhash(label), owner as Address] })),
+    resolverOf: async (name) =>
+      (await pub.readContract({ address: registry, abi: registryAbi, functionName: 'resolver', args: [namehash(name)] })).toLowerCase(),
+    setResolver: (name) => send(wallet.writeContract({ address: registry, abi: registryAbi, functionName: 'setResolver', args: [namehash(name), resolver] })),
     addr: (name) => pub.readContract({ address: resolver, abi: resolverAbi, functionName: 'addr', args: [namehash(name)] }),
     setAddr: (name, addr) => send(wallet.writeContract({ address: resolver, abi: resolverAbi, functionName: 'setAddr', args: [namehash(name), addr as Address] })),
     text: (name, key) => pub.readContract({ address: resolver, abi: resolverAbi, functionName: 'text', args: [namehash(name), key] }),
