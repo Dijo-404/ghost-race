@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { parseMessage } from '@ghost/protocol/messages';
-import { fetchMessageBySequence, fetchTopicMessages, MirrorError, type MirrorMessage } from '@ghost/protocol/mirror';
+import { fetchTopicMessages, type MirrorMessage } from '@ghost/protocol/mirror';
 import type { Ctx } from '../ctx.js';
 import { applyMessage, type ApplyEnv } from './apply.js';
 
@@ -27,13 +27,6 @@ function isRowError(err: unknown): boolean {
   return typeof code === 'string' && /^(22|23)/.test(code);
 }
 
-// Only a message body that fails to decode is skippable. HTTP errors (429, 400, proxy pages) carry a status and must retry.
-const UNDECODABLE = /^message (is not|has an unexpected)/;
-
-function isUndecodable(err: unknown): boolean {
-  return err instanceof MirrorError && err.kind === 'bad_response' && err.status === undefined && UNDECODABLE.test(err.message);
-}
-
 export async function applyPage(
   pool: Pool,
   env: ApplyEnv,
@@ -45,6 +38,10 @@ export async function applyPage(
   try {
     await client.query('begin');
     for (const m of page) {
+      if (m.bodyError !== undefined) {
+        console.warn(`indexer: skipped ${topicId} #${m.sequence}: ${m.bodyError}`);
+        continue;
+      }
       const parsed = parseMessage(new TextEncoder().encode(JSON.stringify(m.body)));
       if (!parsed.ok) {
         console.warn(`indexer: skipped ${topicId} #${m.sequence}: ${parsed.reason}`);
@@ -74,19 +71,13 @@ export async function applyPage(
   }
 }
 
-// A page fails whole when one message body is not JSON, so read the message at the cursor alone.
-async function applyOne(ctx: Ctx, env: ApplyEnv, topicId: string, seq: number, cause: unknown): Promise<void> {
-  let one: MirrorMessage | null;
-  try {
-    one = await fetchMessageBySequence(ctx.config.MIRROR_NODE_URL, topicId, seq, { fetch: timedFetch(ctx) });
-  } catch (err) {
-    if (!isUndecodable(err)) throw err;
-    console.warn(`indexer: skipped ${topicId} #${seq}: ${String(err)}`);
-    await applyPage(ctx.pool(), env, topicId, [], seq);
-    return;
+// The cursor only moves over messages the Mirror returned after it, in order. Anything else retries.
+function checkPage(page: MirrorMessage[], after: number): void {
+  let prev = after;
+  for (const m of page) {
+    if (m.sequence <= prev) throw new Error(`mirror page is not ascending after #${after}: #${m.sequence}`);
+    prev = m.sequence;
   }
-  if (one === null) throw cause;
-  await applyPage(ctx.pool(), env, topicId, [one]);
 }
 
 export async function syncTopic(ctx: Ctx, topicId: string, pageSize = PAGE_SIZE): Promise<number> {
@@ -99,19 +90,13 @@ export async function syncTopic(ctx: Ctx, topicId: string, pageSize = PAGE_SIZE)
   let total = 0;
   for (;;) {
     const after = await cursorOf(pool, topicId);
-    let page: MirrorMessage[];
-    try {
-      page = await fetchTopicMessages(ctx.config.MIRROR_NODE_URL, topicId, {
-        afterSequence: after,
-        limit: pageSize,
-        fetch: timedFetch(ctx),
-      });
-    } catch (err) {
-      if (!isUndecodable(err)) throw err;
-      await applyOne(ctx, env, topicId, after + 1, err);
-      continue;
-    }
+    const page = await fetchTopicMessages(ctx.config.MIRROR_NODE_URL, topicId, {
+      afterSequence: after,
+      limit: pageSize,
+      fetch: timedFetch(ctx),
+    });
     if (page.length === 0) return total;
+    checkPage(page, after);
     await applyPage(pool, env, topicId, page);
     total += page.length;
     if (page.length < pageSize) return total;

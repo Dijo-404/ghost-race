@@ -457,19 +457,41 @@ describe('indexer restart and rebuild', () => {
     expect((await db.pool.query('select count(*)::int as n from rounds')).rows[0].n).toBe(3);
   });
 
-  it('a 429 on the single-message read after an undecodable body does not skip that message', async () => {
+  it('a 429 on a later page keeps the cursor where it was and reads the undecodable message once healthy', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const fixtures: Fixture[] = [{ topic: COMMITS, body: 'not json at all' }];
+    const ledgerEntry = (i: number) => ({ v: 1, type: 'ledger', kind: 'revenue', source: 'entry', amount: String(i), unit: 'tinybar', payer: PLAYER, tx: PAY1, ref: R1 });
+    const fixtures: Fixture[] = [
+      ...Array.from({ length: 10 }, (_, i) => ({ topic: LEDGER, body: ledgerEntry(i + 1) })),
+      { topic: LEDGER, body: 'not json at all' },
+    ];
     const mirror = fakeMirror(fixtures);
     const healthy = mirror.fetch;
     mirror.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      if (new URL(String(input)).pathname.endsWith('/messages/1')) return new Response('slow down', { status: 429 });
+      if (String(input).includes('sequencenumber=gt:10')) return new Response('slow down', { status: 429 });
       return healthy(input, init);
     }) as typeof fetch;
     const ctx = ctxFor(db, mirror);
     await expect(syncOnce(ctx)).rejects.toMatchObject({ status: 429 });
-    expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [COMMITS])).rows[0]?.last_seq ?? '0').toBe('0');
+    expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [LEDGER])).rows[0]?.last_seq ?? '0').toBe('0');
     expect(warn).not.toHaveBeenCalled();
+
+    mirror.fetch = healthy;
+    await syncOnce(ctx);
+    expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [LEDGER])).rows[0]?.last_seq).toBe('11');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(`${LEDGER} #11`);
+  });
+
+  it('a Mirror page that is not ascending after the cursor is refused and the cursor does not move', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const mirror = fakeMirror([{ topic: LEDGER, body: LEDGER_ENTRY }]);
+    mirror.fetch = (async () =>
+      Response.json({
+        messages: [1, 1].map((n) => ({ sequence_number: n, consensus_timestamp: '1764929001.000000000', message: Buffer.from(JSON.stringify(LEDGER_ENTRY)).toString('base64') })),
+        links: { next: null },
+      })) as typeof fetch;
+    await expect(syncOnce(ctxFor(db, mirror))).rejects.toThrow('not ascending');
+    expect((await db.pool.query('select count(*)::int as n from cursor where last_seq > 0')).rows[0].n).toBe(0);
   });
 
   it('backs off 1, 2, 4 ... seconds capped at 30, and polls every 5 seconds when healthy', () => {
