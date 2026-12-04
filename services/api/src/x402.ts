@@ -82,7 +82,8 @@ export async function settle(
   });
 
   const run = async (): Promise<Settled> => {
-    const res = await fetchFn(new URL('/settle', facilitatorUrl), {
+    const base = facilitatorUrl.endsWith('/') ? facilitatorUrl : facilitatorUrl + '/';
+    const res = await fetchFn(new URL('settle', base), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -99,7 +100,7 @@ export async function settle(
       transaction?: unknown;
       payer?: unknown;
     };
-    if (body.success === false) throw notSettled();
+    if (body.success !== true) throw notSettled();
     if (typeof body.transaction !== 'string' || !TX_ID.test(body.transaction)) throw unavailable();
     return {
       txId: body.transaction,

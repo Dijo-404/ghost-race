@@ -135,7 +135,7 @@ describe('paywall x402 mode', () => {
       payer: '0.0.123456',
     });
     const [url, init] = fetchFn.mock.calls[0] as unknown as [URL, RequestInit];
-    expect(String(url)).toBe(new URL('/settle', config.FACILITATOR_URL).href);
+    expect(String(url)).toBe('http://localhost:4000/settle');
     expect(JSON.parse(String(init.body)).paymentHeader).toBe('payload-1');
   });
 
@@ -162,6 +162,33 @@ describe('paywall x402 mode', () => {
     expect(res.status).toBe(402);
     expect(res.body.error.code).toBe('PAYMENT_NOT_SETTLED');
     expect(res.body.payment).toBeUndefined();
+  });
+
+  it.each([
+    ['success:false with a transaction', { success: false, transaction: TX(900) }],
+    ['success missing', { transaction: TX(901) }],
+    ['success as the string "false"', { success: 'false', transaction: TX(902) }],
+  ])('answers 402 PAYMENT_NOT_SETTLED for a 200 reply with %s', async (_label, reply) => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const app = appWith(
+      'entry',
+      facilitator(() => Response.json(reply)) as unknown as typeof fetch,
+    );
+    const res = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    expect(res.status).toBe(402);
+    expect(res.body.error.code).toBe('PAYMENT_NOT_SETTLED');
+    expect(res.body.payment).toBeUndefined();
+  });
+
+  it('keeps a path prefix in FACILITATOR_URL when settling', async () => {
+    const tx = nextTx();
+    const fetchFn = facilitator(settledReply(tx));
+    const reqs = paymentRequirements('entry', config, 'http://x/api/route');
+    for (const base of ['https://fac.test/v1/x402', 'https://fac.test/v1/x402/']) {
+      await settle(fetchFn as unknown as typeof fetch, base, 'p', reqs);
+    }
+    const urls = fetchFn.mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual(['https://fac.test/v1/x402/settle', 'https://fac.test/v1/x402/settle']);
   });
 
   it('answers 503 UPSTREAM_UNAVAILABLE on a facilitator 5xx', async () => {
