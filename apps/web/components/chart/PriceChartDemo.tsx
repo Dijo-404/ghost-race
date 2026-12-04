@@ -30,6 +30,12 @@ const bins: GhostStats['calibration'] = [
   { bin: '0.8-1.0', n: 2, upRate: 1 },
 ]
 
+const wideBins: GhostStats['calibration'] = Array.from({ length: 10 }, (_, i) => {
+  const lo = (i / 10).toFixed(2)
+  const hi = ((i + 1) / 10).toFixed(2)
+  return { bin: `${lo}-${hi}`, n: i % 3 === 1 ? 0 : i + 2, upRate: i % 3 === 1 ? (null as unknown as number) : (i + 1) / 11 }
+})
+
 export function PriceChartDemo() {
   return (
     <div className="flex flex-col gap-10">
@@ -54,6 +60,12 @@ export function PriceChartDemo() {
       <section className="flex flex-col gap-2">
         <h2 className="text-sm text-muted">Calibration</h2>
         <CalibrationChart bins={bins} />
+      </section>
+      <section className="flex flex-col gap-2">
+        <h2 className="text-sm text-muted">Calibration, 10 bins at 390 px</h2>
+        <div className="w-full max-w-[350px]">
+          <CalibrationChart bins={wideBins} />
+        </div>
       </section>
     </div>
   )
