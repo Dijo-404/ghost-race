@@ -65,7 +65,7 @@ All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or w
 
 ## api → ghost
 
-`api` calls `POST /fortunes` after verifying the x402 payment, then inserts the `fortunes` row. If the seal fails after payment settled, `api` asks `ghost` for a `fortune_seal_failed` refund and returns `UPSTREAM_UNAVAILABLE`.
+`api` calls `POST /fortunes` after verifying the x402 payment, then inserts the `fortunes` row. If the seal fails after payment settled, `api` first writes a `pending_refunds` row (pending until refunded, keyed by `payment_tx`), then asks `ghost` for a `fortune_seal_failed` refund and returns `UPSTREAM_UNAVAILABLE`. A refund that ghost does not accept stays pending; `settlement` retries it with backoff until ghost accepts it. A row with no payer stays pending for an operator to refund by hand.
 
 ## api → settlement
 
