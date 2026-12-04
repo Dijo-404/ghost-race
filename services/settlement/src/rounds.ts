@@ -8,6 +8,8 @@ import type { Quote, UniswapClient } from './uniswap.js'
 
 export const TICK_MS = 1000
 export const LOCK_RETRY_MS = 10_000
+// Quotes must start near their instant; a late quote would not price the round it claims.
+export const QUOTE_TOLERANCE_MS = 15_000
 
 const ROUND_RE = /^r-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})Z$/
 const ROUND_MS = ROUND_SECONDS * 1000
@@ -27,6 +29,8 @@ export type RoundState = {
   reveal?: true
 }
 
+export type RefundNeeded = { reason: VoidReason }
+
 export type RoundDeps = {
   kv: KvStore
   ghost: Pick<GhostClient, 'commit' | 'reveal'>
@@ -41,6 +45,8 @@ export type Lease = Pick<PoolClient, 'on' | 'release'>
 
 const iso = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z')
 const key = (id: RaceId) => `round:${id}`
+const refundKey = (id: RaceId) => `refund-needed:${id}`
+const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export function roundIdAt(date: Date): RaceId {
   const boundary = new Date(Math.floor(date.getTime() / ROUND_MS) * ROUND_MS)
@@ -79,54 +85,91 @@ export async function tryLock(pool: Pool): Promise<Lease | null> {
 
 export function createRounds(deps: RoundDeps) {
   const { kv, ghost, uniswap, hcs, clock, log, chainId } = deps
+  const revealing = new Set<RaceId>()
 
+  async function patch(id: RaceId, fields: RoundState): Promise<void> {
+    const current = (await kv.get<RoundState>(key(id))) ?? {}
+    await kv.set(key(id), { ...current, ...fields })
+  }
+
+  // The refund flag is written first: it alone stops every later quote and commit, so a failed round write cannot reopen the round.
   async function voidRound(id: RaceId, reason: VoidReason): Promise<void> {
-    await hcs.publish('rounds', { v: 1, type: 'result', id, status: 'void', reason })
-    await kv.set(`refund-needed:${id}`, 'void_round')
-    await kv.set(`scored:${id}`, true)
+    await kv.set(refundKey(id), { reason } satisfies RefundNeeded)
+    await patch(id, { voided: reason })
+  }
+
+  // Detached so a slow reveal (swap plus retries) never delays commits or quotes.
+  function startReveal(id: RaceId): void {
+    if (revealing.has(id)) return
+    revealing.add(id)
+    void ghost
+      .reveal({ game: 'race', id })
+      .then(() => patch(id, { reveal: true }))
+      .catch((err: unknown) => {
+        log.warn('reveal failed, retrying', { id, error: errorText(err) })
+      })
+      .finally(() => revealing.delete(id))
   }
 
   async function advance(id: RaceId): Promise<void> {
     const times = scheduleFor(id)
     for (;;) {
       const state: RoundState = (await kv.get<RoundState>(key(id))) ?? {}
-      const now = clock()
+      const needed = await kv.get<RefundNeeded>(refundKey(id))
+      const voided = needed?.reason ?? state.voided
+      const now = clock().getTime()
 
-      if (!state.commit) {
-        if (now < times.commitAt) return
+      if (!voided && !state.commit) {
+        if (now < times.commitAt.getTime()) return
+        if (now >= times.openAt.getTime()) {
+          await voidRound(id, 'ghost_paused')
+          continue
+        }
         try {
           await ghost.commit({ game: 'race', id, opensAt: iso(times.openAt), closesAt: iso(times.closeAt) })
-          await kv.set(key(id), { ...state, commit: true })
         } catch (err) {
-          if (!(err instanceof GhostError && err.status === 423)) throw err
-          await voidRound(id, 'ghost_paused')
-          await kv.set(key(id), { commit: true, voided: 'ghost_paused' })
-          return
+          if (err instanceof GhostError && (err.status === 423 || err.code === 'TOO_LATE')) {
+            await voidRound(id, 'ghost_paused')
+            continue
+          }
+          throw err
         }
-      } else if (!state.voided && !state.open) {
-        if (now < times.openAt) return
-        await quoteStep(id, 'open', state)
-      } else if (!state.voided && !state.close) {
-        if (now < times.closeAt) return
-        await quoteStep(id, 'close', state)
-      } else if (state.voided === 'ghost_paused' || state.reveal) {
-        return
-      } else {
-        if (now < times.closeAt) return
-        await ghost.reveal({ game: 'race', id })
-        await kv.set(key(id), { ...state, reveal: true })
+        await patch(id, { commit: true })
+        continue
       }
+
+      if (!voided && !state.open) {
+        if (now < times.openAt.getTime()) return
+        if (now > times.openAt.getTime() + QUOTE_TOLERANCE_MS) {
+          await voidRound(id, 'quote_unavailable')
+          continue
+        }
+        await quoteStep(id, 'open')
+        continue
+      }
+
+      if (!voided && !state.close) {
+        if (now < times.closeAt.getTime()) return
+        if (now > times.closeAt.getTime() + QUOTE_TOLERANCE_MS) {
+          await voidRound(id, 'quote_unavailable')
+          continue
+        }
+        await quoteStep(id, 'close')
+        continue
+      }
+
+      if (state.commit && !state.reveal && now >= times.closeAt.getTime()) startReveal(id)
+      return
     }
   }
 
-  async function quoteStep(id: RaceId, phase: 'open' | 'close', state: RoundState): Promise<void> {
+  async function quoteStep(id: RaceId, phase: 'open' | 'close'): Promise<void> {
     let quote: Quote
     try {
       quote = await uniswap.quote({ chainId, amountIn: PAIR.amountIn }, { priority: 'score' })
     } catch (err) {
-      log.warn('quote failed, voiding round', { id, phase, error: err instanceof Error ? err.message : String(err) })
+      log.warn('quote failed, voiding round', { id, phase, error: errorText(err) })
       await voidRound(id, 'quote_unavailable')
-      await kv.set(key(id), { ...state, voided: 'quote_unavailable' })
       return
     }
     await hcs.publish('rounds', {
@@ -143,7 +186,7 @@ export function createRounds(deps: RoundDeps) {
       requestedAt: quote.requestedAt,
     })
     const record = { quoteId: quote.quoteId, amountOut: quote.amountOut, requestedAt: quote.requestedAt }
-    await kv.set(key(id), phase === 'open' ? { ...state, open: record } : { ...state, close: record })
+    await patch(id, phase === 'open' ? { open: record } : { close: record })
   }
 
   return {
@@ -154,11 +197,13 @@ export function createRounds(deps: RoundDeps) {
         roundIdAt(new Date(now)),
         roundIdAt(new Date(now + SEAL_LEAD_SECONDS * 1000)),
       ])
-      for (const id of ids) {
-        await advance(id).catch((err: unknown) => {
-          log.warn('round step failed', { id, error: err instanceof Error ? err.message : String(err) })
-        })
-      }
+      await Promise.all(
+        [...ids].map((id) =>
+          advance(id).catch((err: unknown) => {
+            log.warn('round step failed', { id, error: errorText(err) })
+          }),
+        ),
+      )
     },
   }
 }
@@ -189,7 +234,7 @@ export function runScheduler(opts: {
       }
       if (lease) await opts.tick()
     } catch (err) {
-      opts.log.warn('scheduler failed', { error: err instanceof Error ? err.message : String(err) })
+      opts.log.warn('scheduler failed', { error: errorText(err) })
       if (!lease) wait = LOCK_RETRY_MS
     }
     if (!stopped) timer = setTimeout(() => void run(), wait)

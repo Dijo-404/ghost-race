@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Pool, PoolClient } from 'pg'
 import type { Message, RaceId } from '@ghost/protocol/types'
+import type { PicksRow, RoundsRow } from '@ghost/store'
 import { GhostError } from './ghostclient.js'
 import type { HcsPublisher } from './hcs.js'
+import { scorePoll, type ResultStore } from './jobs/results.js'
 import { createLogger } from './log.js'
 import { createRounds, roundIdAt, runScheduler, scheduleFor, tryLock, type RoundDeps } from './rounds.js'
 
 const ID = 'r-2026-12-05T10:05Z' as RaceId
+const NEXT = 'r-2026-12-05T10:10Z' as RaceId
 const at = (hms: string) => new Date(`2026-12-05T${hms}Z`)
 const OPEN = at('10:05:00')
 const CLOSE = at('10:10:00')
@@ -14,14 +17,20 @@ const CLOSE = at('10:10:00')
 type Input = { id: string }
 
 function harness(
-  opts: { commit?: (input: Input) => Promise<unknown>; quote?: () => Promise<unknown>; publish?: HcsPublisher['publish'] } = {},
+  opts: {
+    commit?: (input: Input) => Promise<unknown>
+    quote?: () => Promise<unknown>
+    publish?: HcsPublisher['publish']
+    reveal?: () => Promise<unknown>
+  } = {},
 ) {
   let now = at('10:03:00')
   const store = new Map<string, unknown>()
+  let failPrefix: string | null = null
   const messages: Message[] = []
   let quotes = 0
   const commit = vi.fn<(input: Input) => Promise<unknown>>(opts.commit ?? (async () => ({})))
-  const reveal = vi.fn<(input: Input) => Promise<unknown>>(async () => ({}))
+  const reveal = vi.fn<(input: Input) => Promise<unknown>>(opts.reveal ?? (async () => ({})))
   const quote = vi.fn(
     opts.quote ??
       (async () => {
@@ -49,6 +58,10 @@ function harness(
     kv: {
       get: async <T>(key: string) => (store.has(key) ? (store.get(key) as T) : null),
       set: async (key, value) => {
+        if (failPrefix && key.startsWith(failPrefix)) {
+          failPrefix = null
+          throw new Error('kv unavailable')
+        }
         store.set(key, value)
       },
     },
@@ -60,7 +73,7 @@ function harness(
     chainId: 1,
   }
   const rounds = createRounds(deps)
-  // Tick at a wall-clock time; only this round's calls are returned, other rounds share the loop.
+  // Tick at a wall-clock time; other rounds in the tick window share the loop.
   const tickAt = async (hms: string) => {
     now = at(hms)
     await rounds.tick()
@@ -73,9 +86,14 @@ function harness(
     quote,
     hcs,
     tickAt,
+    failNextWriteTo: (prefix: string) => {
+      failPrefix = prefix
+    },
+    all: () => messages,
     messages: () => messages.filter(own),
     results: () => messages.filter(own).filter((m) => m.type === 'result'),
-    commitCalls: () => commit.mock.calls.filter(([input]) => input.id === ID),
+    quotesFor: (id: RaceId) => messages.filter((m) => m.type === 'quote' && m.id === id),
+    commitCalls: (id: RaceId = ID) => commit.mock.calls.filter(([input]) => input.id === id),
     revealCalls: () => reveal.mock.calls.filter(([input]) => input.id === ID),
   }
 }
@@ -126,8 +144,8 @@ describe('round steps', () => {
     await h.tickAt('10:10:00')
     const quotes = h.messages().filter((m) => m.type === 'quote')
     expect(quotes.map((m) => m.type === 'quote' && m.phase)).toEqual(['open', 'close'])
-    expect(quotes[0]).toMatchObject({ v: 1, id: ID, tokenIn: 'WETH', tokenOut: 'USDC' })
-    expect(quotes[1]).toMatchObject({ phase: 'close' })
+    expect(quotes[0]).toMatchObject({ v: 1, id: ID, tokenIn: 'WETH', tokenOut: 'USDC', requestedAt: '2026-12-05T10:05:00Z' })
+    expect(quotes[1]).toMatchObject({ phase: 'close', requestedAt: '2026-12-05T10:10:00Z' })
     expect(h.quote).toHaveBeenCalledWith({ chainId: 1, amountIn: '1000000000000000000' }, { priority: 'score' })
   })
 
@@ -155,20 +173,110 @@ describe('round steps', () => {
         return { sequence: 8, consensusTimestamp: '1.0' }
       },
     })
+    await h.tickAt('10:04:00')
     await h.tickAt('10:05:00')
     await h.tickAt('10:06:00')
     await h.tickAt('10:07:00')
     expect(h.hcs.publish.mock.calls.filter(([, m]) => m.type === 'quote' && m.id === ID)).toHaveLength(1)
   })
+
+  it('takes the open quote late in the tolerance window', async () => {
+    const h = harness()
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:05:10')
+    expect(h.quotesFor(ID)).toMatchObject([{ phase: 'open', requestedAt: '2026-12-05T10:05:10Z' }])
+  })
+})
+
+describe('deadlines and restarts', () => {
+  it('commits nothing after openAt and voids ghost_paused', async () => {
+    const h = harness()
+    await h.tickAt('10:05:00')
+    expect(h.commitCalls()).toHaveLength(0)
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
+    expect(h.quotesFor(ID)).toHaveLength(0)
+  })
+
+  it('voids a commit that TOO_LATE rejects, without a quote', async () => {
+    const h = harness({ commit: async () => Promise.reject(new GhostError(409, 'TOO_LATE')) })
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:04:30')
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
+    expect(h.quotesFor(ID)).toHaveLength(0)
+    expect(h.commitCalls()).toHaveLength(1)
+  })
+
+  it('keeps retrying a 503 commit until openAt, then voids', async () => {
+    const h = harness({ commit: async () => Promise.reject(new GhostError(503, 'UPSTREAM_UNAVAILABLE')) })
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:04:30')
+    expect(h.commitCalls()).toHaveLength(2)
+    expect(h.store.has(`refund-needed:${ID}`)).toBe(false)
+    await h.tickAt('10:05:00')
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
+    expect(h.commitCalls()).toHaveLength(2)
+  })
+
+  it('a cold start at 10:04 voids the 09:55 and 10:00 rounds whose commit can no longer land', async () => {
+    const h = harness()
+    await h.tickAt('10:04:00')
+    expect(h.store.get('refund-needed:r-2026-12-05T10:00Z')).toEqual({ reason: 'ghost_paused' })
+    expect(h.store.get('refund-needed:r-2026-12-05T09:55Z')).toEqual({ reason: 'ghost_paused' })
+    expect(h.commitCalls('r-2026-12-05T10:00Z' as RaceId)).toHaveLength(0)
+    expect(h.quotesFor('r-2026-12-05T10:00Z' as RaceId)).toHaveLength(0)
+    expect(h.commitCalls()).toHaveLength(1)
+  })
+
+  it('a cold start at 10:12 takes no commit, quote or reveal for the 10:05 round', async () => {
+    const h = harness()
+    await h.tickAt('10:12:00')
+    expect(h.commitCalls()).toHaveLength(0)
+    expect(h.all()).toHaveLength(0)
+    expect(h.quote).not.toHaveBeenCalled()
+    expect(h.revealCalls()).toHaveLength(0)
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
+  })
+
+  it('a restart at 10:11 with commit recorded takes no open or close quote, and reveals once', async () => {
+    const h = harness()
+    h.store.set(`round:${ID}`, { commit: true })
+    await h.tickAt('10:11:00')
+    await vi.waitFor(() => expect(h.store.get(`round:${ID}`)).toMatchObject({ reveal: true }))
+    expect(h.quote).not.toHaveBeenCalled()
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'quote_unavailable' })
+    expect(h.revealCalls()).toHaveLength(1)
+    expect(h.messages()).toHaveLength(0)
+  })
+
+  it('a restart at 10:10:20 misses the close quote window and does not quote at closeAt', async () => {
+    const h = harness()
+    h.store.set(`round:${ID}`, { commit: true, open: { quoteId: 'q0', amountOut: '1', requestedAt: '2026-12-05T10:05:00Z' } })
+    await h.tickAt('10:10:20')
+    expect(h.quote).not.toHaveBeenCalled()
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'quote_unavailable' })
+  })
+
+  it('does not re-quote or re-void a round whose refund flag is set but whose round state write failed', async () => {
+    const h = harness({ quote: async () => Promise.reject(new Error('NO_ROUTE')) })
+    await h.tickAt('10:04:00')
+    h.failNextWriteTo('round:')
+    await expect(h.tickAt('10:05:00')).resolves.toBeUndefined()
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'quote_unavailable' })
+    await h.tickAt('10:05:01')
+    await h.tickAt('10:10:00')
+    expect(h.quote).toHaveBeenCalledTimes(1)
+    expect(h.all()).toHaveLength(0)
+    expect(h.revealCalls()).toHaveLength(1)
+  })
 })
 
 describe('failure paths', () => {
-  it('voids once on a quote failure at open, flags the refund, and still reveals at closeAt', async () => {
+  it('flags the refund on a quote failure at open, takes no close quote, and still reveals at closeAt', async () => {
     const h = harness({ quote: async () => Promise.reject(new Error('NO_ROUTE')) })
+    await h.tickAt('10:04:00')
     await h.tickAt('10:05:00')
-    expect(h.results()).toEqual([{ v: 1, type: 'result', id: ID, status: 'void', reason: 'quote_unavailable' }])
-    expect(h.store.get(`refund-needed:${ID}`)).toBe('void_round')
-    expect(h.store.get(`scored:${ID}`)).toBe(true)
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'quote_unavailable' })
+    expect(h.store.has(`scored:${ID}`)).toBe(false)
     expect(h.messages().filter((m) => m.type === 'quote')).toHaveLength(0)
 
     await h.tickAt('10:10:00')
@@ -176,12 +284,13 @@ describe('failure paths', () => {
     expect(h.revealCalls()).toHaveLength(1)
   })
 
-  it('publishes exactly one result over repeated polls past closeAt plus the reveal grace', async () => {
+  it('takes no quote and publishes no result over repeated polls past closeAt plus the reveal grace', async () => {
     const h = harness({ quote: async () => Promise.reject(new Error('TIMEOUT')) })
+    await h.tickAt('10:04:00')
     await h.tickAt('10:05:00')
     for (const hms of ['10:06:00', '10:07:00', '10:08:00', '10:10:00', '10:21:00']) await h.tickAt(hms)
-    expect(h.results()).toHaveLength(1)
-    expect(h.messages().filter((m) => m.type === 'quote')).toHaveLength(0)
+    expect(h.quote).toHaveBeenCalledTimes(1)
+    expect(h.all()).toHaveLength(0)
   })
 
   it('voids with ghost_paused on a 423 commit, with no quote and no reveal', async () => {
@@ -190,10 +299,9 @@ describe('failure paths', () => {
     await h.tickAt('10:05:00')
     await h.tickAt('10:10:00')
     await h.tickAt('10:30:00')
-    expect(h.results()).toEqual([{ v: 1, type: 'result', id: ID, status: 'void', reason: 'ghost_paused' }])
-    expect(h.store.get(`refund-needed:${ID}`)).toBe('void_round')
-    expect(h.store.get(`scored:${ID}`)).toBe(true)
-    expect(h.messages().filter((m) => m.type === 'quote')).toHaveLength(0)
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
+    expect(h.store.has(`scored:${ID}`)).toBe(false)
+    expect(h.all()).toHaveLength(0)
     expect(h.revealCalls()).toHaveLength(0)
     expect(h.commitCalls()).toHaveLength(1)
   })
@@ -211,6 +319,73 @@ describe('failure paths', () => {
     await h.tickAt('10:04:01')
     expect(h.commitCalls()).toHaveLength(2)
     expect(h.results()).toHaveLength(0)
+  })
+
+  it('a slow reveal does not delay the next round open quote, and is not called twice', async () => {
+    const h = harness({ reveal: () => new Promise(() => {}) })
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:05:00')
+    await h.tickAt('10:09:00')
+    await h.tickAt('10:10:00')
+    expect(h.revealCalls()).toHaveLength(1)
+    expect(h.quotesFor(NEXT)).toMatchObject([{ phase: 'open', requestedAt: '2026-12-05T10:10:00Z' }])
+    expect(h.quotesFor(ID)).toMatchObject([{ phase: 'open' }, { phase: 'close' }])
+    await h.tickAt('10:10:01')
+    expect(h.revealCalls()).toHaveLength(1)
+  })
+})
+
+describe('hand-off to the results job', () => {
+  it('a scheduler void reaches the results job, which publishes one result and refunds the pick', async () => {
+    const h = harness({ quote: async () => Promise.reject(new Error('NO_ROUTE')) })
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:05:00')
+
+    const round = { id: ID, closes_at: CLOSE, reveal_seq: null } as unknown as RoundsRow
+    const pickRows = [
+      { id: 1, round_id: ID, player_account: '0.0.5', choice: 'UP', outcome: null, refund_tx: null },
+    ] as unknown as PicksRow[]
+    const published: Message[] = []
+    const refund = vi.fn<(input: { roundId: string; reason: string }) => Promise<{ tx: string }>>(async () => ({ tx: '0.0.9@1.2' }))
+    const store = {
+      closedUnscored: async (now: Date) =>
+        now < CLOSE || h.store.has(`scored:${ID}`) ? [] : [round],
+      picks: async () => pickRows,
+      refundOwed: async () => pickRows.filter((p) => p.refund_tx === null && p.outcome === 'void'),
+      setOutcome: async (id: PicksRow['id'], outcome: string, refundTx: string | null) => {
+        const row = pickRows.find((p) => p.id === id)!
+        Object.assign(row, { outcome, refund_tx: refundTx })
+      },
+      getKv: async (k: string) => (h.store.get(k) ?? null) as never,
+      setKv: async (k: string, v: unknown) => {
+        h.store.set(k, v)
+      },
+    } as unknown as ResultStore
+    const deps = {
+      store,
+      hcs: {
+        publish: async (_topic: 'rounds', message: Message) => {
+          published.push(message)
+          return { sequence: published.length, consensusTimestamp: '1.0' }
+        },
+      },
+      ghost: { refund },
+      entryFeeTinybar: '100000000',
+      clock: () => at('10:10:00'),
+      log: createLogger(() => {}),
+    }
+
+    await scorePoll(deps)
+    await scorePoll(deps)
+
+    expect(published.filter((m) => m.type === 'result')).toMatchObject([
+      { type: 'result', id: ID, status: 'void', reason: 'quote_unavailable' },
+    ])
+    expect(published.filter((m) => m.type === 'settle')).toMatchObject([
+      { type: 'settle', id: ID, player: '0.0.5', outcome: 'void', refundTx: '0.0.9@1.2' },
+    ])
+    expect(refund).toHaveBeenCalledTimes(1)
+    expect(refund.mock.calls[0]?.[0]).toMatchObject({ roundId: ID, reason: 'void_round' })
   })
 })
 
