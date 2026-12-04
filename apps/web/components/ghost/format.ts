@@ -8,7 +8,17 @@ function isBrier(v: unknown): v is number | null {
   return v === null || (typeof v === 'number' && v >= 0 && v <= 1)
 }
 
-// Same rules as lib/ens parseRecord, plus n = w + l + t from docs/contracts/api.md.
+// The one set of record rules the profile renders by, applied to ENS and API records alike.
+export function validRecord(r: GhostRecord): boolean {
+  const fortune = fortuneParts(r.fortuneHit)
+  return (
+    isCount(r.w) && isCount(r.l) && isCount(r.t) && isCount(r.n) &&
+    r.n === r.w + r.l + r.t &&
+    isBrier(r.brier) &&
+    fortune !== null && fortune.hit <= fortune.n
+  )
+}
+
 export function parseRecord(json: string | null): GhostRecord | null {
   if (json === null) return null
   let raw: unknown
@@ -20,11 +30,9 @@ export function parseRecord(json: string | null): GhostRecord | null {
   if (!raw || typeof raw !== 'object') return null
   const { w, l, t, n, brier, fortuneHit, updated } = raw as Record<string, unknown>
   if (!isCount(w) || !isCount(l) || !isCount(t) || !isCount(n)) return null
-  if (n !== w + l + t) return null
-  if (!isBrier(brier) || typeof updated !== 'string') return null
-  const fortune = typeof fortuneHit === 'string' ? fortuneParts(fortuneHit) : null
-  if (!fortune || fortune.hit > fortune.n) return null
-  return { w, l, t, n, brier, fortuneHit: fortuneHit as string, updated }
+  if (!isBrier(brier) || typeof fortuneHit !== 'string' || typeof updated !== 'string') return null
+  const record = { w, l, t, n, brier, fortuneHit, updated }
+  return validRecord(record) ? record : null
 }
 
 export function smallSampleNote(n: number): string | null {
