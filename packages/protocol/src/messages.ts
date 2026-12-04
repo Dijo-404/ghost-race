@@ -244,7 +244,6 @@ function settle(o: Rec): SettleMessage {
     outcome === 'player_beats_ghost' || outcome === 'void'
       ? txId(o.refundTx, 'refundTx')
       : nullable(o.refundTx, () => fail('refundTx', 'must be null unless outcome is player_beats_ghost or void'))
-  // shortcut: types.ts Outcome lacks 'void' (outside this issue's owned paths), drop the cast once that line gains it
   return {
     v: 1,
     type: 'settle',
@@ -252,7 +251,7 @@ function settle(o: Rec): SettleMessage {
     player: account(o.player, 'player'),
     outcome,
     refundTx,
-  } as SettleMessage
+  }
 }
 
 function ledger(o: Rec): LedgerMessage {

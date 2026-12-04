@@ -5,7 +5,7 @@ export type GameId = RaceId | FortuneId
 
 export type Dir = 'UP' | 'DOWN' | 'FLAT'
 export type Choice = 'UP' | 'DOWN'
-export type Outcome = 'player_beats_ghost' | 'tie' | 'ghost_wins' | 'both_lose'
+export type Outcome = 'player_beats_ghost' | 'tie' | 'ghost_wins' | 'both_lose' | 'void'
 export type VoidReason = 'quote_unavailable' | 'duplicate_commit' | 'ghost_paused' | 'missing_reveal'
 export type LedgerKind = 'revenue' | 'cost' | 'veto'
 export type LedgerSource = 'entry' | 'fortune' | 'refund' | 'hcs' | 'gas' | 'input' | 'guardrail'

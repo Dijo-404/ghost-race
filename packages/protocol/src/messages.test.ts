@@ -121,7 +121,7 @@ const VALID: [string, Message][] = [
   ['fortune result void', { ...VOID_RESULT, id: FORTUNE_ID, reason: 'missing_reveal' } as Message],
   ['settle', SETTLE as Message],
   ['settle tie', { ...SETTLE, outcome: 'tie', refundTx: null } as Message],
-  ['settle void', { ...SETTLE, outcome: 'void' } as unknown as Message],
+  ['settle void', { ...SETTLE, outcome: 'void' } as Message],
   ['commit timestamp with milliseconds', { ...RACE_COMMIT, opensAt: '2026-12-05T10:05:00.123Z' } as Message],
   ['ledger revenue', LEDGER as Message],
   ['ledger cost with payee', { ...LEDGER, kind: 'cost', source: 'hcs', payee: '0.0.42', payer: undefined } as Message],
