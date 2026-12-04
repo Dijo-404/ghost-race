@@ -1,4 +1,4 @@
-import { Transaction, TransferTransaction } from '@hashgraph/sdk'
+import { AccountId, Hbar, NftId, TokenId, Transaction, TransactionId, TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './api'
 import type { FortuneCreated, PickResponse } from './api.types'
@@ -197,7 +197,20 @@ describe('payEntry', () => {
     expect(states.at(-1)).toEqual({
       step: 'failed',
       message: "Payment didn't settle, your entry wasn't taken. Try again.",
+      notTaken: true,
     })
+  })
+
+  it('keeps the payment as possibly taken when the paid retry fails with a 503', async () => {
+    const deps = fakeDeps({ pickRound: vi.fn(async (_id, _body, header) => {
+      if (!header) throw paymentRequired()
+      throw apiError(503, 'UPSTREAM_UNAVAILABLE')
+    }) as never })
+    const { states, onState } = collect()
+
+    await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow()
+
+    expect(states.at(-1)?.notTaken).toBeFalsy()
   })
 
   it('fails after one paid retry on PAYMENT_REPLAYED', async () => {
@@ -379,41 +392,14 @@ describe('wallet', () => {
     ).toEqual({ '0.0.123456': '-50000000', '0.0.9999': '50000000' })
   })
 
-  it('asks HashPack to sign the transfer only and refuses a reply with no signed transaction', async () => {
+  it('refuses to ask HashPack to sign until the signed reply can be verified', async () => {
     const wallet = await connectedWallet()
 
-    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toThrow('The wallet returned no signed transaction.')
+    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toThrow(
+      'HashPack signing is not available yet. No payment was requested.',
+    )
 
-    expect(wc.client.request).toHaveBeenCalledTimes(1)
-    const args = wc.client.request.mock.calls[0]?.[0] as {
-      topic: string
-      chainId: string
-      request: { method: string; params: { signerAccountId: string; transactionBody: string } }
-    }
-    expect(args).toMatchObject({
-      topic: 'topic-1',
-      chainId: 'hedera:testnet',
-      request: {
-        method: 'hedera_signTransaction',
-        params: { signerAccountId: 'hedera:testnet:0.0.123456' },
-      },
-    })
-    const bytes = Uint8Array.from(atob(args.request.params.transactionBody), (c) => c.charCodeAt(0))
-    const tx = Transaction.fromBytes(bytes) as TransferTransaction
-    expect(tx.transactionId?.accountId?.toString()).toBe('0.0.7162784')
-    expect(
-      Object.fromEntries(tx.hbarTransfersList.map((t) => [t.accountId.toString(), t.amount.toTinybars().toString()])),
-    ).toEqual({ '0.0.123456': '-50000000', '0.0.9999': '50000000' })
-    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
-  })
-
-  it('maps a wallet rejection to cancelled and keeps the session', async () => {
-    const wallet = await connectedWallet()
-    wc.client.request.mockImplementationOnce(async () => {
-      throw new Error('User rejected the request')
-    })
-
-    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toMatchObject({ code: 'cancelled' })
+    expect(wc.client.request).not.toHaveBeenCalled()
     expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
   })
 
@@ -432,6 +418,40 @@ describe('wallet', () => {
     expect(() =>
       wallet.checkTransfer(signedWith({ ...REQUIREMENTS.accepted, extra: { feePayer: '0.0.1' } }), payer, REQUIREMENTS.accepted),
     ).toThrow('wrong transaction account')
+  })
+
+  it('refuses a doubled payment, an NFT leg and a fee payer leg', async () => {
+    const wallet = await import('./wallet')
+    const payer = '0.0.123456'
+    const raw = (
+      legs: [string, bigint][],
+      nft = false,
+      feePayer = REQUIREMENTS.accepted.extra.feePayer,
+    ): Uint8Array => {
+      let tx = new TransferTransaction()
+        .setTransactionId(TransactionId.generate(AccountId.fromString(feePayer)))
+        .setNodeAccountIds([AccountId.fromString('0.0.3')])
+      for (const [id, tiny] of legs) tx = tx.addHbarTransfer(AccountId.fromString(id), Hbar.fromTinybars(tiny.toString()))
+      if (nft) {
+        tx = tx.addNftTransfer(
+          new NftId(TokenId.fromString('0.0.5000'), 1),
+          AccountId.fromString(payer),
+          AccountId.fromString('0.0.666'),
+        )
+      }
+      return tx.freeze().toBytes()
+    }
+    const want = 50000000n
+    const check = (bytes: Uint8Array) => () => wallet.checkTransfer(bytes, payer, REQUIREMENTS.accepted)
+
+    expect(
+      check(raw([[payer, -want], [payer, -want], [REQUIREMENTS.accepted.payTo, want], [REQUIREMENTS.accepted.payTo, want]])),
+    ).toThrow('The wallet changed the payment')
+    expect(check(raw([[payer, -want], [REQUIREMENTS.accepted.payTo, want]], true))).toThrow('token or NFT transfers added')
+    const toFeePayer = { ...REQUIREMENTS.accepted, payTo: REQUIREMENTS.accepted.extra.feePayer }
+    expect(() =>
+      wallet.checkTransfer(wallet.buildTransfer(payer, toFeePayer).toBytes(), payer, toFeePayer),
+    ).toThrow('the fee payer moves HBAR')
   })
 
   it('reports disconnected first and refuses to connect without a WalletConnect project ID', async () => {
@@ -478,15 +498,4 @@ describe('wallet', () => {
     expect(wallet.getWalletSession()).toBeNull()
   })
 
-  it('resets to disconnected when the request fails and the session is gone', async () => {
-    const wallet = await connectedWallet()
-    wc.client.request.mockImplementationOnce(async () => {
-      wc.sessions.delete('topic-1')
-      throw new Error('Session expired')
-    })
-
-    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toMatchObject({ code: 'unreachable' })
-
-    expect(wallet.getWalletSession()).toBeNull()
-  })
 })

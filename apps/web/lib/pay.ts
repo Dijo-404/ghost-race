@@ -6,7 +6,8 @@ import { connectWallet, signTransfer, WalletError } from './wallet'
 
 export type PayStep = 'connecting' | 'signing' | 'settling' | 'settled' | 'failed'
 
-export type PayState = { step: PayStep; message: string | null }
+// notTaken: the retry was answered 402 or PAYMENT_NOT_SETTLED, so no HBAR left the wallet.
+export type PayState = { step: PayStep; message: string | null; notTaken?: boolean }
 
 export type Accepted = {
   scheme: 'exact'
@@ -52,8 +53,10 @@ export const SERVER_PAYER_FALLBACK = process.env.NEXT_PUBLIC_PAYER_MODE === 'ser
 // shortcut: 10 HBAR cap above the 0.5 and 0.25 HBAR fees, upgrade when the API sends its own fee limit
 const MAX_TINYBAR = 1_000_000_000n
 
+export const NOT_SETTLED_MESSAGE = "Payment didn't settle, your entry wasn't taken. Try again."
+
 const MESSAGES = {
-  notSettled: "Payment didn't settle, your entry wasn't taken. Try again.",
+  notSettled: NOT_SETTLED_MESSAGE,
   paidUnconfirmed: 'The payment was sent but the API could not confirm it. Do not pay again. Check HashPack first.',
   refused: 'The payment request was refused. Nothing was charged.',
   closed: 'The entry window closed. Wait for the next round.',
@@ -137,7 +140,8 @@ async function pay<T>(
     report('settled')
     return res
   } catch (err) {
-    report('failed', paidMessageFor(err))
+    const notTaken = err instanceof ApiError && (err.status === 402 || err.code === 'PAYMENT_NOT_SETTLED')
+    onState?.({ step: 'failed', message: paidMessageFor(err), ...(notTaken && { notTaken }) })
     throw err
   }
 }
