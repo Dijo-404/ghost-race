@@ -1,0 +1,119 @@
+{
+  "commit-after-open": {
+    "expect": {
+      "failRule": 2,
+      "ok": false,
+      "reason": "commit_after_open"
+    },
+    "file": "commit-after-open.json",
+    "game": "race"
+  },
+  "fortune-commit-late": {
+    "expect": {
+      "failRule": 2,
+      "ok": false,
+      "reason": "commit_after_close"
+    },
+    "file": "fortune-commit-late.json",
+    "game": "fortune"
+  },
+  "fortune-price-edited": {
+    "expect": {
+      "failRule": 5,
+      "ok": false,
+      "reason": "quote_mismatch"
+    },
+    "file": "fortune-price-edited.json",
+    "game": "fortune"
+  },
+  "fortune-reveal-missing": {
+    "expect": {
+      "failRule": 4,
+      "ok": false,
+      "reason": "reveal_missing"
+    },
+    "file": "fortune-reveal-missing.json",
+    "game": "fortune"
+  },
+  "fortune-salt-changed": {
+    "expect": {
+      "failRule": 3,
+      "ok": false,
+      "reason": "commitment_mismatch"
+    },
+    "file": "fortune-salt-changed.json",
+    "game": "fortune"
+  },
+  "fortune-valid": {
+    "expect": {
+      "failRule": null,
+      "ok": true,
+      "reason": null
+    },
+    "file": "fortune-valid.json",
+    "game": "fortune"
+  },
+  "missing-reveal": {
+    "expect": {
+      "failRule": 4,
+      "ok": false,
+      "reason": "reveal_missing"
+    },
+    "file": "missing-reveal.json",
+    "game": "race"
+  },
+  "plan-changed": {
+    "expect": {
+      "failRule": 3,
+      "ok": false,
+      "reason": "commitment_mismatch"
+    },
+    "file": "plan-changed.json",
+    "game": "race"
+  },
+  "quote-edited": {
+    "expect": {
+      "failRule": 5,
+      "ok": false,
+      "reason": "quote_mismatch"
+    },
+    "file": "quote-edited.json",
+    "game": "race"
+  },
+  "reveal-before-close": {
+    "expect": {
+      "failRule": 4,
+      "ok": false,
+      "reason": "reveal_before_close"
+    },
+    "file": "reveal-before-close.json",
+    "game": "race"
+  },
+  "salt-changed": {
+    "expect": {
+      "failRule": 3,
+      "ok": false,
+      "reason": "commitment_mismatch"
+    },
+    "file": "salt-changed.json",
+    "game": "race"
+  },
+  "two-commits": {
+    "expect": {
+      "failRule": 1,
+      "ok": false,
+      "reason": "duplicate_commit"
+    },
+    "file": "two-commits.json",
+    "game": "race"
+  },
+  "valid": {
+    "expect": {
+      "failRule": null,
+      "ok": true,
+      "reason": null
+    },
+    "file": "valid.json",
+    "game": "race"
+  }
+}
