@@ -21,6 +21,8 @@ const NEXT = 'r-2026-12-05T10:10Z' as RaceId
 const at = (hms: string) => new Date(`2026-12-05T${hms}Z`)
 const OPEN = at('10:05:00')
 const CLOSE = at('10:10:00')
+// A commit consensus 0.5 s before openAt, the only kind a healthy commit can return.
+const EARLY = { consensusTimestamp: '1796465099.500000000' }
 
 type Input = { id: string }
 
@@ -38,7 +40,7 @@ function harness(
   let failIf: ((key: string, value: unknown) => boolean) | null = null
   const messages: Message[] = []
   let quotes = 0
-  const commit = vi.fn<(input: Input) => Promise<unknown>>(opts.commit ?? (async () => ({})))
+  const commit = vi.fn<(input: Input) => Promise<unknown>>(opts.commit ?? (async () => EARLY))
   const reveal = vi.fn<(input: Input) => Promise<unknown>>(opts.reveal ?? (async () => ({})))
   const quote = vi.fn(
     opts.quote ??
@@ -246,7 +248,7 @@ describe('deadlines and restarts', () => {
   })
 
   it('a cold start at 10:04 flags the 09:55 and 10:00 rounds for refund without publishing, and asks the ghost once for each', async () => {
-    const h = harness({ commit: async (input) => (input.id === ID ? {} : Promise.reject(new GhostError(409, 'TOO_LATE'))) })
+    const h = harness({ commit: async (input) => (input.id === ID ? EARLY : Promise.reject(new GhostError(409, 'TOO_LATE'))) })
     await h.tickAt('10:04:00')
     expect(h.store.get('refund-needed:r-2026-12-05T10:00Z')).toEqual({ reason: 'ghost_paused' })
     expect(h.store.get('refund-needed:r-2026-12-05T09:55Z')).toEqual({ reason: 'ghost_paused' })
@@ -313,6 +315,35 @@ describe('deadlines and restarts', () => {
   })
 })
 
+describe('commit consensus against openAt', () => {
+  const late = (consensusTimestamp: string) => harness({ commit: async () => ({ consensusTimestamp }) })
+
+  it.each([
+    ['exactly at openAt', '1796465100.000000000'],
+    ['1 s after openAt', '1796465101.000000000'],
+    ['a malformed stamp', 'soon'],
+  ])('voids a commit stamped %s with no quote and no publish', async (_label, consensus) => {
+    const h = late(consensus)
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:05:00')
+    expect(h.commitCalls()).toHaveLength(1)
+    expect(h.store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
+    expect(h.store.get(`round:${ID}`)).toMatchObject({ voided: 'ghost_paused' })
+    expect(h.store.get(`round:${ID}`)).not.toHaveProperty('commit')
+    expect(h.quotesFor(ID)).toHaveLength(0)
+    expect(h.messages()).toHaveLength(0)
+  })
+
+  it('proceeds when the commit is stamped 1 ms before openAt', async () => {
+    const h = late('1796465099.999000000')
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:05:00')
+    expect(h.store.has(`refund-needed:${ID}`)).toBe(false)
+    expect(h.store.get(`round:${ID}`)).toMatchObject({ commit: true, open: { quoteId: 'q1' } })
+    expect(h.quotesFor(ID)).toMatchObject([{ phase: 'open' }])
+  })
+})
+
 describe('failure paths', () => {
   it('flags the refund on a quote failure at open, takes no close quote, and still reveals at closeAt', async () => {
     const h = harness({ quote: async () => Promise.reject(new Error('NO_ROUTE')) })
@@ -368,7 +399,7 @@ describe('failure paths', () => {
   })
 
   it('a slow commit for the next round does not delay the current round close quote', async () => {
-    const h = harness({ commit: (input) => (input.id === NEXT ? new Promise(() => {}) : Promise.resolve({})) })
+    const h = harness({ commit: (input) => (input.id === NEXT ? new Promise(() => {}) : Promise.resolve(EARLY)) })
     await h.tickNoWait('10:04:00')
     await h.tickNoWait('10:05:00')
     await h.tickNoWait('10:09:00')
@@ -396,7 +427,7 @@ describe('failure paths', () => {
   })
 
   it('a commit hung on one round leaves the next round open quote to land inside the tolerance', async () => {
-    const h = harness({ commit: (input) => (input.id === ID ? new Promise(() => {}) : Promise.resolve({})) })
+    const h = harness({ commit: (input) => (input.id === ID ? new Promise(() => {}) : Promise.resolve(EARLY)) })
     await h.tickNoWait('10:04:00')
     await h.tickNoWait('10:05:00')
     await h.tickNoWait('10:09:00')
@@ -412,7 +443,7 @@ describe('failure paths', () => {
   it('a kv read that throws for one round does not reject the tick or stall the next round', async () => {
     const now = at('10:10:00')
     const store = new Map<string, unknown>()
-    const commit = vi.fn(async () => ({}))
+    const commit = vi.fn(async () => EARLY)
     const quote = vi.fn(async () => ({
       quoteId: 'q1',
       chainId: 1,

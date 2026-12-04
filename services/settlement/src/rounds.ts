@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg'
 import { PAIR, REVEAL_GRACE_SECONDS, ROUND_SECONDS, SEAL_LEAD_SECONDS } from '@ghost/protocol/constants'
 import type { Message, RaceId, VoidReason } from '@ghost/protocol/types'
-import { GhostError, type GhostClient } from './ghostclient.js'
+import { GhostError, type CommitResult, type GhostClient } from './ghostclient.js'
 import type { HcsPublisher } from './hcs.js'
 import type { Logger } from './log.js'
 import type { Quote, UniswapClient } from './uniswap.js'
@@ -52,6 +52,9 @@ const iso = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z')
 const key = (id: RaceId) => `round:${id}`
 const refundKey = (id: RaceId) => `refund-needed:${id}`
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
+// consensusTimestamp is "seconds.nanos"; openAt is whole-second, so comparing whole seconds is exact. Malformed input is not before openAt.
+const beforeOpen = (consensus: string, openAt: Date) =>
+  /^\d+(\.\d+)?$/.test(consensus) && Number(consensus.split('.')[0]) < openAt.getTime() / 1000
 
 export function roundIdAt(date: Date): RaceId {
   const boundary = new Date(Math.floor(date.getTime() / ROUND_MS) * ROUND_MS)
@@ -128,8 +131,9 @@ export function createRounds(deps: RoundDeps) {
 
       if (!voided && !state.commit) {
         if (now < times.commitAt.getTime()) return
+        let receipt: CommitResult
         try {
-          await ghost.commit({ game: 'race', id, opensAt: iso(times.openAt), closesAt: iso(times.closeAt) })
+          receipt = await ghost.commit({ game: 'race', id, opensAt: iso(times.openAt), closesAt: iso(times.closeAt) })
         } catch (err) {
           // After openAt a failed commit may still have landed with picks, so void it for the results job to refund.
           const refused = err instanceof GhostError && (err.status === 423 || err.code === 'TOO_LATE')
@@ -138,6 +142,11 @@ export function createRounds(deps: RoundDeps) {
             continue
           }
           throw err
+        }
+        // A retry can get back a commit the ghost published after openAt; rule 2 of the verify path rejects it.
+        if (!beforeOpen(receipt.consensusTimestamp, times.openAt)) {
+          await voidRound(id, 'ghost_paused')
+          continue
         }
         await patch(id, { commit: true })
         continue
