@@ -1,5 +1,6 @@
 // ENS reads on Sepolia for the ghost's name (records listed in docs/spec.md, ENSv2 section).
 import { createPublicClient, http } from 'viem'
+import { normalize } from 'viem/ens'
 import { sepolia } from 'viem/chains'
 import { env } from './env'
 
@@ -42,18 +43,20 @@ const KEYS = {
 
 const HEDERA_ID = /^0\.0\.\d+$/
 
-const cache = new Map<string, GhostIdentity>()
+// Short TTL: the ghost record is rewritten after every round, so a long-lived cache would freeze it.
+const CACHE_TTL_MS = 60_000
+const cache = new Map<string, { identity: GhostIdentity; at: number }>()
 
 function client() {
   return createPublicClient({ chain: sepolia, transport: http(env.sepoliaRpcUrl) })
 }
 
 export async function resolveAddress(name: string): Promise<string | null> {
-  return (await client().getEnsAddress({ name })) ?? null
+  return (await client().getEnsAddress({ name: normalize(name) })) ?? null
 }
 
 export async function getTextRecord(name: string, key: string): Promise<string | null> {
-  return (await client().getEnsText({ name, key })) ?? null
+  return (await client().getEnsText({ name: normalize(name), key })) ?? null
 }
 
 export async function getGhostTopics(name: string): Promise<GhostTopics> {
@@ -64,9 +67,10 @@ export async function getGhostTopics(name: string): Promise<GhostTopics> {
 
 export async function resolveGhostIdentity(name: string): Promise<GhostIdentity> {
   const hit = cache.get(name)
-  if (hit) return hit
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.identity
   const identity = await lookup(name)
-  if (identity.source === 'ens') cache.set(name, identity)
+  if (identity.source === 'ens') cache.set(name, { identity, at: Date.now() })
+  else cache.delete(name)
   return identity
 }
 

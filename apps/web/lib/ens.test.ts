@@ -122,6 +122,39 @@ describe('resolveGhostIdentity', () => {
     expect(mocks.getEnsAddress).toHaveBeenCalledTimes(1)
   })
 
+  it('refetches a cached identity after the TTL', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-05T10:00:00Z'))
+    try {
+      await resolveGhostIdentity('ttl.test.eth')
+      vi.setSystemTime(new Date('2026-12-05T10:00:59Z'))
+      await resolveGhostIdentity('ttl.test.eth')
+      expect(mocks.getEnsAddress).toHaveBeenCalledTimes(1)
+
+      vi.setSystemTime(new Date('2026-12-05T10:01:01Z'))
+      await resolveGhostIdentity('ttl.test.eth')
+      expect(mocks.getEnsAddress).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('normalizes the name, so an uppercase name resolves like lowercase', async () => {
+    const id = await resolveGhostIdentity('Upper.Test.ETH')
+
+    expect(id.source).toBe('ens')
+    expect(mocks.getEnsAddress).toHaveBeenCalledWith({ name: 'upper.test.eth' })
+    expect(mocks.getEnsText).toHaveBeenCalledWith({ name: 'upper.test.eth', key: 'hedera.topics' })
+  })
+
+  it('falls back to env for a name that does not normalize', async () => {
+    const id = await resolveGhostIdentity('bad..test.eth')
+
+    expect(id.source).toBe('env')
+    expect(id.error).toMatch(/ENS lookup failed/)
+    expect(mocks.getEnsAddress).not.toHaveBeenCalled()
+  })
+
   it('falls back to env without a lookup for an empty name', async () => {
     const id = await resolveGhostIdentity('')
 
