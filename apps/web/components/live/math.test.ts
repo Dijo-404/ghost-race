@@ -41,6 +41,10 @@ describe('shouldPoll', () => {
     expect(shouldPoll('void')).toBe(false)
     expect(shouldPoll('sealed')).toBe(false)
   })
+
+  it('polls during entry so the screen moves on to racing', () => {
+    expect(shouldPoll('entry')).toBe(true)
+  })
 })
 
 describe('movePoints', () => {
@@ -49,19 +53,26 @@ describe('movePoints', () => {
     { ts: '2026-12-05T10:49:30Z', price: '3400.00' },
     { ts: '2026-12-05T10:50:15Z', price: '3419.3751' },
     { ts: '2026-12-05T10:51:00Z', price: '3401.1' },
+    { ts: '2026-12-05T10:55:30Z', price: '3500.0' },
   ]
   const from = Date.parse('2026-12-05T10:50:00Z')
+  const to = Date.parse('2026-12-05T10:55:00Z')
 
-  it('uses the protocol move for each sample after the open', () => {
-    const series = movePoints(open, samples, from)
+  it('uses the protocol move for each sample inside the round', () => {
+    const series = movePoints(open, samples, from, to)
     expect(series).toEqual([
       { t: Date.parse('2026-12-05T10:50:15Z'), v: moveBps(open, '3419.3751') },
       { t: Date.parse('2026-12-05T10:51:00Z'), v: moveBps(open, '3401.1') },
     ])
   })
 
+  it('drops samples after the close', () => {
+    const series = movePoints(open, samples, from, to)
+    expect(series.some((p) => p.t > to)).toBe(false)
+  })
+
   it('keeps the protocol flat move exact', () => {
-    const series = movePoints('1000', [{ ts: '2026-12-05T10:50:15Z', price: '1000.2' }], from)
+    const series = movePoints('1000', [{ ts: '2026-12-05T10:50:15Z', price: '1000.2' }], from, to)
     expect(series).toEqual([{ t: Date.parse('2026-12-05T10:50:15Z'), v: moveBps('1000', '1000.2') }])
   })
 })

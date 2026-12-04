@@ -1,13 +1,18 @@
+import { moveBps } from '@ghost/protocol/score'
 import { describe, expect, it, vi } from 'vitest'
-import type { Round, RoundState } from '../../lib/api.types'
+import type { Quote, Round, RoundState } from '../../lib/api.types'
 import { readRace } from './race'
 
 const SAMPLES = [
   { ts: '2026-12-05T10:50:15Z', price: '3419.3751' },
   { ts: '2026-12-05T10:51:00Z', price: '3401.1' },
+  { ts: '2026-12-05T10:55:30Z', price: '3500.0' },
+  { ts: '2026-12-05T10:56:10Z', price: '3600.0' },
 ]
 
-function round(state: RoundState, picks: Round['picks'] = []): Round {
+const CLOSE: Quote = { price: '3410.10', quoteId: 'c', ref: { topicId: '0.0.1', sequence: 2, consensusTimestamp: '2.0', url: '' } }
+
+function round(state: RoundState, picks: Round['picks'] = [], closeQuote: Quote | null = null): Round {
   return {
     id: 'r-2026-12-05T10:50Z',
     state,
@@ -15,7 +20,7 @@ function round(state: RoundState, picks: Round['picks'] = []): Round {
     closesAt: '2026-12-05T10:55:00Z',
     commit: null,
     openQuote: { price: '3412.55', quoteId: 'q', ref: { topicId: '0.0.1', sequence: 1, consensusTimestamp: '1.0', url: '' } },
-    closeQuote: null,
+    closeQuote,
     picks,
     reveal: null,
     result: null,
@@ -38,8 +43,8 @@ describe('readRace', () => {
     expect(await readRace('r', null, deps(round('void')))).toEqual({ kind: 'reveal' })
   })
 
-  it('keeps polling for racing and closed rounds', async () => {
-    for (const state of ['racing', 'closed'] as const) {
+  it('keeps polling for entry, racing and closed rounds', async () => {
+    for (const state of ['entry', 'racing', 'closed'] as const) {
       const step = await readRace('r', null, deps(round(state)))
       expect(step.kind === 'view' && step.poll).toBe(true)
     }
@@ -61,6 +66,21 @@ describe('readRace', () => {
     const step = await readRace('r', null, deps(round('racing')))
     expect(step.kind === 'view' && step.view.move.length).toBe(2)
     expect(step.kind === 'view' && step.view.price.length).toBe(2)
+  })
+
+  it('ignores samples after the close and ends on the close quote', async () => {
+    const step = await readRace('r', null, deps(round('closed', [], CLOSE)))
+    if (step.kind !== 'view') throw new Error('expected a view')
+    const closeMs = Date.parse('2026-12-05T10:55:00Z')
+    expect(step.view.move.every((p) => p.t <= closeMs)).toBe(true)
+    expect(step.view.move.at(-1)).toEqual({ t: closeMs, v: moveBps('3412.55', '3410.10') })
+    expect(step.view.price.at(-1)).toEqual({ t: closeMs, v: 3410.1 })
+  })
+
+  it('reads an entry round as a view that keeps polling', async () => {
+    const step = await readRace('r', null, deps(round('entry')))
+    expect(step.kind === 'view' && step.poll).toBe(true)
+    expect(step.kind === 'view' && step.view.round.state).toBe('entry')
   })
 
   it('surfaces a failed round read instead of inventing a view', async () => {

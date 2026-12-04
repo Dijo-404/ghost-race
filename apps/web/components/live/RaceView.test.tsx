@@ -7,6 +7,7 @@ import { RaceView } from './RaceView'
 import type { LiveView } from './race'
 
 const FROM = Date.parse('2026-12-05T10:50:00Z')
+const TO = Date.parse('2026-12-05T10:55:00Z')
 
 function round(state: RoundState): Round {
   return {
@@ -28,8 +29,8 @@ function view(state: RoundState, close: string, choice: LiveView['choice'] = nul
   const samples = [{ ts: '2026-12-05T10:51:00Z', price: close }]
   return {
     round: round(state),
-    price: pricePoints(samples, FROM),
-    move: movePoints('1000', samples, FROM),
+    price: pricePoints(samples, FROM, TO),
+    move: movePoints('1000', samples, FROM, TO),
     choice,
   }
 }
@@ -58,6 +59,13 @@ describe('RaceView states', () => {
     const nowMs = Date.parse('2026-12-05T10:53:55Z')
     const html = renderToString(<RaceView view={view('racing', '1001')} nowMs={nowMs} error={null} />)
     expect(html).toContain('1:05')
+  })
+
+  it('counts the time left during entry', () => {
+    const nowMs = Date.parse('2026-12-05T10:53:55Z')
+    const html = renderToString(<RaceView view={view('entry', '1001')} nowMs={nowMs} error={null} />)
+    expect(html).toContain('1:05')
+    expect(html).not.toContain('The race has not started.')
   })
 
   it('shows waiting for the reveal when closed', () => {
