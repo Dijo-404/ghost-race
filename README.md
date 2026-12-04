@@ -1,75 +1,92 @@
 # Ghost Race
 
-A 5-minute market race between you and an AI "ghost" trader whose move is sealed on Hedera before the round opens. Anyone can prove afterwards that the ghost never changed it.
-
-Built for the ETHGlobal Agentic Markets hackathon. Testnet only, no real money.
+A 5-minute market race between you and an AI "ghost" trader. The ghost's move is sealed on Hedera before the round opens, so anyone can check afterwards that it did not change the move. Built for the ETHGlobal Agentic Markets hackathon. Testnet only, no real money.
 
 ## How it works
 
-1. **Seal.** At T−60 s the ghost posts `sha256(plan + salt)` to a Hedera Consensus Service topic.
-2. **Race.** You swipe UP, DOWN or SIT within the entry window. Open and close prices come from the Uniswap API, so both sides are scored on the same public numbers.
-3. **Reveal.** The ghost publishes its plan and salt and executes the plan as a testnet swap.
-4. **Verify.** Your browser recomputes the hash from Mirror Node data and turns green only if the ghost's move matches what it sealed.
+1. **Seal.** At T−60 s the ghost posts `sha256(JCS(plan) | salt)` to the Hedera commits topic. The exact encoding is in [docs/contracts/protocol.md](docs/contracts/protocol.md).
+2. **Race.** You pick UP, DOWN or SIT within the entry window. Open and close prices are two Uniswap API quotes, so both sides are scored on the same public numbers.
+3. **Reveal.** After the close, the ghost publishes its plan and salt, and executes the plan as a guarded testnet swap.
+4. **Verify.** Your browser recomputes the hash from Mirror Node data and turns the checks green only if the revealed move matches what was sealed. The tamper control shows a failing check on purpose.
 
-Also: **Ghost's Fortune**, a side mode where the same seal backs a checkable next-day call sold for a few cents over x402. The ghost lives at an ENSv2 name whose record its hot key can update but whose payout address it cannot touch.
+Also: **Ghost's Fortune**, a side mode where the same seal backs a checkable next-day call, bought with x402. The ghost lives at an ENSv2 name. Its hot key writes a text record; the payout address is the thing the negative test checks.
 
-## Layout
+## Architecture
 
-```text
-apps/web/               Next.js frontend: race, fortune, verify, profile, ledger
-services/ghost/         Python (FastAPI): brain, commit/reveal, fortunes, refunds
-services/settlement/    TypeScript: scheduler, Uniswap, scoring, swap, ENS records
-services/api/           TypeScript (Express): x402 routes, read routes, indexer
-packages/protocol/      Shared hashing, schemas, scoring, verify rules
-packages/store/         Shared Postgres schema and queries
-scripts/                Topics, accounts, ENS setup, negative test, playtest seeding
-docs/                   spec, contracts, test vectors
+| Component | Code | Job |
+| --- | --- | --- |
+| `ghost` | `services/ghost` (Python, FastAPI) | Plans, salts, commits and reveals, fortunes, refunds |
+| `settlement` | `services/settlement` (TypeScript) | Round scheduler, price samples, Uniswap quotes, testnet swap, scoring, HCS publishing, ENS record |
+| `api` | `services/api` (Express) | x402-gated pick and fortune routes, read routes, Mirror Node indexer |
+| `web` | `apps/web` (Next.js) | Race, live, reveal, fortune, ghost, ledger and Verify screens |
+| protocol | `packages/protocol` | Hashing (JCS), constants, scoring, verify rules, Mirror Node reader |
+| store | `packages/store` | Postgres cache schema and queries |
+
+The Hedera topics are the source of truth. The Postgres cache can be rebuilt from the Mirror Node. Each topic's submit key is held by our services, so nobody else can write to it, and anyone can read all three through the Mirror Node. The full diagrams (components, one round, pick hand-off, verify trust boundary) are in [docs/architecture.md](docs/architecture.md).
+
+## Quickstart
+
+Requires Node 22+, npm 10+, Python 3.12+ and [uv](https://docs.astral.sh/uv/). Full local run (Postgres, each service, the web app) and the mock-mode path are in [docs/run.md](docs/run.md).
+
+```bash
+cp .env.example .env        # fill in the names you need; never commit .env
+npm install
+npm run build
+npm test
+(cd services/ghost && uv sync && uv run pytest)
 ```
+
+Mock mode needs no keys and no services: set `NEXT_PUBLIC_USE_MOCK=true` in `.env`, then `npm run dev -w @ghost/web` and open http://localhost:3000.
+
+To run the stack, follow [docs/run.md](docs/run.md). The demo script is in [docs/demo.md](docs/demo.md). Each package documents its own commands and extension points in its README: [services/ghost](services/ghost/README.md), [services/settlement](services/settlement/README.md), [services/api](services/api/README.md), [apps/web](apps/web/README.md), [scripts](scripts/README.md), [packages/protocol](packages/protocol/README.md), [packages/store](packages/store/README.md).
 
 ## Docs
 
 | File | Purpose |
 | --- | --- |
+| [docs/run.md](docs/run.md) | Local run: full stack and mock mode |
+| [docs/demo.md](docs/demo.md) | Three-minute demo script and judge answers |
+| [docs/architecture.md](docs/architecture.md) | Components, topics, sequence diagrams, Verify trust boundary |
 | [docs/spec.md](docs/spec.md) | Full technical design |
 | [docs/contracts/protocol.md](docs/contracts/protocol.md) | Hashing, topics, messages, scoring, verify rules |
 | [docs/contracts/api.md](docs/contracts/api.md) | Public HTTP API |
 | [docs/contracts/internal.md](docs/contracts/internal.md) | Service-to-service API and ownership |
+| [docs/x402.md](docs/x402.md) | x402 on Hedera testnet: confirmed facts and open items |
+| [docs/backtest.md](docs/backtest.md) | Backtest of the ghost's model (see its status there) |
+| [FEEDBACK.md](FEEDBACK.md) | Dated log of Uniswap API probes and gaps |
 | [docs/test-vectors.json](docs/test-vectors.json) | Hash conformance suite for every language |
 | [packages/store/schema.sql](packages/store/schema.sql) | Cache schema |
-
-## Getting started
-
-Requires Node 22+, npm 10+, Python 3.12+ and [uv](https://docs.astral.sh/uv/).
-
-```bash
-cp .env.example .env
-npm install
-npm run build
-npm test
-cd services/ghost && uv sync && uv run pytest
-```
-
-Each package documents its own run commands in its README.
+| [AI_USAGE.md](AI_USAGE.md) | Which files were written or assisted by AI tools |
 
 ## Working on this repo
 
-Work is split into 79 independent, labelled [GitHub issues](https://github.com/Dijo-404/ghost-race/issues) grouped into three [milestones](https://github.com/Dijo-404/ghost-race/milestones): M1 core loop (Fri 4 Dec), M2 features (Sat 5 Dec), M3 submission (Sun 6 Dec). Filter by `area:*`, `p0`/`p1`/`stretch`, `agent-ready` and `human`. Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before claiming one.
-
-## Honest limits
-
-- Testnet only. No real-value payouts.
-- A small number of rounds proves nothing about long-run skill; every metric shows its sample size.
-- Swap profit and loss is never presented as performance. Performance comes only from quote-based scoring.
+Work is split into labelled [GitHub issues](https://github.com/Dijo-404/ghost-race/issues) grouped into milestones. Read [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md) before claiming one.
 
 ## Prize map
 
-Filled in as work lands: prize, files, live IDs, explorer links.
+Sponsor tracks we entered. Live IDs were read from the Hedera Mirror Node (testnet) on 2026-12-04 unless marked pending. HashScan links were not checked from our build environment (HashScan returned HTTP 404 for every path there, including its root page), so open them to confirm.
 
-| Prize | Files | Live IDs |
-| --- | --- | --- |
-| Hedera | TBD | TBD |
-| Uniswap | `services/settlement/src/uniswap.ts` | TBD |
-| ENS | TBD | TBD |
+| Prize | How we used it | Files | Live IDs | Explorer links |
+| --- | --- | --- | --- | --- |
+| Hedera (Most Profitable Agent and Smartest DeFi Agent, one partner) | Hedera Consensus Service is the public record. The `commits` topic holds the sealed commit and the reveal. The `rounds` topic holds quotes, picks, results and settlements, and the `ledger` topic holds revenue and cost entries (threshold key of ghost and operator). Paid routes use x402 with the Blocky402 facilitator on Hedera testnet; that path is not yet settled live. | `services/ghost/src/ghost/hcs.py`, `services/settlement/src/hcs.ts`, `services/settlement/src/ledger.ts`, `services/api/src/indexer/`, `packages/protocol/src/mirror.ts`, `packages/protocol/src/verify.ts`, `scripts/src/topics.ts`, `scripts/src/accounts.ts`, `docs/x402.md` | Topics: `0.0.11729595` (commits, memo `ghost-race:commits`), `0.0.11729596` (rounds), `0.0.11729597` (ledger). Ghost account `0.0.11729591`. Operator account `0.0.11717277`. At the check, all three topics had no messages yet. | [commits](https://hashscan.io/testnet/topic/0.0.11729595), [rounds](https://hashscan.io/testnet/topic/0.0.11729596), [ledger](https://hashscan.io/testnet/topic/0.0.11729597), [ghost account](https://hashscan.io/testnet/account/0.0.11729591), [operator account](https://hashscan.io/testnet/account/0.0.11717277). x402 settlement transaction: pending (none sent). |
+| Uniswap (Best Uniswap API integration) | Uniswap Trading API prices each round: opening and closing quotes, WETH to USDC on Ethereum mainnet (`QUOTE_CHAIN_ID=1`). The ghost's revealed plan executes as a testnet swap on Sepolia (`SWAP_CHAIN_ID=11155111`) through the Sepolia router, with Permit2 approvals. Every swap passes the guardrails (kill switch, per-swap and daily caps, slippage) before it is sent. | `services/settlement/src/uniswap.ts`, `services/settlement/src/swap.ts`, `services/settlement/src/guardrails.ts`, `scripts/src/route.ts`, `FEEDBACK.md` | Live facts (2026-12-04 probe, quote calls only): mainnet quote of 1 WETH to USDC returned 1583.77 USDC; Sepolia and Unichain Sepolia quotes returned, and the probe calls those pools thin. No quote ID, swap transaction hash or approval is recorded yet. | Pending: no swap has run. |
+| ENS (AI agents with ENSv2) | The ghost has an ENSv2 name on Sepolia. The hot key is meant to write the `ghostrace.record` text record only, and the negative run below tests that it cannot change the payout address. The frontend resolves the name and reads the record instead of hard-coding it. | `scripts/src/ens.ts`, `scripts/src/negative.ts`, `services/settlement/src/ens.ts`, `services/settlement/src/jobs/records.ts`, `apps/web/lib/ens.ts` | Parent name `ghost-run.eth` (registered on Sepolia, reported by the team; not checked from this repo). Intended ghost name `moth.ghost-run.eth`. Resolver `0xadFf96815051fD1Cb5C0f5c68b98F60eE747E149` (from `scripts/src/ens.ts`). Record setup: pending funding. | Pending: no transaction hash exists yet. The negative `setAddr` run (expected revert `EACUnauthorizedAccountRoles`) is pending funding. |
+
+Which parts are live today: the three topics and the two accounts exist on Hedera testnet. The quote probes ran against the real Uniswap API. Nothing else in this table has run live yet.
+
+## Honest limits
+
+- **Testnet only.** No real-value payouts. The swap leg runs on Sepolia, and the Hedera money is testnet HBAR.
+- **Small samples.** A handful of rounds proves nothing about long-run skill. Every metric shows its sample size `n`.
+- **Scoring is quote-based.** Swap profit and loss is never presented as performance. Performance comes only from the two Uniswap quotes per round.
+- **Thin pools.** Sepolia pools are thin, so testnet swaps can be skipped or fail. A skipped swap is shown as "Swap skipped." in Verify; it is not hidden.
+- **Free picks are not public.** With `X402_ENABLED=false`, entries get a `free-` payment ID. Settlement does not write them to HCS and books no ledger entry. Those picks are for playtesting only.
+- **Browser payment is not x402 yet.** The web app pays by a direct HashPack transfer. It does not match the facilitator contract in [docs/x402.md](docs/x402.md), so a browser payment cannot settle through the facilitator until that changes.
+- **Live runs are pending.** Not yet run: the ENS record setup, the negative `setAddr` run (both need Sepolia funding), a live Uniswap swap, an x402 `/settle` on testnet, and the recorded live rounds in `docs/live.md`. Nothing in this README is a live result until its row says so.
+- **Unverified links.** HashScan pages were not checked from our build environment (see the prize map note).
+- **Ledger rules.** Revenue and cost are in tinybar. Sepolia gas is shown separately and never added to tinybar. Team accounts are listed and excluded from revenue.
+- **Prize claims need evidence.** We claim the Hedera Most Profitable Agent prize only with 15 or more distinct outside payers in `/api/ledger`.
+- **Open ENS scope.** The `ghostrace.record` key scope (per key or per record type) is still to be confirmed at the ENSv2 workshop. Until then the README describes the scope as the code writes it.
 
 ## License
 
