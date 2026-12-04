@@ -39,6 +39,7 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `ENS_OWNER_KEY` | - | empty | - | - | required | never on a host; setup only, kept offline; operator shell for ENS setup |
 | `ENS_PARENT` | - | - | - | - | required | operator shell for ENS setup only; ENS parent name |
 | `ENS_SCOPE_MECHANISM` | - | - | - | - | required | operator shell for ENS setup only; `per-key` or `per-type` |
+| `ENS_SIMULATE` | - | - | - | - | optional | operator shell only, with `--dry-run`; `1` simulates the owner writes for an ENS setup dry run; never set on a host |
 | `ENTRY_FEE_TINYBAR` | optional | optional | optional | - | optional | ghost, settlement, api hosts |
 | `ENTRY_WINDOW_SECONDS` | optional | optional | optional | - | - | ghost, settlement, api hosts |
 | `FACILITATOR_URL` | - | - | required | - | - | api host |
