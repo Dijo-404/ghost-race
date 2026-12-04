@@ -55,6 +55,12 @@ Request body `{"choice":"UP","player":"0.0.123456"}`, `choice` is `UP` or `DOWN`
 - Paid and accepted: `200 {"pick":{"id":"r-…","player":"0.0.123456","choice":"UP","paymentTx":"…"}}`. The pick is saved as pending; settlement logs it to HCS.
 - `409 ENTRY_CLOSED` outside the entry window. `409 PAYMENT_REPLAYED` if `paymentTx` was already used. `422 INVALID_CHOICE`, `422 INVALID_PLAYER`.
 
+### x402 payment handling (services/api/src/x402.ts, paywall.ts)
+
+- `X402_ENABLED` must be `true` or `false`. Unset outside production means `false`; unset in production stops the API from starting. When `false`, the paywall skips payment and sets `payment.mode` to `free` (demo only).
+- Settlement calls `POST {FACILITATOR_URL}/settle` with `{"x402Version":1,"paymentHeader":"<X-PAYMENT>","paymentRequirements":{…accepts[0]}}`. Expected reply: `{"success":true,"transaction":"0.0.N@sec.nanos","payer":"0.0.N"}`. A 4xx or `success: false` gives `402 PAYMENT_NOT_SETTLED`. A 5xx, a timeout after 5 s, a network error or a malformed `transaction` gives `503 UPSTREAM_UNAVAILABLE`.
+- Network ID: `hedera-testnet` is a placeholder, not confirmed. The Hedera x402 workshop must confirm it and the `X-PAYMENT` payload shape, then this section must be updated. Until then, real facilitator traffic is unverified.
+
 ## POST /api/fortunes (x402, fortune fee)
 
 No body needed. After payment: `200 {"id":"f-1a2b3c4d","commit":"HcsRef","deadline":"2026-12-06T10:07:31Z","feeTinybar":"…"}`. The claim text is never returned. Optional body `{"buyer":"0.0.123456","horizon":"speed"}`; `speed` selects the 10-minute demo horizon.

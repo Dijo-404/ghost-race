@@ -1,0 +1,214 @@
+import express from 'express';
+import request from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from './config.js';
+import type { Ctx } from './ctx.js';
+import { errorHandler, ApiError } from './errors.js';
+import { paywall } from './paywall.js';
+import { parseX402Enabled, paymentRequirements, settle } from './x402.js';
+
+const config = loadConfig({});
+const ID_RE = /^free-[0-9a-f-]{36}$/;
+const TX = (n: number) => `0.0.5@1764929110.${String(n).padStart(9, '0')}`;
+
+let txSeq = 0;
+const nextTx = () => TX(++txSeq);
+
+function facilitator(reply: (url: string) => Response) {
+  return vi.fn(async (input: URL | string) => reply(String(input)));
+}
+
+function appWith(kind: 'entry' | 'fortune', fetchFn: typeof fetch) {
+  const ctx: Ctx = {
+    config,
+    pool: () => {
+      throw new Error('no database in unit tests');
+    },
+    fetch: fetchFn,
+  };
+  const app = express();
+  app.use(express.json());
+  app.locals.ctx = ctx;
+  app.post('/api/route', paywall(kind), (_req, res) => {
+    res.json({ payment: res.locals.payment });
+  });
+  app.use(errorHandler);
+  return app;
+}
+
+const settledReply = (tx: string) => () =>
+  Response.json({
+    success: true,
+    transaction: tx,
+    network: 'hedera-testnet',
+    payer: '0.0.123456',
+  });
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+describe('parseX402Enabled', () => {
+  it('accepts true and false', () => {
+    expect(parseX402Enabled({ X402_ENABLED: 'true' })).toBe(true);
+    expect(parseX402Enabled({ X402_ENABLED: 'false' })).toBe(false);
+  });
+
+  it('returns false when unset outside production', () => {
+    expect(parseX402Enabled({})).toBe(false);
+    expect(parseX402Enabled({ NODE_ENV: 'test' })).toBe(false);
+  });
+
+  it('throws naming X402_ENABLED when unset in production', () => {
+    expect(() => parseX402Enabled({ NODE_ENV: 'production' })).toThrow(/X402_ENABLED/);
+  });
+
+  it.each(['maybe', 'TRUE'])('throws naming X402_ENABLED for %s', (value) => {
+    expect(() => parseX402Enabled({ X402_ENABLED: value })).toThrow(/X402_ENABLED/);
+  });
+});
+
+describe('paywall free mode', () => {
+  it('lets the request through with a free id and no payment', async () => {
+    vi.stubEnv('X402_ENABLED', 'false');
+    const app = appWith('entry', vi.fn() as unknown as typeof fetch);
+    const first = await request(app).post('/api/route').send({ player: '0.0.123456' });
+    const second = await request(app).post('/api/route').send({});
+    expect(first.status).toBe(200);
+    expect(first.body.payment).toEqual({
+      id: expect.stringMatching(ID_RE),
+      payer: '0.0.123456',
+      amountTinybar: '0',
+      mode: 'free',
+    });
+    expect(second.body.payment.id).toMatch(ID_RE);
+    expect(second.body.payment.id).not.toBe(first.body.payment.id);
+    expect(second.body.payment.payer).toBeNull();
+  });
+});
+
+describe('paywall x402 mode', () => {
+  it('answers 402 with the accepts entry when no X-PAYMENT header is sent', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const fetchFn = vi.fn();
+    const app = appWith('entry', fetchFn as unknown as typeof fetch);
+    const res = await request(app).post('/api/route');
+    expect(res.status).toBe(402);
+    expect(res.body.x402Version).toBe(1);
+    expect(res.body.error).toBe('payment required');
+    expect(res.body.accepts[0]).toMatchObject({
+      scheme: 'exact',
+      asset: 'HBAR',
+      payTo: config.GHOST_ACCOUNT_ID,
+      maxAmountRequired: config.ENTRY_FEE_TINYBAR,
+      maxTimeoutSeconds: 60,
+    });
+    expect(res.body.accepts[0].resource).toMatch(/\/api\/route$/);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('quotes the fortune fee for the fortune kind', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const app = appWith('fortune', vi.fn() as unknown as typeof fetch);
+    const res = await request(app).post('/api/route');
+    expect(res.body.accepts[0].maxAmountRequired).toBe(config.FORTUNE_FEE_TINYBAR);
+  });
+
+  it('passes the payment when the facilitator settles it and sets X-PAYMENT-RESPONSE', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const tx = nextTx();
+    const fetchFn = facilitator(settledReply(tx));
+    const app = appWith('entry', fetchFn as unknown as typeof fetch);
+    const res = await request(app).post('/api/route').set('X-PAYMENT', 'payload-1');
+    expect(res.status).toBe(200);
+    expect(res.body.payment).toEqual({
+      id: tx,
+      payer: '0.0.123456',
+      amountTinybar: config.ENTRY_FEE_TINYBAR,
+      mode: 'x402',
+    });
+    const receipt = JSON.parse(Buffer.from(String(res.headers['x-payment-response']), 'base64').toString());
+    expect(receipt).toMatchObject({
+      success: true,
+      transaction: tx,
+      payer: '0.0.123456',
+    });
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [URL, RequestInit];
+    expect(String(url)).toBe(new URL('/settle', config.FACILITATOR_URL).href);
+    expect(JSON.parse(String(init.body)).paymentHeader).toBe('payload-1');
+  });
+
+  it('rejects a replayed payment with 409 and does not pass it on', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const tx = nextTx();
+    const app = appWith('entry', facilitator(settledReply(tx)) as unknown as typeof fetch);
+    expect((await request(app).post('/api/route').set('X-PAYMENT', 'p')).status).toBe(200);
+    const again = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    expect(again.status).toBe(409);
+    expect(again.body.error.code).toBe('PAYMENT_REPLAYED');
+    expect(again.body.payment).toBeUndefined();
+  });
+
+  it('answers 402 PAYMENT_NOT_SETTLED when the facilitator rejects the payment', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const app = appWith(
+      'entry',
+      facilitator(() =>
+        Response.json({ success: false, errorReason: 'insufficient_funds' }, { status: 400 }),
+      ) as unknown as typeof fetch,
+    );
+    const res = await request(app).post('/api/route').set('X-PAYMENT', 'bad');
+    expect(res.status).toBe(402);
+    expect(res.body.error.code).toBe('PAYMENT_NOT_SETTLED');
+    expect(res.body.payment).toBeUndefined();
+  });
+
+  it('answers 503 UPSTREAM_UNAVAILABLE on a facilitator 5xx', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const app = appWith('entry', facilitator(() => new Response('oops', { status: 502 })) as unknown as typeof fetch);
+    const res = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+  });
+
+  it('answers 503 when the facilitator fetch throws', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const app = appWith('entry', (async () => {
+      throw new TypeError('fetch failed');
+    }) as unknown as typeof fetch);
+    const res = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+  });
+
+  it('treats a settled reply without a valid 0.0.N@sec.nanos transaction id as upstream failure', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const app = appWith(
+      'entry',
+      facilitator(() => Response.json({ success: true, transaction: '0.0.5-1764929110-1' })) as unknown as typeof fetch,
+    );
+    const res = await request(app).post('/api/route').set('X-PAYMENT', 'p');
+    expect(res.status).toBe(503);
+    expect(res.body.payment).toBeUndefined();
+  });
+
+  it('gives up after 5 s when the facilitator is silent', async () => {
+    vi.useFakeTimers();
+    const silent = (() => new Promise<Response>(() => {})) as unknown as typeof fetch;
+    const reqs = paymentRequirements('entry', config, 'http://x/api/route');
+    let outcome: unknown;
+    const pending = settle(silent, 'http://facilitator.test', 'p', reqs).catch((e: unknown) => {
+      outcome = e;
+    });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(outcome).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(outcome).toBeInstanceOf(ApiError);
+    expect(outcome).toMatchObject({
+      status: 503,
+      code: 'UPSTREAM_UNAVAILABLE',
+    });
+  });
+});
