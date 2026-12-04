@@ -92,7 +92,7 @@ export function createRounds(deps: RoundDeps) {
   const { kv, ghost, uniswap, hcs, clock, log, chainId } = deps
   const revealing = new Set<RaceId>()
   // One advance per round at a time; a slow step (commit, quote) must not hold the tick for other rounds.
-  const busy = new Set<RaceId>()
+  const busy = new Map<RaceId, Promise<void>>()
 
   async function patch(id: RaceId, fields: RoundState): Promise<void> {
     const current = (await kv.get<RoundState>(key(id))) ?? {}
@@ -214,14 +214,20 @@ export function createRounds(deps: RoundDeps) {
       }
       for (const id of ids) {
         if (busy.has(id)) continue
-        busy.add(id)
-        void advance(id)
-          .catch((err: unknown) => {
-            log.warn('round step failed', { id, error: errorText(err) })
-          })
-          .finally(() => busy.delete(id))
+        busy.set(
+          id,
+          advance(id)
+            .catch((err: unknown) => {
+              log.warn('round step failed', { id, error: errorText(err) })
+            })
+            .finally(() => busy.delete(id)),
+        )
       }
       return Promise.resolve()
+    },
+    // Resolves once no round advance is in flight; tests use it to observe the state a tick started.
+    async idle(): Promise<void> {
+      while (busy.size > 0) await Promise.allSettled([...busy.values()])
     },
   }
 }

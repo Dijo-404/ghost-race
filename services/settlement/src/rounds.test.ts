@@ -16,8 +16,6 @@ const CLOSE = at('10:10:00')
 
 type Input = { id: string }
 
-const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
-
 function harness(
   opts: {
     commit?: (input: Input) => Promise<unknown>
@@ -77,11 +75,17 @@ function harness(
     chainId: 1,
   }
   const rounds = createRounds(deps)
-  // Tick at a wall-clock time; other rounds in the tick window share the loop. Round advances run detached, so flush them.
+  // Tick at a wall-clock time; other rounds in the tick window share the loop. Round advances run detached, so wait for them.
   const tickAt = async (hms: string) => {
     now = at(hms)
     await rounds.tick()
-    await flush()
+    await rounds.idle()
+  }
+  // For a test where one round's step never settles, so idle() would never return. The macrotask flush lets ready steps finish.
+  const tickNoWait = async (hms: string) => {
+    now = at(hms)
+    await rounds.tick()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
   const own = (m: Message) => 'id' in m && m.id === ID
   return {
@@ -91,6 +95,7 @@ function harness(
     quote,
     hcs,
     tickAt,
+    tickNoWait,
     failNextWriteTo: (prefix: string) => {
       failPrefix = prefix
     },
@@ -356,10 +361,11 @@ describe('failure paths', () => {
 
   it('a slow commit for the next round does not delay the current round close quote', async () => {
     const h = harness({ commit: (input) => (input.id === NEXT ? new Promise(() => {}) : Promise.resolve({})) })
-    await h.tickAt('10:04:00')
-    await h.tickAt('10:05:00')
-    await h.tickAt('10:09:00')
-    await h.tickAt('10:10:00')
+    await h.tickNoWait('10:04:00')
+    await h.tickNoWait('10:05:00')
+    await h.tickNoWait('10:09:00')
+    await h.tickNoWait('10:10:00')
+    await vi.waitFor(() => expect(h.quotesFor(ID)).toHaveLength(2))
     expect(h.commitCalls(NEXT)).toHaveLength(1)
     expect(h.quotesFor(ID)).toMatchObject([
       { phase: 'open' },
@@ -444,6 +450,8 @@ describe('hand-off to the results job', () => {
     const store = {
       closedUnscored: async (now: Date) =>
         now < CLOSE || h.store.has(`scored:${ID}`) ? [] : [round],
+      unrowedRefunds: async () => [],
+      unposted: async () => [],
       picks: async () => pickRows,
       refundOwed: async () => pickRows.filter((p) => p.refund_tx === null && p.outcome === 'void'),
       setOutcome: async (id: PicksRow['id'], outcome: string, refundTx: string | null) => {
