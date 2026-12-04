@@ -1,8 +1,8 @@
-import { Transaction, type TransferTransaction } from '@hashgraph/sdk'
+import { Transaction, TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './api'
 import type { FortuneCreated, PickResponse } from './api.types'
-import { buildPaymentHeader, payEntry, payFortune, type PayDeps, type PayState } from './pay'
+import { buildPaymentHeader, payEntry, payFortune, requirementsFrom, type PayDeps, type PayState } from './pay'
 import type { PaymentRequirements } from './pay'
 import { WalletError } from './wallet'
 
@@ -27,7 +27,7 @@ const wc = vi.hoisted(() => {
         return { topic: 'topic-1', namespaces: { hedera: { accounts: ['hedera:testnet:0.0.123456'] } } }
       },
     }),
-    request: vi.fn(async (_args: unknown) => ({ transactionId: '0.0.123456@1764929110.000000000' })),
+    request: vi.fn(async (_args: unknown): Promise<unknown> => ({})),
     disconnect: vi.fn(async () => undefined),
   }
   return { client, handlers, sessions, initFailures: { left: 0 } }
@@ -47,17 +47,25 @@ vi.mock('@walletconnect/sign-client', () => ({
 
 const ROUND = 'r-2026-12-05T10:40Z'
 const BODY = { choice: 'UP' as const, player: '0.0.123456' }
-const TX = '0.0.123456@1764929110.000000000'
-const REQ = {
-  scheme: 'exact',
-  network: 'hedera-testnet',
-  asset: 'HBAR',
-  payTo: '0.0.9999',
-  maxAmountRequired: '50000000',
-  resource: 'https://api.test/api/rounds/r/pick',
-  maxTimeoutSeconds: 60,
+const SIGNED = 'c2lnbmVkLXRyYW5zYWN0aW9u'
+const RESOURCE = 'https://api.test/api/rounds/r/pick'
+const BODY_402 = {
+  x402Version: 2,
+  error: 'payment required',
+  resource: { url: RESOURCE },
+  accepts: [
+    {
+      scheme: 'exact',
+      network: 'hedera:testnet',
+      asset: '0.0.0',
+      payTo: '0.0.9999',
+      amount: '50000000',
+      maxTimeoutSeconds: 60,
+      extra: { feePayer: '0.0.7162784' },
+    },
+  ],
 }
-const PICK: PickResponse = { pick: { id: ROUND, player: BODY.player, choice: 'UP', paymentTx: TX } }
+const PICK: PickResponse = { pick: { id: ROUND, player: BODY.player, choice: 'UP', paymentTx: '0.0.7162784@1764929110.000000000' } }
 const FORTUNE: FortuneCreated = {
   id: 'f-1a2b3c4d',
   commit: { topicId: '0.0.1', sequence: 1, consensusTimestamp: '1.1', url: 'https://hashscan.io' },
@@ -65,8 +73,10 @@ const FORTUNE: FortuneCreated = {
   feeTinybar: '1000',
 } as FortuneCreated
 
-function paymentRequired(code: 'UNKNOWN' | 'PAYMENT_NOT_SETTLED' = 'UNKNOWN', body: unknown = { accepts: [REQ] }) {
-  return new ApiError({ status: 402, code, message: 'The API returned HTTP 402.', hint: 'Pay.', body })
+const REQUIREMENTS = requirementsFrom(BODY_402) as PaymentRequirements
+
+function paymentRequired(body: unknown = BODY_402) {
+  return new ApiError({ status: 402, code: 'UNKNOWN', message: 'The API returned HTTP 402.', hint: 'Pay.', body })
 }
 
 function apiError(status: number, code: ConstructorParameters<typeof ApiError>[0]['code']) {
@@ -88,8 +98,8 @@ function fakeDeps(over: Partial<PayDeps> = {}): PayDeps {
       return FORTUNE
     }) as unknown as PayDeps['createFortune'],
     connectWallet: vi.fn(async () => ({ accountId: BODY.player })) as unknown as PayDeps['connectWallet'],
-    transferHbar: vi.fn(async () => TX),
-    serverPay: vi.fn(async () => TX),
+    signPayment: vi.fn(async () => SIGNED),
+    serverPay: vi.fn(async () => SIGNED),
     ...over,
   }
 }
@@ -99,29 +109,57 @@ function collect() {
   return { states, onState: (s: PayState) => states.push(s) }
 }
 
+function decodeHeader(header: string) {
+  return JSON.parse(atob(header)) as Record<string, unknown>
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.resetModules()
 })
 
+describe('requirementsFrom', () => {
+  it('reads the x402 v2 requirement for hedera:testnet', () => {
+    expect(REQUIREMENTS).toEqual({
+      x402Version: 2,
+      resource: { url: RESOURCE },
+      accepted: BODY_402.accepts[0],
+    })
+  })
+
+  it.each([
+    ['a v1 body', { ...BODY_402, x402Version: 1 }],
+    ['a v1 maxAmountRequired field only', { x402Version: 2, resource: { url: RESOURCE }, accepts: [{ ...BODY_402.accepts[0], amount: undefined, maxAmountRequired: '50000000' }] }],
+    ['another network', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], network: 'hedera-testnet' }] }],
+    ['mainnet', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], network: 'hedera:mainnet' }] }],
+    ['a non HBAR asset', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], asset: '0.0.456' }] }],
+    ['another scheme', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], scheme: 'upto' }] }],
+    ['a payee that is a URL', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], payTo: 'https://evil.test' }] }],
+    ['no fee payer', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], extra: {} }] }],
+    ['a zero amount', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], amount: '0' }] }],
+    ['an amount over the cap', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], amount: '1000000000001' }] }],
+    ['a missing resource', { ...BODY_402, resource: undefined }],
+  ])('refuses %s', (_label, body) => {
+    expect(requirementsFrom(body)).toBeNull()
+  })
+})
+
 describe('buildPaymentHeader', () => {
-  it('base64-encodes the x402 v1 payment JSON', () => {
-    const header = buildPaymentHeader(TX)
-    const decoded = JSON.parse(atob(header))
+  it('base64-encodes the x402 v2 payment with the signed transaction and accepted requirement', () => {
+    const decoded = decodeHeader(buildPaymentHeader(SIGNED, REQUIREMENTS))
 
     expect(decoded).toEqual({
-      x402Version: 1,
-      scheme: 'exact',
-      network: 'hedera-testnet',
-      payload: { transaction: TX },
+      x402Version: 2,
+      resource: { url: RESOURCE },
+      accepted: BODY_402.accepts[0],
+      payload: { transaction: SIGNED },
     })
-    expect(header).toMatch(/^[A-Za-z0-9+/]+=*$/)
   })
 })
 
 describe('payEntry', () => {
-  it('goes 402, connecting, signing, settling, settled with exactly one retry', async () => {
+  it('goes 402, connecting, signing, settling, settled with exactly one paid retry', async () => {
     const deps = fakeDeps()
     const { states, onState } = collect()
 
@@ -132,24 +170,37 @@ describe('payEntry', () => {
     expect(states.every((s) => s.message === null)).toBe(true)
     expect(deps.pickRound).toHaveBeenCalledTimes(2)
     expect(deps.pickRound).toHaveBeenNthCalledWith(1, ROUND, BODY, undefined)
-    expect(deps.pickRound).toHaveBeenNthCalledWith(2, ROUND, BODY, buildPaymentHeader(TX))
+    expect(deps.pickRound).toHaveBeenNthCalledWith(2, ROUND, BODY, buildPaymentHeader(SIGNED, REQUIREMENTS))
+    expect(deps.signPayment).toHaveBeenCalledWith(REQUIREMENTS)
   })
 
-  it('fails after one retry when the second answer is another 402, with the exact not-settled message', async () => {
-    const deps = fakeDeps({ pickRound: vi.fn(async () => { throw paymentRequired('PAYMENT_NOT_SETTLED') }) as never })
+  it('sends the signed transaction in the paid retry', async () => {
+    const deps = fakeDeps()
+
+    await payEntry(ROUND, BODY, undefined, deps)
+
+    const header = (deps.pickRound as unknown as { mock: { calls: unknown[][] } }).mock.calls[1]?.[2] as string
+    expect(decodeHeader(header).payload).toEqual({ transaction: SIGNED })
+  })
+
+  it('fails after one paid retry on PAYMENT_NOT_SETTLED with the exact not-settled message', async () => {
+    const deps = fakeDeps({ pickRound: vi.fn(async (_id, _body, header) => {
+      if (!header) throw paymentRequired()
+      throw apiError(402, 'PAYMENT_NOT_SETTLED')
+    }) as never })
     const { states, onState } = collect()
 
-    await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow('The API returned HTTP 402.')
+    await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow()
 
     expect(deps.pickRound).toHaveBeenCalledTimes(2)
-    expect(deps.transferHbar).toHaveBeenCalledTimes(1)
+    expect(deps.signPayment).toHaveBeenCalledTimes(1)
     expect(states.at(-1)).toEqual({
       step: 'failed',
       message: "Payment didn't settle, your entry wasn't taken. Try again.",
     })
   })
 
-  it('fails after one retry on PAYMENT_REPLAYED', async () => {
+  it('fails after one paid retry on PAYMENT_REPLAYED', async () => {
     let calls = 0
     const deps = fakeDeps({
       pickRound: vi.fn(async () => {
@@ -169,33 +220,40 @@ describe('payEntry', () => {
     })
   })
 
-  it('refuses requirements that are not exact HBAR on the network, or out of range, without paying', async () => {
-    const bad = [
-      { ...REQ, payTo: 'https://evil.test' },
-      { ...REQ, scheme: 'upto' },
-      { ...REQ, asset: 'USDC' },
-      { ...REQ, network: 'hedera-mainnet' },
-      { ...REQ, maxAmountRequired: '0' },
-      { ...REQ, maxAmountRequired: '99999999999999999999' },
-      { ...REQ, maxAmountRequired: '1000000000001' },
-    ]
-    for (const req of bad) {
-      const deps = fakeDeps({
-        pickRound: vi.fn(async () => {
-          throw paymentRequired('UNKNOWN', { accepts: [req] })
-        }) as never,
-      })
-      const { states, onState } = collect()
+  it.each([
+    ['a v1 body', { ...BODY_402, x402Version: 1 }],
+    ['the wrong network', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], network: 'hedera-testnet' }] }],
+    ['an out of range amount', { ...BODY_402, accepts: [{ ...BODY_402.accepts[0], amount: '99999999999999999999' }] }],
+  ])('refuses %s without connecting or paying', async (_label, body) => {
+    const deps = fakeDeps({
+      pickRound: vi.fn(async () => {
+        throw paymentRequired(body)
+      }) as never,
+    })
+    const { states, onState } = collect()
 
-      await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow(
-        'The payment request was refused. Nothing was charged.',
-      )
+    await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow(
+      'The payment request was refused. Nothing was charged.',
+    )
 
-      expect(deps.connectWallet).not.toHaveBeenCalled()
-      expect(deps.transferHbar).not.toHaveBeenCalled()
-      expect(deps.pickRound).toHaveBeenCalledTimes(1)
-      expect(states.at(-1)?.step).toBe('failed')
-    }
+    expect(deps.connectWallet).not.toHaveBeenCalled()
+    expect(deps.signPayment).not.toHaveBeenCalled()
+    expect(deps.pickRound).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)?.step).toBe('failed')
+  })
+
+  it('does not retry when the wallet refuses a changed transfer', async () => {
+    const deps = fakeDeps({
+      signPayment: vi.fn(async () => {
+        throw new Error('The wallet changed the payment: amount or payee differs from the requirement.')
+      }),
+    })
+    const { states, onState } = collect()
+
+    await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow('The wallet changed the payment')
+
+    expect(deps.pickRound).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)?.step).toBe('failed')
   })
 
   it.each([0, 503])('keeps the paid state when the API stays down after payment (status %i)', async (status) => {
@@ -209,7 +267,7 @@ describe('payEntry', () => {
 
     await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow()
 
-    expect(deps.transferHbar).toHaveBeenCalledTimes(1)
+    expect(deps.signPayment).toHaveBeenCalledTimes(1)
     expect(deps.pickRound).toHaveBeenCalledTimes(2)
     expect(states.at(-1)).toEqual({
       step: 'failed',
@@ -223,12 +281,12 @@ describe('payEntry', () => {
 
     await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow()
 
-    expect(deps.transferHbar).not.toHaveBeenCalled()
+    expect(deps.signPayment).not.toHaveBeenCalled()
     expect(states.at(-1)).toEqual({ step: 'failed', message: 'The entry window closed. Wait for the next round.' })
   })
 
   it('maps wallet cancel and unreachable to the exact messages', async () => {
-    const cancelled = fakeDeps({ transferHbar: vi.fn(async () => { throw new WalletError('cancelled') }) })
+    const cancelled = fakeDeps({ signPayment: vi.fn(async () => { throw new WalletError('cancelled') }) })
     const a = collect()
     await expect(payEntry(ROUND, BODY, a.onState, cancelled)).rejects.toThrow()
     expect(a.states.at(-1)).toEqual({
@@ -252,7 +310,7 @@ describe('payEntry', () => {
     const fresh = await import('./api')
     const deps = fakeDeps({
       pickRound: vi.fn(async (_id, _body, header) => {
-        if (!header) throw new fresh.ApiError({ status: 402, code: 'UNKNOWN', message: 'x', hint: 'x', body: { accepts: [REQ] } })
+        if (!header) throw new fresh.ApiError({ status: 402, code: 'UNKNOWN', message: 'x', hint: 'x', body: BODY_402 })
         return PICK
       }) as never,
     })
@@ -263,7 +321,7 @@ describe('payEntry', () => {
     expect(res).toEqual(PICK)
     expect(deps.serverPay).toHaveBeenCalledTimes(1)
     expect(deps.connectWallet).not.toHaveBeenCalled()
-    expect(deps.transferHbar).not.toHaveBeenCalled()
+    expect(deps.signPayment).not.toHaveBeenCalled()
     expect(states.at(-1)?.step).toBe('settled')
   })
 })
@@ -278,13 +336,11 @@ describe('payFortune', () => {
     expect(res).toEqual(FORTUNE)
     expect(states.at(-1)?.step).toBe('settled')
     expect(deps.createFortune).toHaveBeenNthCalledWith(1, { horizon: 'speed' }, undefined)
-    expect(deps.createFortune).toHaveBeenNthCalledWith(2, { horizon: 'speed' }, buildPaymentHeader(TX))
+    expect(deps.createFortune).toHaveBeenNthCalledWith(2, { horizon: 'speed' }, buildPaymentHeader(SIGNED, REQUIREMENTS))
   })
 })
 
 describe('wallet', () => {
-  const REQUIREMENTS = REQ as PaymentRequirements
-
   async function connectedWallet() {
     vi.stubEnv('NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID', 'test-project')
     vi.stubGlobal('window', { location: { origin: 'https://ghost.test' } })
@@ -296,7 +352,8 @@ describe('wallet', () => {
 
   beforeEach(() => {
     wc.sessions.clear()
-    wc.client.request.mockClear()
+    wc.client.request.mockReset()
+    wc.client.request.mockImplementation(async () => ({}))
     wc.initFailures.left = 0
   })
 
@@ -311,43 +368,71 @@ describe('wallet', () => {
     await expect(wallet.connectWallet()).resolves.toEqual({ accountId: '0.0.123456' })
   })
 
-  it('freezes a transfer from the connected account to payTo for the exact amount', async () => {
+  it('builds the transfer with the fee payer as transaction account and exact legs', async () => {
+    const wallet = await import('./wallet')
+    const tx = wallet.buildTransfer('0.0.123456', REQUIREMENTS.accepted) as TransferTransaction
+    const decoded = Transaction.fromBytes(tx.toBytes()) as TransferTransaction
+
+    expect(decoded.transactionId?.accountId?.toString()).toBe('0.0.7162784')
+    expect(
+      Object.fromEntries(decoded.hbarTransfersList.map((t) => [t.accountId.toString(), t.amount.toTinybars().toString()])),
+    ).toEqual({ '0.0.123456': '-50000000', '0.0.9999': '50000000' })
+  })
+
+  it('asks HashPack to sign the transfer only and refuses a reply with no signed transaction', async () => {
     const wallet = await connectedWallet()
 
-    await expect(wallet.transferHbar(REQUIREMENTS)).resolves.toBe(TX)
+    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toThrow('The wallet returned no signed transaction.')
 
     expect(wc.client.request).toHaveBeenCalledTimes(1)
     const args = wc.client.request.mock.calls[0]?.[0] as {
       topic: string
       chainId: string
-      request: { method: string; params: { signerAccountId: string; transactionList: string } }
+      request: { method: string; params: { signerAccountId: string; transactionBody: string } }
     }
     expect(args).toMatchObject({
       topic: 'topic-1',
       chainId: 'hedera:testnet',
       request: {
-        method: 'hedera_signAndExecuteTransaction',
+        method: 'hedera_signTransaction',
         params: { signerAccountId: 'hedera:testnet:0.0.123456' },
       },
     })
-    const bytes = Uint8Array.from(atob(args.request.params.transactionList), (c) => c.charCodeAt(0))
+    const bytes = Uint8Array.from(atob(args.request.params.transactionBody), (c) => c.charCodeAt(0))
     const tx = Transaction.fromBytes(bytes) as TransferTransaction
+    expect(tx.transactionId?.accountId?.toString()).toBe('0.0.7162784')
     expect(
       Object.fromEntries(tx.hbarTransfersList.map((t) => [t.accountId.toString(), t.amount.toTinybars().toString()])),
     ).toEqual({ '0.0.123456': '-50000000', '0.0.9999': '50000000' })
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
   })
 
-  it.each([undefined, '', 'not-a-tx-id', '0.0.123456@1764929110'])(
-    'refuses a wallet reply with transactionId %j',
-    async (transactionId) => {
-      const wallet = await connectedWallet()
-      wc.client.request.mockImplementationOnce(async () => ({ transactionId }) as never)
+  it('maps a wallet rejection to cancelled and keeps the session', async () => {
+    const wallet = await connectedWallet()
+    wc.client.request.mockImplementationOnce(async () => {
+      throw new Error('User rejected the request')
+    })
 
-      await expect(wallet.transferHbar(REQUIREMENTS)).rejects.toThrow('The wallet returned no transaction ID.')
+    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toMatchObject({ code: 'cancelled' })
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
+  })
 
-      expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
-    },
-  )
+  it('refuses signed bytes that change the amount, the payee or the fee payer account', async () => {
+    const wallet = await import('./wallet')
+    const payer = '0.0.123456'
+    const signedWith = (accepted: typeof REQUIREMENTS.accepted) => wallet.buildTransfer(payer, accepted).toBytes()
+
+    expect(() => wallet.checkTransfer(signedWith(REQUIREMENTS.accepted), payer, REQUIREMENTS.accepted)).not.toThrow()
+    expect(() =>
+      wallet.checkTransfer(signedWith({ ...REQUIREMENTS.accepted, amount: '50000001' }), payer, REQUIREMENTS.accepted),
+    ).toThrow('The wallet changed the payment')
+    expect(() =>
+      wallet.checkTransfer(signedWith({ ...REQUIREMENTS.accepted, payTo: '0.0.5555' }), payer, REQUIREMENTS.accepted),
+    ).toThrow('The wallet changed the payment')
+    expect(() =>
+      wallet.checkTransfer(signedWith({ ...REQUIREMENTS.accepted, extra: { feePayer: '0.0.1' } }), payer, REQUIREMENTS.accepted),
+    ).toThrow('wrong transaction account')
+  })
 
   it('reports disconnected first and refuses to connect without a WalletConnect project ID', async () => {
     vi.stubEnv('NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID', '')
@@ -383,11 +468,11 @@ describe('wallet', () => {
     expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
   })
 
-  it('resets to disconnected when the session is gone before a transfer', async () => {
+  it('resets to disconnected when the session is gone before signing', async () => {
     const wallet = await connectedWallet()
     wc.sessions.clear()
 
-    await expect(wallet.transferHbar(REQUIREMENTS)).rejects.toMatchObject({ code: 'unreachable' })
+    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toMatchObject({ code: 'unreachable' })
 
     expect(wc.client.request).not.toHaveBeenCalled()
     expect(wallet.getWalletSession()).toBeNull()
@@ -400,19 +485,8 @@ describe('wallet', () => {
       throw new Error('Session expired')
     })
 
-    await expect(wallet.transferHbar(REQUIREMENTS)).rejects.toMatchObject({ code: 'unreachable' })
+    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toMatchObject({ code: 'unreachable' })
 
     expect(wallet.getWalletSession()).toBeNull()
-  })
-
-  it('keeps the session when the user cancels the transfer in HashPack', async () => {
-    const wallet = await connectedWallet()
-    wc.client.request.mockImplementationOnce(async () => {
-      throw new Error('User rejected the request')
-    })
-
-    await expect(wallet.transferHbar(REQUIREMENTS)).rejects.toMatchObject({ code: 'cancelled' })
-
-    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
   })
 })

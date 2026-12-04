@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../lib/api'
 import type { FortuneCreated, FortuneRequest } from '../../lib/api.types'
-import { buildPaymentHeader, payFortune, type PayDeps } from '../../lib/pay'
+import { buildPaymentHeader, payFortune, requirementsFrom, type PayDeps } from '../../lib/pay'
 import type { WalletSession } from '../../lib/wallet'
 import { WalletError } from '../../lib/wallet'
 import { buyError, buyFortune } from './buy'
@@ -14,15 +14,17 @@ const CREATED: FortuneCreated = {
 }
 
 const REQUIREMENTS = {
+  x402Version: 2,
+  resource: { url: '/api/fortunes' },
   accepts: [
     {
       scheme: 'exact',
-      network: 'hedera-testnet',
-      asset: 'HBAR',
+      network: 'hedera:testnet',
+      asset: '0.0.0',
       payTo: '0.0.7001',
-      maxAmountRequired: '25000000',
-      resource: '/api/fortunes',
+      amount: '25000000',
       maxTimeoutSeconds: 60,
+      extra: { feePayer: '0.0.7162784' },
     },
   ],
 }
@@ -44,7 +46,8 @@ function fakeApi(replies: Array<FortuneCreated | Error>) {
       return reply as FortuneCreated
     },
     connectWallet: async () => ({}) as WalletSession,
-    transferHbar: async () => 'tx-1',
+    signPayment: async () => 'tx-1',
+    serverPay: async () => 'tx-1',
   }
   return { calls, pay: (speed = false) => buyFortune(speed, (h, s) => payFortune(h, s, deps)) }
 }
@@ -55,7 +58,7 @@ describe('buyFortune', () => {
     expect(await api.pay()).toEqual({ ok: true, id: 'f-1a2b3c4d' })
     expect(api.calls).toHaveLength(2)
     expect(api.calls[0]?.header).toBeUndefined()
-    expect(api.calls[1]?.header).toBe(buildPaymentHeader('tx-1'))
+    expect(api.calls[1]?.header).toBe(buildPaymentHeader('tx-1', requirementsFrom(REQUIREMENTS)!))
   })
 
   it('sends the speed horizon in the request', async () => {

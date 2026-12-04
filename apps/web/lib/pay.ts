@@ -1,40 +1,46 @@
-// Pays x402 entry fees and fortunes: probe for the 402, pay through HashPack (or the server payer), retry once with X-PAYMENT.
+// Pays x402 v2 entry fees and fortunes: probe for the 402, sign the transfer in HashPack (or the server payer), retry once with PAYMENT-SIGNATURE.
 
 import { ApiError, createFortune, pickRound } from './api'
 import type { FortuneCreated, PickRequest, PickResponse } from './api.types'
-import { connectWallet, transferHbar, WalletError } from './wallet'
+import { connectWallet, signTransfer, WalletError } from './wallet'
 
 export type PayStep = 'connecting' | 'signing' | 'settling' | 'settled' | 'failed'
 
 export type PayState = { step: PayStep; message: string | null }
 
-export type PaymentRequirements = {
+export type Accepted = {
   scheme: 'exact'
   network: string
-  asset: 'HBAR'
+  asset: string
+  amount: string
   payTo: string
-  maxAmountRequired: string
-  resource: string
   maxTimeoutSeconds: number
+  extra: { feePayer: string }
+}
+
+export type PaymentRequirements = {
+  x402Version: 2
+  resource: { url: string }
+  accepted: Accepted
 }
 
 export type PayDeps = {
   pickRound: typeof pickRound
   createFortune: typeof createFortune
   connectWallet: typeof connectWallet
-  transferHbar(req: PaymentRequirements): Promise<string>
+  signPayment(req: PaymentRequirements): Promise<string>
   serverPay(req: PaymentRequirements): Promise<string>
 }
 
-// shortcut: placeholder network until #31 confirms the Hedera network ID and payload, then update docs/contracts/api.md
-const NETWORK = 'hedera-testnet'
+export const NETWORK = 'hedera:testnet'
+const HBAR_ASSET = '0.0.0'
 
 // Server payer route (#78) is not built yet, so this fails closed until it lands.
 const DEFAULT_DEPS: PayDeps = {
   pickRound,
   createFortune,
   connectWallet,
-  transferHbar,
+  signPayment: signTransfer,
   serverPay: async () => {
     throw new Error('The server payer is not available yet.')
   },
@@ -56,9 +62,15 @@ const MESSAGES = {
   unreachable: 'Could not reach the wallet. Open HashPack and try again.',
 } as const
 
-export function buildPaymentHeader(txId: string): string {
+// The signed transaction is the base64 of the Hedera transaction bytes, as the scheme spec requires.
+export function buildPaymentHeader(transaction: string, req: PaymentRequirements): string {
   return btoa(
-    JSON.stringify({ x402Version: 1, scheme: 'exact', network: NETWORK, payload: { transaction: txId } }),
+    JSON.stringify({
+      x402Version: 2,
+      resource: req.resource,
+      accepted: req.accepted,
+      payload: { transaction },
+    }),
   )
 }
 
@@ -104,16 +116,16 @@ async function pay<T>(
     req = parsed
   }
 
-  let txId: string
+  let transaction: string
   try {
     if (SERVER_PAYER_FALLBACK) {
       report('signing')
-      txId = await d.serverPay(req)
+      transaction = await d.serverPay(req)
     } else {
       report('connecting')
       await d.connectWallet()
       report('signing')
-      txId = await d.transferHbar(req)
+      transaction = await d.signPayment(req)
     }
   } catch (err) {
     return fail(err)
@@ -121,7 +133,7 @@ async function pay<T>(
 
   report('settling')
   try {
-    const res = await send(buildPaymentHeader(txId))
+    const res = await send(buildPaymentHeader(transaction, req))
     report('settled')
     return res
   } catch (err) {
@@ -130,15 +142,36 @@ async function pay<T>(
   }
 }
 
-function requirementsFrom(body: unknown): PaymentRequirements | null {
-  const accepts = body && typeof body === 'object' && 'accepts' in body ? body.accepts : undefined
-  const req = Array.isArray(accepts) ? (accepts[0] as Partial<PaymentRequirements> | undefined) : undefined
-  if (!req || req.scheme !== 'exact' || req.asset !== 'HBAR' || req.network !== NETWORK) return null
-  if (typeof req.payTo !== 'string' || !/^0\.0\.\d+$/.test(req.payTo)) return null
-  if (typeof req.maxAmountRequired !== 'string' || !/^\d+$/.test(req.maxAmountRequired)) return null
-  const amount = BigInt(req.maxAmountRequired)
+// Only x402 v2 on hedera:testnet with a HBAR exact amount; a v1 body (maxAmountRequired, x402Version 1) is refused.
+export function requirementsFrom(body: unknown): PaymentRequirements | null {
+  if (!body || typeof body !== 'object') return null
+  const b = body as { x402Version?: unknown; resource?: unknown; accepts?: unknown }
+  if (b.x402Version !== 2) return null
+  if (typeof b.resource !== 'object' || b.resource === null) return null
+  const url = (b.resource as { url?: unknown }).url
+  if (typeof url !== 'string') return null
+  const accepts = Array.isArray(b.accepts) ? (b.accepts[0] as Partial<Accepted> | undefined) : undefined
+  if (!accepts || accepts.scheme !== 'exact' || accepts.network !== NETWORK || accepts.asset !== HBAR_ASSET) return null
+  if (typeof accepts.payTo !== 'string' || !/^0\.0\.\d+$/.test(accepts.payTo)) return null
+  if (typeof accepts.amount !== 'string' || !/^\d+$/.test(accepts.amount)) return null
+  const amount = BigInt(accepts.amount)
   if (amount <= 0n || amount > MAX_TINYBAR) return null
-  return req as PaymentRequirements
+  if (typeof accepts.maxTimeoutSeconds !== 'number') return null
+  const feePayer = accepts.extra?.feePayer
+  if (typeof feePayer !== 'string' || !/^0\.0\.\d+$/.test(feePayer)) return null
+  return {
+    x402Version: 2,
+    resource: { url },
+    accepted: {
+      scheme: 'exact',
+      network: NETWORK,
+      asset: HBAR_ASSET,
+      amount: accepts.amount,
+      payTo: accepts.payTo,
+      maxTimeoutSeconds: accepts.maxTimeoutSeconds,
+      extra: { feePayer },
+    },
+  }
 }
 
 function messageFor(err: unknown): string {
@@ -152,7 +185,7 @@ function messageFor(err: unknown): string {
   return err instanceof Error ? err.message : 'Payment failed.'
 }
 
-// Used once HBAR has left the wallet, so the message must not say nothing was taken.
+// Used once the signed payment was sent, so the message must not say nothing was taken.
 function paidMessageFor(err: unknown): string {
   if (err instanceof ApiError && (err.status === 0 || err.status >= 500)) return MESSAGES.paidUnconfirmed
   return messageFor(err)

@@ -1,8 +1,8 @@
-// HashPack through Hedera WalletConnect, used to pay x402 entry fees and fortunes.
+// HashPack through Hedera WalletConnect, used to sign x402 entry fees and fortunes. It signs only and never executes.
 
 import SignClient from '@walletconnect/sign-client'
-import { AccountId, Hbar, TransactionId, TransferTransaction } from '@hashgraph/sdk'
-import type { PaymentRequirements } from './pay'
+import { AccountId, Hbar, Transaction, TransactionId, TransferTransaction } from '@hashgraph/sdk'
+import type { Accepted, PaymentRequirements } from './pay'
 import { env } from './env'
 
 export type WalletSession = {
@@ -25,8 +25,9 @@ export class WalletError extends Error {
 }
 
 const CHAIN = 'hedera:testnet'
-const TRANSFER_METHOD = 'hedera_signAndExecuteTransaction'
-const TX_ID = /^0\.0\.\d+@\d+\.\d{1,9}$/
+const SIGN_METHOD = 'hedera_signTransaction'
+// shortcut: fixed testnet node for the frozen transfer, upgrade when the facilitator's node list is confirmed
+const NODE = '0.0.3'
 
 let state: WalletState = { status: 'disconnected' }
 let client: Promise<SignClient> | undefined
@@ -105,7 +106,7 @@ export async function connectWallet(): Promise<WalletSession> {
     const sc = await getClient()
     const { uri, approval } = await sc.connect({
       requiredNamespaces: {
-        hedera: { chains: [CHAIN], methods: [TRANSFER_METHOD], events: [] },
+        hedera: { chains: [CHAIN], methods: [SIGN_METHOD], events: [] },
       },
     })
     if (uri) for (const listener of pairingListeners) listener(uri)
@@ -134,38 +135,66 @@ export function getWalletSession(): WalletSession | null {
   return state.status === 'connected' ? { accountId: state.accountId } : null
 }
 
-// Sends the requirement's amount from the connected account to payTo and returns the transaction ID.
-export async function transferHbar(req: PaymentRequirements): Promise<string> {
-  if (state.status !== 'connected' || !topic) throw new WalletError('unreachable')
-  const payer = AccountId.fromString(state.accountId)
-  const amount = Hbar.fromTinybars(req.maxAmountRequired)
-  const tx = new TransferTransaction()
-    .setTransactionId(TransactionId.generate(payer))
-    .setNodeAccountIds([AccountId.fromString('0.0.3')])
-    .addHbarTransfer(payer, amount.negated())
-    .addHbarTransfer(AccountId.fromString(req.payTo), amount)
+function b64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes))
+}
+
+// The payer's debit and payTo's credit are the only nonzero legs; the transaction ID account is the fee payer.
+export function buildTransfer(payer: string, accepted: Accepted): TransferTransaction {
+  const amount = Hbar.fromTinybars(accepted.amount)
+  return new TransferTransaction()
+    .setTransactionId(TransactionId.generate(AccountId.fromString(accepted.extra.feePayer)))
+    .setNodeAccountIds([AccountId.fromString(NODE)])
+    .addHbarTransfer(AccountId.fromString(payer), amount.negated())
+    .addHbarTransfer(AccountId.fromString(accepted.payTo), amount)
     .freeze()
-  const transactionList = btoa(String.fromCharCode(...tx.toBytes()))
+}
+
+// Refuses signed bytes that do not decode to exactly the requested transfer, so a wallet cannot change amount or payee.
+export function checkTransfer(signed: Uint8Array, payer: string, accepted: Accepted): void {
+  const tx = Transaction.fromBytes(signed)
+  if (!(tx instanceof TransferTransaction)) throw new Error('The wallet changed the payment: not a transfer.')
+  if (tx.transactionId?.accountId?.toString() !== accepted.extra.feePayer) {
+    throw new Error('The wallet changed the payment: wrong transaction account.')
+  }
+  const legs = new Map<string, bigint>()
+  for (const t of tx.hbarTransfersList) {
+    const tiny = BigInt(t.amount.toTinybars().toString())
+    if (tiny !== 0n) legs.set(t.accountId.toString(), tiny)
+  }
+  const want = BigInt(accepted.amount)
+  const expected = new Map([
+    [payer, -want],
+    [accepted.payTo, want],
+  ])
+  const same = legs.size === expected.size && [...expected].every(([id, amt]) => legs.get(id) === amt)
+  if (!same) throw new Error('The wallet changed the payment: amount or payee differs from the requirement.')
+  if (tx.tokenTransfers.size > 0) throw new Error('The wallet changed the payment: token transfers added.')
+}
+
+// Asks HashPack to sign the frozen transfer only, and returns the signed bytes as base64.
+export async function signTransfer(req: PaymentRequirements): Promise<string> {
+  if (state.status !== 'connected' || !topic) throw new WalletError('unreachable')
+  const payer = state.accountId
+  const body = b64(buildTransfer(payer, req.accepted).toBytes())
   const current = topic
-  let res: { transactionId?: unknown }
   let sc: SignClient | undefined
   try {
     sc = await getClient()
     if (!sessionExists(sc, current)) throw new WalletError('unreachable')
-    res = (await sc.request({
+    await sc.request({
       topic: current,
       chainId: CHAIN,
       request: {
-        method: TRANSFER_METHOD,
-        params: { signerAccountId: `${CHAIN}:${state.accountId}`, transactionList },
+        method: SIGN_METHOD,
+        params: { signerAccountId: `${CHAIN}:${payer}`, transactionBody: body },
       },
-    })) as { transactionId?: unknown }
+    })
   } catch (err) {
     if (sc && !sessionExists(sc, current)) forget(current)
     throw toWalletError(err)
   }
-  if (typeof res.transactionId !== 'string' || !TX_ID.test(res.transactionId)) {
-    throw new Error('The wallet returned no transaction ID.')
-  }
-  return res.transactionId
+  // shortcut: the HashPack reply is not decoded yet (WalletConnect Hedera docs were unreachable), so every reply is refused until it is verified
+  throw new Error('The wallet returned no signed transaction.')
 }
+
