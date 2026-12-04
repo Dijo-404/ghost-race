@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
 import type { PickMessage, RaceId } from '@ghost/protocol/types'
 import type { PicksRow, RoundsRow } from '@ghost/store'
 import { getKv, setKv } from '@ghost/store/kv'
@@ -50,9 +51,21 @@ export type PickDeps = {
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
+// shortcut: no backoff between tries; if all fail, the next tick can republish the pick (readers dedupe on paymentTx), add backoff when this shows up
+async function retried(step: () => Promise<void>, tries = 5): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await step()
+    } catch (err) {
+      if (attempt >= tries) throw err
+    }
+  }
+}
+
 export function createPicks(deps: PickDeps) {
   const { store, hcs, ghost, verify, recordRevenue, config, clock, log } = deps
   const windowMs = config.ENTRY_WINDOW_SECONDS * 1000
+  const graceMs = REVEAL_GRACE_SECONDS * 1000
 
   async function ledger(row: PicksRow, sent: Hcs): Promise<void> {
     const key = `pick-ledger:${row.id}`
@@ -64,8 +77,31 @@ export function createPicks(deps: PickDeps) {
     await store.setKv(key, { status: 'pending' })
     const receipt = await recordRevenue(row)
     const ledgerSeq = String(receipt.sequence)
-    await store.setKv(key, { status: 'done', ledgerSeq })
+    // shortcut: if every try of this 'done' write fails, the next tick records the revenue again; check the ledger topic first if that happens
+    await retried(() => store.setKv(key, { status: 'done', ledgerSeq }))
     await store.setHcs(row.id, { ...sent, ledgerSeq })
+  }
+
+  async function reject(row: PicksRow, reason: string): Promise<void> {
+    await store.setKv(`pick-rejected:${row.id}`, { reason })
+    log.warn('pick rejected', { pick: row.id, reason })
+  }
+
+  async function refundLate(row: PicksRow): Promise<void> {
+    const refundKey = `pick-refund:${row.id}`
+    let refundTx = await store.getKv<string>(refundKey)
+    if (!refundTx) {
+      refundTx = (
+        await ghost.refund({
+          roundId: row.round_id,
+          account: row.player_account,
+          amountTinybar: config.ENTRY_FEE_TINYBAR,
+          reason: 'late_entry',
+        })
+      ).tx
+      await store.setKv(refundKey, refundTx)
+    }
+    await store.setOutcome(row.id, 'late', refundTx)
   }
 
   async function handle(row: PicksRow): Promise<void> {
@@ -77,10 +113,12 @@ export function createPicks(deps: PickDeps) {
       const round = await store.round(row.round_id)
       if (!round) throw new Error(`round ${row.round_id} not found`)
       const windowEnd = new Date(round.opens_at.getTime() + windowMs)
+      // Same limit results.ts uses: after it, an unposted pick is dropped, so nothing may be published.
+      const pastDeadline = clock().getTime() >= round.closes_at.getTime() + graceMs
 
       if (free) {
         const at = row.created_at.getTime()
-        if (at < round.opens_at.getTime() || at >= windowEnd.getTime()) {
+        if (at < round.opens_at.getTime() || at >= windowEnd.getTime() || pastDeadline) {
           log.warn('free pick outside entry window', { pick: row.id })
           await store.setOutcome(row.id, 'late', null)
           return
@@ -92,29 +130,22 @@ export function createPicks(deps: PickDeps) {
           windowStart: round.opens_at,
           windowEnd,
         }
-        // A throw from verify propagates: the step is retried on the next tick and never rejects the pick.
-        const result = await verify(row.payment_tx, window)
-        if (result.ok && !result.inWindow) {
-          const refundKey = `pick-refund:${row.id}`
-          let refundTx = await store.getKv<string>(refundKey)
-          if (!refundTx) {
-            refundTx = (
-              await ghost.refund({
-                roundId: row.round_id,
-                account: row.player_account,
-                amountTinybar: config.ENTRY_FEE_TINYBAR,
-                reason: 'late_entry',
-              })
-            ).tx
-            await store.setKv(refundKey, refundTx)
-          }
-          await store.setOutcome(row.id, 'late', refundTx)
+        let result: VerifyResult
+        try {
+          result = await verify(row.payment_tx, window)
+        } catch (err) {
+          // Before the deadline a throw is retried on the next tick; after it, the pick can only end here.
+          if (!pastDeadline) throw err
+          await reject(row, 'verify_error')
+          return
+        }
+        if (result.ok && (!result.inWindow || pastDeadline)) {
+          await refundLate(row)
           return
         }
         if (!result.ok) {
-          if (clock().getTime() < windowEnd.getTime() + REJECT_GRACE_MS) return
-          await store.setKv(`pick-rejected:${row.id}`, { reason: result.reason })
-          log.warn('pick rejected', { pick: row.id, reason: result.reason })
+          if (!pastDeadline && clock().getTime() < windowEnd.getTime() + REJECT_GRACE_MS) return
+          await reject(row, result.reason)
           return
         }
       }
@@ -128,8 +159,9 @@ export function createPicks(deps: PickDeps) {
         paymentTx: row.payment_tx,
       }
       const receipt = await hcs.publish('rounds', message)
-      sent = { hcsSeq: String(receipt.sequence), hcsTs: receipt.consensusTimestamp }
-      await store.setKv(`pick-sent:${row.id}`, sent)
+      const published: Hcs = { hcsSeq: String(receipt.sequence), hcsTs: receipt.consensusTimestamp }
+      await retried(() => store.setKv(`pick-sent:${row.id}`, published))
+      sent = published
     }
 
     await store.setHcs(row.id, { ...sent, ledgerSeq: null })

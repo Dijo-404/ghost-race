@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { PicksRow, RoundsRow } from '@ghost/store'
 import type { GhostClient } from '../ghostclient.js'
+import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
 import { createFakeHcs } from '../hcs.js'
 import { createLogger } from '../log.js'
 import { runScheduler, type Lease } from '../rounds.js'
@@ -9,6 +10,17 @@ import { createPicks, type Hcs, type PickDeps, type PickStore, type VerifyResult
 const OPEN = new Date('2026-12-05T10:05:00Z')
 const config = { GHOST_ACCOUNT_ID: '0.0.9', ENTRY_FEE_TINYBAR: '50000000', ENTRY_WINDOW_SECONDS: 60 }
 const WINDOW_END = new Date(OPEN.getTime() + 60_000)
+const DEADLINE = new Date(WINDOW_END.getTime() + REVEAL_GRACE_SECONDS * 1000)
+
+// Fails the first kv write that matches, then lets later writes through.
+const once = (match: (key: string, value: unknown) => boolean) => {
+  let spent = false
+  return (key: string, value: unknown) => {
+    if (spent || !match(key, value)) return false
+    spent = true
+    return true
+  }
+}
 
 function row(over: Partial<PicksRow> = {}): PicksRow {
   return {
@@ -28,7 +40,12 @@ function row(over: Partial<PicksRow> = {}): PicksRow {
   }
 }
 
-function harness(opts: { rows?: PicksRow[]; verify?: () => Promise<VerifyResult>; revenue?: () => Promise<{ sequence: number; consensusTimestamp: string }> } = {}) {
+function harness(opts: {
+  rows?: PicksRow[]
+  verify?: () => Promise<VerifyResult>
+  revenue?: () => Promise<{ sequence: number; consensusTimestamp: string }>
+  failKv?: (key: string, value: unknown) => boolean
+} = {}) {
   let now = new Date(OPEN.getTime() + 10_000)
   const rows = new Map<string, PicksRow>((opts.rows ?? []).map((r) => [r.id, r]))
   const kv = new Map<string, unknown>()
@@ -58,6 +75,7 @@ function harness(opts: { rows?: PicksRow[]; verify?: () => Promise<VerifyResult>
     },
     getKv: async <T>(key: string) => (kv.has(key) ? (kv.get(key) as T) : null),
     setKv: async (key, value) => {
+      if (opts.failKv?.(key, value)) throw new Error('db down')
       kv.set(key, value)
     },
   }
@@ -213,6 +231,74 @@ describe('picks job', () => {
 
     expect(h.sent()).toHaveLength(0)
     expect(h.rows.get('p7')!.outcome).toBe('late')
+  })
+
+  it('stops calling verify after the publish deadline and rejects a paid pick it cannot verify', async () => {
+    const verify = vi.fn(async (): Promise<VerifyResult> => {
+      throw new Error('mirror 503')
+    })
+    const h = harness({ rows: [row({ id: 'p10', payment_tx: '0.0.1@5' })], verify })
+    await h.engine.tick()
+    expect(h.kv.has('pick-rejected:p10')).toBe(false)
+
+    h.setNow(DEADLINE)
+    await h.engine.tick()
+    expect(h.kv.get('pick-rejected:p10')).toEqual({ reason: 'verify_error' })
+    const calls = verify.mock.calls.length
+    await h.engine.tick()
+    expect(verify.mock.calls.length).toBe(calls)
+    expect(h.sent()).toHaveLength(0)
+    expect(h.refund).not.toHaveBeenCalled()
+  })
+
+  it('refunds and marks late a paid pick verified in window only after the publish deadline', async () => {
+    const h = harness({
+      rows: [row({ id: 'p14', payment_tx: '0.0.1@7' })],
+      verify: async () => ({ ok: true, inWindow: true }),
+    })
+    h.setNow(DEADLINE)
+    await h.engine.tick()
+
+    expect(h.sent()).toHaveLength(0)
+    expect(h.refund).toHaveBeenCalledTimes(1)
+    expect(h.rows.get('p14')!.outcome).toBe('late')
+    expect(h.kv.has('pick-rejected:p14')).toBe(false)
+  })
+
+  it('marks a free pick late and does not publish it after the publish deadline', async () => {
+    const h = harness({ rows: [row({ id: 'p11', created_at: new Date(OPEN.getTime() + 5_000) })] })
+    h.setNow(DEADLINE)
+    await h.engine.tick()
+
+    expect(h.sent()).toHaveLength(0)
+    expect(h.rows.get('p11')!.outcome).toBe('late')
+  })
+
+  it('publishes once when the pick-sent write fails once', async () => {
+    const h = harness({
+      rows: [row({ id: 'p12' })],
+      failKv: once((key) => key === 'pick-sent:p12'),
+    })
+    await h.engine.tick()
+    await h.engine.tick()
+
+    expect(h.sent()).toHaveLength(1)
+    expect(h.kv.get('pick-sent:p12')).toEqual({ hcsSeq: '1', hcsTs: expect.stringMatching(/^\d+\.\d{9}$/) })
+    expect(h.rows.get('p12')!.hcs_seq).toBe('1')
+  })
+
+  it('records revenue once when the pick-ledger done write fails once', async () => {
+    const h = harness({
+      rows: [row({ id: 'p13', payment_tx: '0.0.1@6' })],
+      failKv: once((key, value) => key === 'pick-ledger:p13' && (value as { status: string }).status === 'done'),
+    })
+    await h.engine.tick()
+    await h.engine.tick()
+
+    expect(h.sent()).toHaveLength(1)
+    expect(h.recordRevenue).toHaveBeenCalledTimes(1)
+    expect(h.kv.get('pick-ledger:p13')).toEqual({ status: 'done', ledgerSeq: '7' })
+    expect(h.rows.get('p13')!.ledger_seq).toBe('7')
   })
 
   it('publishes a new pick within 2 s on a 1 s poll, exactly once', async () => {
