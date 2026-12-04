@@ -98,6 +98,21 @@ describe('fetchTopicMessages', () => {
     expect(urls).toHaveLength(2)
   })
 
+  it('refuses a links.next that points at another origin or another topic', async () => {
+    for (const next of ['https://evil.example/api/v1/topics/0.0.5001/messages?x=1', '/api/v1/topics/0.0.9999/messages?x=1', '//evil.example/api/v1/topics/0.0.5001/messages']) {
+      const { fetch, urls } = fakeFetch([{ status: 200, body: { messages: [], links: { next } } }])
+      await expect(fetchTopicMessages(MIRROR, COMMITS, { fetch })).rejects.toMatchObject({ kind: 'bad_response' })
+      expect(urls).toHaveLength(1)
+    }
+  })
+
+  it('rejects a topic ID that is not 0.0.N before any request', async () => {
+    const { fetch, urls } = fakeFetch([{ status: 200, body: { messages: [], links: { next: null } } }])
+    await expect(fetchTopicMessages(MIRROR, '0.0.5001/../../x', { fetch })).rejects.toThrow(TypeError)
+    await expect(fetchMessageBySequence(MIRROR, '0.0.5001?x=1', 1, { fetch })).rejects.toThrow(TypeError)
+    expect(urls).toHaveLength(0)
+  })
+
   it('throws bad_response for a body that is not base64 JSON', async () => {
     const page = { messages: [{ sequence_number: 1, consensus_timestamp: '1.000000001', message: '%%%' }], links: { next: null } }
     const { fetch } = fakeFetch([{ status: 200, body: page }])

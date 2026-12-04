@@ -27,6 +27,20 @@ const RETRIES = 3
 const BACKOFF_MS = 250
 const TX_ID = /^(0\.0\.\d+)@(\d+)\.(\d{9})$/
 const MIRROR_TX_ID = /^0\.0\.\d+-\d+-\d{9}$/
+const TOPIC_ID = /^\d+\.\d+\.\d+$/
+
+function checkTopic(topicId: string): void {
+  if (!TOPIC_ID.test(topicId)) throw new TypeError(`not a Hedera topic ID: ${topicId}`)
+}
+
+function followNext(next: string, mirrorUrl: string, topicId: string): string {
+  const root = new URL(base(mirrorUrl) + '/')
+  const url = new URL(next, root)
+  if (url.origin !== root.origin || !url.pathname.startsWith(`/api/v1/topics/${topicId}/messages`)) {
+    throw new MirrorError('bad_response', 'links.next leaves the mirror node topic')
+  }
+  return url.toString()
+}
 
 export function toMirrorTxId(txId: string): string {
   const m = TX_ID.exec(txId)
@@ -39,6 +53,7 @@ export async function fetchTopicMessages(
   topicId: string,
   opts: { afterSequence?: number; limit?: number; fetch?: typeof fetch } = {},
 ): Promise<MirrorMessage[]> {
+  checkTopic(topicId)
   const fetchFn = opts.fetch ?? fetch
   const afterSequence = opts.afterSequence ?? 0
   const limit = opts.limit ?? Infinity
@@ -55,7 +70,7 @@ export async function fetchTopicMessages(
       if (out.length >= limit) break
       out.push(toMessage(raw, topicId))
     }
-    url = next === null ? null : new URL(next, mirrorUrl).toString()
+    url = next === null ? null : followNext(next, mirrorUrl, topicId)
   }
   return out
 }
@@ -66,6 +81,7 @@ export async function fetchMessageBySequence(
   sequence: number,
   opts: { fetch?: typeof fetch } = {},
 ): Promise<MirrorMessage | null> {
+  checkTopic(topicId)
   const raw = await getJson(`${base(mirrorUrl)}/api/v1/topics/${topicId}/messages/${sequence}`, opts.fetch ?? fetch)
   return raw === undefined ? null : toMessage(raw, topicId)
 }
