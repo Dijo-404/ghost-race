@@ -74,13 +74,20 @@ class PriceClient:
 def _parse(response: httpx.Response) -> list[Sample]:
     try:
         rows = response.json()["samples"]
-        samples = [
-            Sample(ts=row["ts"], price=Decimal(row["price"]), quote_id=row["quoteId"])
-            for row in rows
-        ]
+        samples = [_sample(row) for row in rows]
     except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
         raise PricesUnavailable("settlement sent a malformed prices body") from exc
     return sorted(samples, key=lambda sample: sample.ts)
+
+
+def _sample(row: dict) -> Sample:
+    ts, price, quote_id = row["ts"], row["price"], row["quoteId"]
+    if not (isinstance(ts, str) and isinstance(price, str) and isinstance(quote_id, str)):
+        raise TypeError("sample fields must be strings")
+    value = Decimal(price)
+    if not value.is_finite() or value <= 0:
+        raise ValueError("price must be finite and positive")
+    return Sample(ts=ts, price=value, quote_id=quote_id)
 
 
 class FakePriceClient:

@@ -98,6 +98,32 @@ def test_build_plan_rejects_p_up_out_of_range(p_up: float) -> None:
         build_plan(p_up, max_swap_usd=5)
 
 
+@pytest.mark.parametrize("max_swap", [-5.0, float("nan"), float("inf")])
+def test_build_plan_rejects_bad_max_swap(max_swap: float) -> None:
+    with pytest.raises(ValueError):
+        build_plan(0.9, max_swap_usd=max_swap)
+
+
+@pytest.mark.parametrize(
+    "price", ["Infinity", "-Infinity", "NaN", "-5", "0", "abc", True, 3412.55]
+)
+def test_price_client_rejects_bad_price(price: object) -> None:
+    row = {"ts": "2026-12-05T10:00:00Z", "price": price, "quoteId": "q1"}
+    client, seen = client_with(lambda _: httpx.Response(200, json={"samples": [row]}))
+    with pytest.raises(PricesUnavailable):
+        client.latest()
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("field", ["ts", "quoteId"])
+def test_price_client_rejects_non_string_ids(field: str) -> None:
+    row = {"ts": "2026-12-05T10:00:00Z", "price": "3400", "quoteId": "q1"}
+    row[field] = 7
+    client, _ = client_with(lambda _: httpx.Response(200, json={"samples": [row]}))
+    with pytest.raises(PricesUnavailable):
+        client.latest()
+
+
 def test_momentum_rising_series_is_above_half(tmp_path: Path) -> None:
     model = MomentumModel(coefficients(tmp_path, a=0.0, b=0.1))
     assert model.predict_p_up(rising()) > 0.5
