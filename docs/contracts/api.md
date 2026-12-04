@@ -121,4 +121,6 @@ Public price series for the race chart and the live move, served from the settle
 
 ## GET /api/health
 
-`{"ok":true,"version":"0.1.0","db":true,"mirror":true}`
+`{"ok":true,"version":"0.1.0","db":true,"mirror":true,"ghost":true,"settlement":true}`
+
+`ok` is true only when `db`, `mirror`, `ghost` and `settlement` are all true. The status is 200 whenever the route answers, so a down peer shows in the body. `ghost` and `settlement` probe `GET <GHOST_URL>/health` and `GET <SETTLEMENT_URL>/health` over the private network with a 2.5 s timeout. A peer is up only on HTTP 200 with JSON `ok: true`. Probes send no headers and refuse redirects.
