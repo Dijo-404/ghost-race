@@ -6,9 +6,11 @@ import { listPendingPicks, setPickHcsSeq, setPickOutcome } from '@ghost/store/pi
 import { getRound } from '@ghost/store/rounds'
 import type { Config } from '../config.js'
 import type { Job } from '../ctx.js'
+import { recordEntryRevenue } from '../ledger.js'
 import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher, type HcsReceipt } from '../hcs.js'
 import type { Logger } from '../log.js'
+import { verifyPayment } from '../payments.js'
 import { runScheduler, type Lease } from '../rounds.js'
 
 const REJECT_GRACE_MS = 60_000
@@ -20,7 +22,7 @@ export type PaymentWindow = {
   windowEnd: Date
 }
 
-export type VerifyResult = { ok: true } | { ok: false; reason: string }
+export type VerifyResult = { ok: true; inWindow: boolean } | { ok: false; reason: string }
 
 export type Hcs = { hcsSeq: string; hcsTs: string | null }
 type LedgerState = { status: 'pending' } | { status: 'done'; ledgerSeq: string }
@@ -90,20 +92,26 @@ export function createPicks(deps: PickDeps) {
           windowStart: round.opens_at,
           windowEnd,
         }
-        const result = await verify(row.payment_tx, window).catch(
-          (err: unknown): VerifyResult => ({ ok: false, reason: `verify_failed: ${errorText(err)}` }),
-        )
-        if (!result.ok) {
-          if (result.reason === 'outside_window') {
-            const { tx } = await ghost.refund({
-              roundId: row.round_id,
-              account: row.player_account,
-              amountTinybar: config.ENTRY_FEE_TINYBAR,
-              reason: 'late_entry',
-            })
-            await store.setOutcome(row.id, 'late', tx)
-            return
+        // A throw from verify propagates: the step is retried on the next tick and never rejects the pick.
+        const result = await verify(row.payment_tx, window)
+        if (result.ok && !result.inWindow) {
+          const refundKey = `pick-refund:${row.id}`
+          let refundTx = await store.getKv<string>(refundKey)
+          if (!refundTx) {
+            refundTx = (
+              await ghost.refund({
+                roundId: row.round_id,
+                account: row.player_account,
+                amountTinybar: config.ENTRY_FEE_TINYBAR,
+                reason: 'late_entry',
+              })
+            ).tx
+            await store.setKv(refundKey, refundTx)
           }
+          await store.setOutcome(row.id, 'late', refundTx)
+          return
+        }
+        if (!result.ok) {
           if (clock().getTime() < windowEnd.getTime() + REJECT_GRACE_MS) return
           await store.setKv(`pick-rejected:${row.id}`, { reason: result.reason })
           log.warn('pick rejected', { pick: row.id, reason: result.reason })
@@ -171,7 +179,7 @@ function poolStore(pool: Pool): PickStore {
     awaitingLedger: async () =>
       (
         await pool.query<PicksRow>(
-          "select * from picks where hcs_seq is not null and ledger_seq is null and outcome is null and payment_tx not like 'free-%' order by id",
+          "select * from picks where hcs_seq is not null and ledger_seq is null and payment_tx not like 'free-%' order by id",
         )
       ).rows,
     round: (id) => getRound(pool, id),
@@ -183,11 +191,6 @@ function poolStore(pool: Pool): PickStore {
   }
 }
 
-// #25 (verifyPayment, recordEntryRevenue) is not in the tree yet; paid picks fail here until it lands.
-const notWired = (name: string) => async (): Promise<never> => {
-  throw new Error(`${name} is not wired yet (#25)`)
-}
-
 const picks: Job = {
   name: 'picks',
   async start(ctx) {
@@ -197,16 +200,26 @@ const picks: Job = {
       log: ctx.log,
       lock: () => tryLock(pool),
       tick: () => {
-        engine ??= createPicks({
-          store: poolStore(pool),
-          hcs: createHcsPublisher(ctx.config),
-          ghost: ghostFromContext(ctx),
-          verify: notWired('verifyPayment'),
-          recordRevenue: notWired('recordEntryRevenue'),
-          config: ctx.config,
-          clock: ctx.clock,
-          log: ctx.log,
-        })
+        if (!engine) {
+          const hcs = createHcsPublisher(ctx.config)
+          engine = createPicks({
+            store: poolStore(pool),
+            hcs,
+            ghost: ghostFromContext(ctx),
+            verify: (paymentTx, window) =>
+              verifyPayment(paymentTx, window, { fetch: ctx.fetch, mirrorUrl: ctx.config.MIRROR_NODE_URL }),
+            recordRevenue: (row) =>
+              recordEntryRevenue(hcs, {
+                amountTinybar: ctx.config.ENTRY_FEE_TINYBAR,
+                payer: row.player_account,
+                tx: row.payment_tx,
+                ref: row.round_id,
+              }),
+            config: ctx.config,
+            clock: ctx.clock,
+            log: ctx.log,
+          })
+        }
         return engine.tick()
       },
     })

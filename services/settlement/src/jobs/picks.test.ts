@@ -34,7 +34,7 @@ function harness(opts: { rows?: PicksRow[]; verify?: () => Promise<VerifyResult>
   const kv = new Map<string, unknown>()
   const hcs = createFakeHcs({ clock: () => now.getTime() })
   const setHcsCalls: Array<[string, Hcs & { ledgerSeq: string | null }]> = []
-  const verify = vi.fn(opts.verify ?? (async (): Promise<VerifyResult> => ({ ok: true })))
+  const verify = vi.fn(opts.verify ?? (async (): Promise<VerifyResult> => ({ ok: true, inWindow: true })))
   const recordRevenue = vi.fn(opts.revenue ?? (async () => ({ sequence: 7, consensusTimestamp: '1764929120.000000000' })))
   const refund = vi.fn<GhostClient['refund']>(async () => ({ tx: 'refund-tx' }))
 
@@ -157,7 +157,7 @@ describe('picks job', () => {
   it('requests one late_entry refund and sets outcome late for a pick settled outside the window', async () => {
     const h = harness({
       rows: [row({ id: 'p5', payment_tx: '0.0.1@2' })],
-      verify: async () => ({ ok: false, reason: 'outside_window' }),
+      verify: async () => ({ ok: true, inWindow: false }),
     })
     await h.engine.tick()
     await h.engine.tick()
@@ -173,6 +173,21 @@ describe('picks job', () => {
     expect(h.rows.get('p5')!.outcome).toBe('late')
     expect(h.rows.get('p5')!.refund_tx).toBe('refund-tx')
     expect(h.kv.has('pick-rejected:p5')).toBe(false)
+  })
+
+  it('keeps a paid pick pending and unpublished while verification throws', async () => {
+    const h = harness({
+      rows: [row({ id: 'p9', payment_tx: '0.0.1@4' })],
+      verify: async () => {
+        throw new Error('mirror 503')
+      },
+    })
+    await h.engine.tick()
+
+    expect(h.sent()).toHaveLength(0)
+    expect(h.refund).not.toHaveBeenCalled()
+    expect(h.kv.has('pick-rejected:p9')).toBe(false)
+    expect(h.rows.get('p9')!.outcome).toBeNull()
   })
 
   it('never publishes a paid pick that fails verification, and rejects it only after entry close plus 60 s', async () => {
