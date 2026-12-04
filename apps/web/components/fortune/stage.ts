@@ -16,3 +16,13 @@ export function cookieStage(
   }
   return serverNowMs >= deadlineMs ? 'cracking' : 'sealed'
 }
+
+export const POLL_SLOW_MS = 10_000
+export const POLL_FAST_MS = 2_000
+
+export function pollDelay(fortune: { state: FortuneState; outcome: { hit: boolean } | null; deadline: string }, serverNowMs: number): number | null {
+  const stage = cookieStage(fortune.state, fortune.outcome?.hit ?? null, Date.parse(fortune.deadline), serverNowMs)
+  if (stage === 'called_it' || stage === 'wrong' || stage === 'void') return null
+  const leftMs = Date.parse(fortune.deadline) - serverNowMs
+  return stage === 'cracking' || leftMs <= 60_000 ? POLL_FAST_MS : POLL_SLOW_MS
+}

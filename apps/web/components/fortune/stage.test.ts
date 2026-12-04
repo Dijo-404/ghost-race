@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cookieStage } from './stage'
+import { cookieStage, pollDelay } from './stage'
 
 const DEADLINE = Date.parse('2026-12-06T10:07:31Z')
 const BEFORE = DEADLINE - 1
@@ -34,5 +34,27 @@ describe('cookieStage', () => {
   it('shows void for a void fortune at any time', () => {
     expect(cookieStage('void', null, DEADLINE, BEFORE)).toBe('void')
     expect(cookieStage('void', null, DEADLINE, AFTER)).toBe('void')
+  })
+})
+
+describe('pollDelay', () => {
+  const fortune = { state: 'sealed' as const, outcome: null, deadline: '2026-12-06T10:07:31Z' }
+  const end = Date.parse(fortune.deadline)
+
+  it('polls every 10 seconds while the cookie is sealed far from the deadline', () => {
+    expect(pollDelay(fortune, end - 5 * 60_000)).toBe(10_000)
+  })
+
+  it('polls every 2 seconds in the last minute', () => {
+    expect(pollDelay(fortune, end - 60_000)).toBe(2_000)
+  })
+
+  it('polls every 2 seconds while cracking', () => {
+    expect(pollDelay(fortune, end)).toBe(2_000)
+  })
+
+  it('stops once the outcome is known', () => {
+    expect(pollDelay({ ...fortune, state: 'revealed', outcome: { hit: true } }, end + 1)).toBeNull()
+    expect(pollDelay({ ...fortune, state: 'void' }, end + 1)).toBeNull()
   })
 })
