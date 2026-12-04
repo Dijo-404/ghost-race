@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { fetchMessageBySequence } from '@ghost/protocol/mirror'
 import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
 import type { Message, RaceId, ResultMessage, VoidReason } from '@ghost/protocol/types'
 import { getKv, setKv } from '@ghost/store/kv'
@@ -9,6 +10,7 @@ import type { Job } from '../ctx.js'
 import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher } from '../hcs.js'
 import type { Logger } from '../log.js'
+import { runScheduler, type Lease } from '../rounds.js'
 import {
   buildRaceResult,
   buildVoidResult,
@@ -20,6 +22,7 @@ import {
 const POLL_SECONDS = 10
 const VOID_REASONS: VoidReason[] = ['quote_unavailable', 'duplicate_commit', 'ghost_paused', 'missing_reveal']
 const REFUND_OUTCOMES = ['player_beats_ghost', 'void']
+const FREE_PREFIX = 'free-'
 const quoteSchema = z.object({ price: z.string() })
 const planSchema = z.object({ dir: z.enum(['UP', 'DOWN', 'FLAT']), pUp: z.number().min(0).max(1) })
 
@@ -43,6 +46,8 @@ export interface ResultDeps {
   store: ResultStore
   hcs: { publish(topic: 'rounds', message: Message): Promise<unknown> }
   ghost: Pick<GhostClient, 'refund'>
+  // Consensus timestamp of the reveal message at this sequence, null while the mirror lacks it.
+  revealAt: (sequence: string) => Promise<string | null>
   entryFeeTinybar: string
   clock: () => Date
   log: Pick<Logger, 'warn' | 'error'>
@@ -50,6 +55,13 @@ export interface ResultDeps {
 
 const scoredKey = (roundId: string) => `scored:${roundId}`
 const decidedKey = (roundId: string) => `decided:${roundId}`
+const rejectedKey = (pickId: string) => `pick-rejected:${pickId}`
+const isFree = (pick: PicksRow) => pick.payment_tx.startsWith(FREE_PREFIX)
+
+function consensusMs(timestamp: string): number {
+  const [seconds, nanos = '0'] = timestamp.split('.')
+  return Number(seconds) * 1000 + Math.floor(Number(`0.${nanos}`) * 1000)
+}
 
 export async function scorePoll(deps: ResultDeps): Promise<void> {
   const now = deps.clock()
@@ -71,9 +83,25 @@ export async function scorePoll(deps: ResultDeps): Promise<void> {
 
 async function scoreRound(deps: ResultDeps, round: RoundsRow, now: Date): Promise<void> {
   const id = round.id as RaceId
-  const picks = (await deps.store.picks(id)).filter((pick) => pick.outcome !== 'late')
-  // A pick without its pick message may still turn out late, so the round waits for it.
-  if (picks.some((pick) => pick.hcs_seq === null)) return
+  const picks: PicksRow[] = []
+  const players = new Set<string>()
+  for (const pick of await deps.store.picks(id)) {
+    if (pick.outcome === 'late') continue
+    if (pick.hcs_seq === null) {
+      // A rejected pick never gets its pick message, so it cannot stall the round.
+      if (await deps.store.getKv(rejectedKey(pick.id))) continue
+      // A pick without its pick message may still turn out late, so the round waits for it until the reveal grace ends.
+      if (now.getTime() < round.closes_at.getTime() + REVEAL_GRACE_SECONDS * 1000) return
+      deps.log.warn('pick still unposted after reveal grace, dropped', { round: id, pick: pick.id })
+      continue
+    }
+    if (players.has(pick.player_account)) {
+      // shortcut: the refund endpoint is idempotent per (round, account), so a second pick by the same player shares one refund tx
+      deps.log.warn('player has more than one pick in round', { round: id, player: pick.player_account })
+    }
+    players.add(pick.player_account)
+    picks.push(pick)
+  }
 
   let decision = await deps.store.getKv<Decision>(decidedKey(id))
   if (!decision) {
@@ -97,8 +125,10 @@ async function scoreRound(deps: ResultDeps, round: RoundsRow, now: Date): Promis
   for (const { pick, settle } of decision.settles) {
     const row = picks.find((p) => p.id === pick)
     if (!row || row.outcome !== null) continue
-    // Refund settles wait for phase B, which publishes them with the refund tx.
-    if (!REFUND_OUTCOMES.includes(settle.outcome)) await deps.hcs.publish('rounds', settleMessage(settle))
+    const refundable = REFUND_OUTCOMES.includes(settle.outcome)
+    // Refund settles wait for phase B, which publishes them with the refund tx. A free pick has no tx to cite: protocol.md allows refundTx only for a paid refund.
+    if (refundable && isFree(row)) deps.log.warn('free pick has no refund, settle not published', { round: id, pick })
+    else if (!refundable) await deps.hcs.publish('rounds', settleMessage(settle))
     // shortcut: a crash between a settle publish and its outcome write repeats that one settle, no transaction spans HCS and the database
     await deps.store.setOutcome(pick, settle.outcome, null)
   }
@@ -125,22 +155,30 @@ async function decide(
   }
   if (round.void_reason === 'duplicate_commit') return buildVoidResult({ id, reason: 'duplicate_commit', picks: inputs })
 
+  const closeMs = round.closes_at.getTime()
+  const graceEndMs = closeMs + REVEAL_GRACE_SECONDS * 1000
   if (round.reveal_seq !== null) {
-    const open = quoteSchema.safeParse(round.open_quote)
-    const close = quoteSchema.safeParse(round.close_quote)
-    const plan = planSchema.safeParse(round.plan)
-    if (!open.success || !close.success || !plan.success) return null
-    return buildRaceResult({
-      id,
-      openPrice: open.data.price,
-      closePrice: close.data.price,
-      dir: plan.data.dir,
-      pUp: plan.data.pUp,
-      picks: inputs,
-    })
+    const revealTs = await deps.revealAt(String(round.reveal_seq))
+    if (revealTs === null) return null
+    // Verify rule 4: the reveal counts only when its consensus time is after close and within the grace.
+    const revealMs = consensusMs(revealTs)
+    if (revealMs > closeMs && revealMs <= graceEndMs) {
+      const open = quoteSchema.safeParse(round.open_quote)
+      const close = quoteSchema.safeParse(round.close_quote)
+      const plan = planSchema.safeParse(round.plan)
+      if (!open.success || !close.success || !plan.success) return null
+      return buildRaceResult({
+        id,
+        openPrice: open.data.price,
+        closePrice: close.data.price,
+        dir: plan.data.dir,
+        pUp: plan.data.pUp,
+        picks: inputs,
+      })
+    }
   }
 
-  if (now.getTime() >= round.closes_at.getTime() + REVEAL_GRACE_SECONDS * 1000) {
+  if (now.getTime() >= graceEndMs) {
     return buildVoidResult({ id, reason: 'missing_reveal', picks: inputs })
   }
   return null
@@ -148,6 +186,7 @@ async function decide(
 
 async function refundPick(deps: ResultDeps, pick: PicksRow): Promise<void> {
   if (pick.outcome !== 'player_beats_ghost' && pick.outcome !== 'void') return
+  if (isFree(pick)) return
   if (!(await deps.store.getKv(scoredKey(pick.round_id)))) return
 
   const { tx } = await deps.ghost.refund({
@@ -182,8 +221,8 @@ function sqlStore(pool: Pool): ResultStore {
     },
     async refundOwed() {
       const { rows } = await pool.query<PicksRow>(
-        `select * from picks where refund_tx is null and outcome in ($1, $2) order by id`,
-        REFUND_OUTCOMES,
+        `select * from picks where refund_tx is null and outcome in ($1, $2) and payment_tx not like $3 order by id`,
+        [...REFUND_OUTCOMES, `${FREE_PREFIX}%`],
       )
       return rows
     },
@@ -198,38 +237,54 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+// Session-level lock on its own key, so two settlement processes never publish the same result twice.
+async function tryLock(pool: Pool): Promise<Lease | null> {
+  const client = await pool.connect()
+  try {
+    const { rows } = await client.query<{ ok: boolean }>(
+      "select pg_try_advisory_lock(hashtext('ghost-race-results')) as ok",
+    )
+    if (rows[0]?.ok) return client
+  } catch (err) {
+    client.release(true)
+    throw err
+  }
+  client.release()
+  return null
+}
+
 const results: Job = {
   name: 'results',
   async start(ctx) {
     let hcs: HcsPublisher | undefined
     let ghost: GhostClient | undefined
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let stopped = false
+    let last = Number.NEGATIVE_INFINITY
 
-    const tick = async (): Promise<void> => {
-      try {
+    return runScheduler({
+      log: ctx.log,
+      lock: () => tryLock(ctx.pool()),
+      tick: async () => {
+        const now = ctx.clock().getTime()
+        if (now - last < POLL_SECONDS * 1000) return
+        last = now
         hcs ??= createHcsPublisher(ctx.config)
         ghost ??= ghostFromContext(ctx)
         await scorePoll({
           store: sqlStore(ctx.pool()),
           hcs,
           ghost,
+          revealAt: async (sequence) =>
+            (
+              await fetchMessageBySequence(ctx.config.MIRROR_NODE_URL, ctx.config.TOPIC_ROUNDS, Number(sequence), {
+                fetch: ctx.fetch,
+              })
+            )?.consensusTimestamp ?? null,
           entryFeeTinybar: ctx.config.ENTRY_FEE_TINYBAR,
           clock: ctx.clock,
           log: ctx.log,
         })
-      } catch (err) {
-        ctx.log.error('results poll failed', { error: errorText(err) })
-      }
-      if (!stopped) timer = setTimeout(() => void tick(), POLL_SECONDS * 1000)
-    }
-
-    void tick()
-
-    return async () => {
-      stopped = true
-      clearTimeout(timer)
-    }
+      },
+    })
   },
 }
 

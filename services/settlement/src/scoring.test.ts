@@ -9,6 +9,7 @@ import { buildRaceResult, buildVoidResult, isFlat, moveBps } from './scoring.js'
 
 const ID = 'r-2026-12-05T10:05Z' as RaceId
 const CLOSE = new Date('2026-12-05T10:10:00Z')
+const CLOSE_SECONDS = CLOSE.getTime() / 1000
 const TX = '0.0.9@1764929500.000000000'
 const at = (seconds: number) => new Date(CLOSE.getTime() + seconds * 1000)
 // Same shape as services/api/src/indexer/apply.ts quoteValue.
@@ -63,11 +64,20 @@ type Refund = { roundId: string; account: string; amountTinybar: string; reason:
 function harness(
   rounds: RoundsRow[],
   picks: PicksRow[],
-  opts: { failRefund?: number; nullTs?: boolean; failPublishCall?: number; kv?: Map<string, unknown>; published?: Message[] } = {},
+  opts: {
+    failRefund?: number
+    nullTs?: boolean
+    failPublishCall?: number
+    kv?: Map<string, unknown>
+    published?: Message[]
+    revealTs?: string | null
+  } = {},
 ) {
   const kv = opts.kv ?? new Map<string, unknown>()
   const published = opts.published ?? []
   const refunds: Refund[] = []
+  const warnings: string[] = []
+  const revealTs = opts.revealTs === undefined ? `${CLOSE_SECONDS + 60}.000000000` : opts.revealTs
   let refundDown = opts.failRefund ?? 0
   let publishCalls = 0
   let failAt = opts.failPublishCall ?? -1
@@ -122,15 +132,17 @@ function harness(
         return { tx: TX }
       },
     },
+    revealAt: async () => revealTs,
     entryFeeTinybar: '50000000',
     clock: () => now,
-    log: { warn: () => {}, error: () => {} },
+    log: { warn: (msg: string) => warnings.push(msg), error: () => {} },
   }
 
   return {
     published,
     refunds,
     kv,
+    warnings,
     failNextRefund: (n: number) => {
       refundDown = n
     },
@@ -351,11 +363,32 @@ describe('scorePoll', () => {
     expect(h.refunds.map((r) => r.account)).toEqual(['0.0.101'])
   })
 
-  it('never settles or refunds while a non-late pick stays unposted', async () => {
-    const h = harness([round()], [pick(1, 'UP', { hcs_seq: null }), pick(2, 'DOWN')])
-    for (const seconds of [60, 600, 3600]) await h.poll(at(seconds))
+  it('a rejected pick does not block the other picks from settling and being refunded', async () => {
+    const kv = new Map<string, unknown>([[`pick-rejected:1`, { reason: 'wrong_amount' }]])
+    const h = harness([round()], [pick(1, 'UP', { hcs_seq: null }), pick(2, 'UP')], { kv })
+    await h.poll(at(60))
+    expect(h.published.filter((m) => m.type === 'result')).toHaveLength(1)
+    expect(h.published.filter((m) => m.type === 'settle').map((m) => (m as { player: string }).player)).toEqual([
+      '0.0.102',
+    ])
+    expect(h.refunds.map((r) => r.account)).toEqual(['0.0.102'])
+    expect(h.kv.get(`scored:${ID}`)).toBe(true)
+  })
+
+  it('drops a pick still unposted after the reveal grace, then settles the rest', async () => {
+    const picks = [pick(1, 'UP', { hcs_seq: null }), pick(2, 'UP')]
+    const h = harness([round()], picks)
+    await h.poll(at(599))
     expect(h.published).toEqual([])
-    expect(h.refunds).toEqual([])
+
+    await h.poll(at(600))
+    expect(h.published.filter((m) => m.type === 'result')).toHaveLength(1)
+    expect(h.published.filter((m) => m.type === 'settle').map((m) => (m as { player: string }).player)).toEqual([
+      '0.0.102',
+    ])
+    expect(h.refunds.map((r) => r.account)).toEqual(['0.0.102'])
+    expect(picks[0]?.outcome).toBeNull()
+    expect(h.warnings).toContain('pick still unposted after reveal grace, dropped')
   })
 
   it('refunds only player_beats_ghost picks and publishes the ghost-side result', async () => {
@@ -428,5 +461,53 @@ describe('scorePoll', () => {
     const h = harness([round()], [pick(1, 'UP')], { nullTs: true })
     for (let i = 0; i < 3; i++) await h.poll(at(60 + i * 10))
     expect(h.published.filter((m) => m.type === 'result')).toHaveLength(1)
+  })
+
+  it('a reveal after the grace is not a race result: it voids as missing_reveal and refunds each pick', async () => {
+    const h = harness([round()], [pick(1, 'UP'), pick(2, 'DOWN')], { revealTs: `${CLOSE_SECONDS + 700}.000000000` })
+    await h.poll(at(700))
+    expect(h.published.filter((m) => m.type === 'result')).toEqual([
+      { v: 1, type: 'result', id: ID, status: 'void', reason: 'missing_reveal' },
+    ])
+    expect(h.refunds.map((r) => [r.account, r.reason])).toEqual([
+      ['0.0.101', 'void_round'],
+      ['0.0.102', 'void_round'],
+    ])
+  })
+
+  it('a reveal at or before close is not valid: it waits for the grace, then voids', async () => {
+    const h = harness([round()], [pick(1, 'UP')], { revealTs: `${CLOSE_SECONDS}.000000000` })
+    await h.poll(at(60))
+    expect(h.published).toEqual([])
+    await h.poll(at(600))
+    expect(h.published.filter((m) => m.type === 'result')).toEqual([
+      { v: 1, type: 'result', id: ID, status: 'void', reason: 'missing_reveal' },
+    ])
+  })
+
+  it('a reveal the mirror does not have yet publishes nothing', async () => {
+    const h = harness([round()], [pick(1, 'UP')], { revealTs: null })
+    await h.poll(at(60))
+    expect(h.published).toEqual([])
+    expect(h.refunds).toEqual([])
+  })
+
+  it('a free pick that wins is never refunded and gets no settle, since a settle needs a refund tx', async () => {
+    const picks = [pick(1, 'UP', { payment_tx: 'free-abc' }), pick(2, 'DOWN')]
+    const h = harness([round()], picks)
+    await h.poll(at(60))
+    await h.poll(at(120))
+    expect(h.refunds).toEqual([])
+    expect(h.published.filter((m) => m.type === 'settle').map((m) => (m as { player: string }).player)).toEqual([
+      '0.0.102',
+    ])
+    expect(picks[0]).toMatchObject({ outcome: 'player_beats_ghost', refund_tx: null })
+    expect(h.warnings).toContain('free pick has no refund, settle not published')
+  })
+
+  it('logs a player with two picks in one round', async () => {
+    const h = harness([round()], [pick(1, 'UP'), pick(2, 'DOWN', { player_account: '0.0.101' })])
+    await h.poll(at(60))
+    expect(h.warnings).toContain('player has more than one pick in round')
   })
 })
