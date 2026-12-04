@@ -8,7 +8,7 @@ Conventions:
 - Amounts in tinybar are decimal strings. Times are ISO 8601 UTC. Consensus timestamps are Mirror Node `seconds.nanos` strings.
 - `HcsRef` = `{"topicId":"0.0.T","sequence":123,"consensusTimestamp":"1764929110.123456789","url":"https://hashscan.io/testnet/topic/0.0.T?s=123"}`.
 - Errors: HTTP 4xx/5xx with `{"error":{"code":"ENTRY_CLOSED","message":"The entry window closed 3 s ago.","hint":"Wait for the next round."}}`. Every message says what happened and what to do.
-- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `INVALID_HORIZON`, `UPSTREAM_UNAVAILABLE`, `NOT_FOUND`, `INTERNAL`.
+- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `ALREADY_PICKED`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `INVALID_HORIZON`, `UPSTREAM_UNAVAILABLE`, `NOT_FOUND`, `INTERNAL`.
 
 ## GET /api/rounds/current
 
@@ -68,7 +68,7 @@ Enabled only when `DEMO_PAYER_ENABLED=true`. Request body `{"choice":"UP","playe
 - `404 NOT_FOUND` when disabled. The route is not reached and no payment is taken.
 - `404 ROUND_NOT_FOUND` when no round has opened yet.
 - `422 INVALID_CHOICE` when `choice` is not `UP` or `DOWN`. `422 INVALID_PLAYER` when `player` is sent and is not the payer.
-- `409 ENTRY_CLOSED` outside the entry window, when the round is void or ghost-paused (same check as above), or when the payer already has a demo pick in this round. All of these run before payment. The one-per-round refusal is reported as `ENTRY_CLOSED`, with the message "The payer already has a demo pick in this round.", because the API has no dedicated code for it yet.
+- `409 ENTRY_CLOSED` outside the entry window, or when the round is void or ghost-paused (same check as above). `409 ALREADY_PICKED` when the payer already has a demo pick in this round. Both run before payment, so no payment is taken.
 - `402 PAYMENT_NOT_SETTLED` when the facilitator does not settle the payment. No pick is saved.
 - `503 UPSTREAM_UNAVAILABLE` when the facilitator call fails or times out. No pick is saved.
 - `409 PAYMENT_REPLAYED` when `paymentTx` is already recorded, for example by an earlier round.
