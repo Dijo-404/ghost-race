@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { encodeMessage } from '@ghost/protocol/messages'
 import type { Choice, Message, RaceId, VoidReason } from '@ghost/protocol/types'
 import type { PicksRow, RoundsRow } from '@ghost/store'
+import { GhostError } from './ghostclient.js'
 import { createLogger } from './log.js'
 import { createRounds, type RoundDeps } from './rounds.js'
 import { scorePoll, type ResultStore } from './jobs/results.js'
@@ -89,6 +90,15 @@ function harness(
           r.closes_at.getTime() <= now.getTime() &&
           !kv.has(`scored:${r.id}`),
       )
+    },
+    async unrowedRefunds() {
+      return [...kv.keys()]
+        .filter((k) => k.startsWith('refund-needed:'))
+        .map((k) => k.slice('refund-needed:'.length))
+        .filter((id) => !rounds.some((r) => r.id === id))
+    },
+    async unposted() {
+      return picks.filter((p) => p.hcs_seq === null && p.outcome === null && p.refund_tx === null)
     },
     async picks(roundId) {
       return picks.filter((p) => p.round_id === roundId)
@@ -239,37 +249,51 @@ describe('buildVoidResult', () => {
   })
 })
 
+// Real rounds.ts with a fake ghost and quote, writing into the kv map and HCS list that scorePoll reads.
+function scheduler(
+  kv: Map<string, unknown>,
+  published: Message[],
+  opts: { commit?: () => Promise<unknown>; quote?: () => Promise<unknown> } = {},
+) {
+  let now = CLOSE
+  const rounds = createRounds({
+    kv: {
+      get: async <T>(key: string) => (kv.has(key) ? (kv.get(key) as T) : null),
+      set: async (key, value) => {
+        kv.set(key, value)
+      },
+    },
+    ghost: { commit: opts.commit ?? (async () => ({})), reveal: async () => ({}) } as unknown as RoundDeps['ghost'],
+    uniswap: { quote: opts.quote ?? (async () => ({})) } as unknown as RoundDeps['uniswap'],
+    hcs: {
+      publish: async (_topic: string, message: Message) => {
+        published.push(message)
+        return { sequence: published.length, consensusTimestamp: '1.0' }
+      },
+    } as unknown as RoundDeps['hcs'],
+    clock: () => now,
+    log: createLogger(() => {}),
+    chainId: 1,
+  })
+  return {
+    async tickAt(when: string) {
+      now = new Date(when)
+      await rounds.tick()
+      await rounds.idle()
+    },
+  }
+}
+
 describe('scorePoll', () => {
   it('publishes one void result for a quote failure flagged by rounds.ts, and refunds once', async () => {
     const kv = new Map<string, unknown>()
     const published: Message[] = []
-    let now = new Date('2026-12-05T10:04:00Z')
-    // Real hand-off from services/settlement/src/rounds.ts: it publishes the void result and sets these keys.
-    const rounds = createRounds({
-      kv: {
-        get: async <T>(key: string) => (kv.has(key) ? (kv.get(key) as T) : null),
-        set: async (key, value) => {
-          kv.set(key, value)
-        },
-      },
-      ghost: { commit: async () => ({}), reveal: async () => ({}) } as unknown as RoundDeps['ghost'],
-      uniswap: { quote: async () => Promise.reject(new Error('NO_ROUTE')) } as unknown as RoundDeps['uniswap'],
-      hcs: {
-        publish: async (_topic: string, message: Message) => {
-          published.push(message)
-          return { sequence: published.length, consensusTimestamp: '1.0' }
-        },
-      } as unknown as RoundDeps['hcs'],
-      clock: () => now,
-      log: createLogger(() => {}),
-      chainId: 1,
-    })
-    await rounds.tick()
-    now = new Date('2026-12-05T10:05:00Z')
-    await rounds.tick()
+    const sched = scheduler(kv, published, { quote: () => Promise.reject(new Error('NO_ROUTE')) })
+    await sched.tickAt('2026-12-05T10:04:00Z')
+    await sched.tickAt('2026-12-05T10:05:00Z')
     expect(kv.get(`refund-needed:${ID}`)).toEqual({ reason: 'quote_unavailable' })
     expect(kv.has(`scored:${ID}`)).toBe(false)
-    // The same tick also voids older uncommitted rounds as ghost_paused, so only this round's messages count.
+    // The same run also voids the earlier round, so only this round's messages count.
     expect(published.filter((m) => m.type === 'result' && m.id === ID)).toEqual([])
 
     const h = harness([round()], [pick(1, 'UP'), pick(2, 'DOWN')], { kv, published })
@@ -387,9 +411,12 @@ describe('scorePoll', () => {
     expect(h.published.filter((m) => m.type === 'settle').map((m) => (m as { player: string }).player)).toEqual([
       '0.0.102',
     ])
-    expect(h.refunds.map((r) => r.account)).toEqual(['0.0.102'])
-    expect(picks[0]?.outcome).toBeNull()
-    expect(h.warnings).toContain('pick still unposted after reveal grace, dropped')
+    expect(h.refunds.map((r) => [r.account, r.reason])).toEqual([
+      ['0.0.101', 'late_entry'],
+      ['0.0.102', 'player_beats_ghost'],
+    ])
+    expect(picks[0]).toMatchObject({ outcome: 'late', refund_tx: TX })
+    expect(h.warnings).toContain('pick unposted after reveal grace, late')
   })
 
   it('refunds only player_beats_ghost picks and publishes the ghost-side result', async () => {
@@ -510,5 +537,106 @@ describe('scorePoll', () => {
     const h = harness([round()], [pick(1, 'UP'), pick(2, 'DOWN', { player_account: '0.0.101' })])
     await h.poll(at(60))
     expect(h.warnings).toContain('player has more than one pick in round')
+  })
+
+  it('an unposted pick that is still in flight holds the round until its seq lands', async () => {
+    const kv = new Map<string, unknown>([['pick-sent:1', { hcsSeq: '9', hcsTs: null }]])
+    const picks = [pick(1, 'UP', { hcs_seq: null }), pick(2, 'UP')]
+    const h = harness([round()], picks, { kv })
+    await h.poll(at(600))
+    expect(h.published).toEqual([])
+    expect(h.refunds).toEqual([])
+
+    picks[0]!.hcs_seq = '9'
+    await h.poll(at(601))
+    expect(h.published.filter((m) => m.type === 'result')).toHaveLength(1)
+    expect(h.refunds.map((r) => r.account)).toEqual(['0.0.101', '0.0.102'])
+  })
+
+  it('a free unposted pick past the grace is late with no refund', async () => {
+    const picks = [pick(1, 'UP', { hcs_seq: null, payment_tx: 'free-abc' }), pick(2, 'UP')]
+    const h = harness([round()], picks)
+    await h.poll(at(600))
+    expect(picks[0]).toMatchObject({ outcome: 'late', refund_tx: null })
+    expect(h.refunds.map((r) => r.account)).toEqual(['0.0.102'])
+  })
+
+  it('a late refund that throws does not hold the round, and the next poll refunds the late pick once', async () => {
+    const picks = [pick(1, 'UP', { hcs_seq: null }), pick(2, 'UP')]
+    const h = harness([round()], picks)
+    h.failNextRefund(1)
+    await h.poll(at(600))
+    expect(h.published.filter((m) => m.type === 'result')).toHaveLength(1)
+    expect(picks[0]).toMatchObject({ outcome: null, refund_tx: null })
+    expect(picks[1]).toMatchObject({ outcome: 'player_beats_ghost', refund_tx: TX })
+
+    await h.poll(at(601))
+    expect(picks[0]).toMatchObject({ outcome: 'late', refund_tx: TX })
+    expect(h.refunds.map((r) => r.account)).toEqual(['0.0.101', '0.0.102', '0.0.101'])
+    await h.poll(at(602))
+    expect(h.refunds).toHaveLength(3)
+  })
+})
+
+describe('rounds.ts to results.ts hand-off', () => {
+  const kv = () => new Map<string, unknown>()
+  const published = (list: Message[]) => list.filter((m) => 'id' in m && m.id === ID)
+
+  it.each([
+    ['423 GHOST_PAUSED at commit', () => Promise.reject(new GhostError(423, 'GHOST_PAUSED')), '10:04:00Z'],
+    ['409 TOO_LATE on a cold start after openAt', () => Promise.reject(new GhostError(409, 'TOO_LATE')), '10:06:00Z'],
+  ])('a round voided before any commit (%s) has no rounds row, one ghost_paused void, and refunds each pick once', async (_name, commit, tick) => {
+    const store = kv()
+    const messages: Message[] = []
+    const sched = scheduler(store, messages, { commit })
+    await sched.tickAt(`2026-12-05T${tick}`)
+    expect(store.get(`refund-needed:${ID}`)).toEqual({ reason: 'ghost_paused' })
+
+    const h = harness([], [pick(1, 'UP'), pick(2, 'UP')], { kv: store, published: messages })
+    for (const seconds of [60, 70, 600, 700, 800]) await h.poll(at(seconds))
+    expect(published(h.published).filter((m) => m.type === 'result')).toEqual([
+      { v: 1, type: 'result', id: ID, status: 'void', reason: 'ghost_paused' },
+    ])
+    expect(h.refunds.map((r) => [r.account, r.reason])).toEqual([
+      ['0.0.101', 'void_round'],
+      ['0.0.102', 'void_round'],
+    ])
+    expect(published(h.published).filter((m) => m.type === 'settle').map((m) => [(m as { player: string }).player, (m as { refundTx: string }).refundTx])).toEqual([
+      ['0.0.101', TX],
+      ['0.0.102', TX],
+    ])
+  })
+
+  it('a quote failure at open with no rounds row publishes one void result and refunds each pick once', async () => {
+    const store = kv()
+    const messages: Message[] = []
+    const sched = scheduler(store, messages, { quote: () => Promise.reject(new Error('NO_ROUTE')) })
+    await sched.tickAt('2026-12-05T10:04:00Z')
+    await sched.tickAt('2026-12-05T10:05:00Z')
+    expect(store.get(`refund-needed:${ID}`)).toEqual({ reason: 'quote_unavailable' })
+
+    const h = harness([], [pick(1, 'UP'), pick(2, 'UP')], { kv: store, published: messages })
+    for (const seconds of [60, 70, 600, 700, 800]) await h.poll(at(seconds))
+    expect(published(h.published).filter((m) => m.type === 'result')).toEqual([
+      { v: 1, type: 'result', id: ID, status: 'void', reason: 'quote_unavailable' },
+    ])
+    expect(h.refunds.map((r) => [r.account, r.reason])).toEqual([
+      ['0.0.101', 'void_round'],
+      ['0.0.102', 'void_round'],
+    ])
+  })
+
+  it('a flag without a rounds row waits for its close and ignores ids that are not rounds', async () => {
+    const store = new Map<string, unknown>([
+      [`refund-needed:${ID}`, { reason: 'ghost_paused' }],
+      ['refund-needed:not-a-round', { reason: 'ghost_paused' }],
+    ])
+    const messages: Message[] = []
+    const h = harness([], [pick(1, 'UP')], { kv: store, published: messages })
+    await h.poll(at(-1))
+    expect(messages).toEqual([])
+    await h.poll(at(60))
+    expect(published(messages).filter((m) => m.type === 'result')).toHaveLength(1)
+    expect(h.warnings).toContain('refund-needed key is not a round id')
   })
 })

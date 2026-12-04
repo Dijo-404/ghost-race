@@ -10,7 +10,7 @@ import type { Job } from '../ctx.js'
 import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher } from '../hcs.js'
 import type { Logger } from '../log.js'
-import { runScheduler, type Lease } from '../rounds.js'
+import { runScheduler, scheduleFor, type Lease } from '../rounds.js'
 import {
   buildRaceResult,
   buildVoidResult,
@@ -33,8 +33,15 @@ interface Decision {
   settles: Array<{ pick: string; settle: Settle }>
 }
 
+// The round fields decide() reads. A round voided before any commit has no rounds row, so its view is built from its id.
+type RoundView = Pick<RoundsRow, 'id' | 'closes_at' | 'void_reason' | 'reveal_seq' | 'open_quote' | 'close_quote' | 'plan'>
+
 export interface ResultStore {
   closedUnscored(now: Date): Promise<RoundsRow[]>
+  // refund-needed ids with no rounds row: the indexer makes rows only from commit, quote, reveal or result messages.
+  unrowedRefunds(): Promise<string[]>
+  // Paid picks with no pick message and no outcome yet.
+  unposted(): Promise<PicksRow[]>
   picks(roundId: string): Promise<PicksRow[]>
   refundOwed(): Promise<PicksRow[]>
   setOutcome(id: string, outcome: string, refundTx: string | null): Promise<void>
@@ -56,6 +63,7 @@ export interface ResultDeps {
 const scoredKey = (roundId: string) => `scored:${roundId}`
 const decidedKey = (roundId: string) => `decided:${roundId}`
 const rejectedKey = (pickId: string) => `pick-rejected:${pickId}`
+const sentKey = (pickId: string) => `pick-sent:${pickId}`
 const isFree = (pick: PicksRow) => pick.payment_tx.startsWith(FREE_PREFIX)
 
 function consensusMs(timestamp: string): number {
@@ -65,7 +73,19 @@ function consensusMs(timestamp: string): number {
 
 export async function scorePoll(deps: ResultDeps): Promise<void> {
   const now = deps.clock()
-  for (const round of await deps.store.closedUnscored(now)) {
+  for (const pick of await deps.store.unposted()) {
+    try {
+      await lateRefund(deps, pick, now)
+    } catch (err) {
+      deps.log.error('late refund failed', { round: pick.round_id, pick: pick.id, error: errorText(err) })
+    }
+  }
+  const rounds: RoundView[] = await deps.store.closedUnscored(now)
+  for (const id of await deps.store.unrowedRefunds()) {
+    const view = await unrowedView(deps, id, now)
+    if (view) rounds.push(view)
+  }
+  for (const round of rounds) {
     try {
       await scoreRound(deps, round, now)
     } catch (err) {
@@ -81,8 +101,21 @@ export async function scorePoll(deps: ResultDeps): Promise<void> {
   }
 }
 
-async function scoreRound(deps: ResultDeps, round: RoundsRow, now: Date): Promise<void> {
+async function unrowedView(deps: ResultDeps, id: string, now: Date): Promise<RoundView | null> {
+  let closeAt: Date
+  try {
+    closeAt = scheduleFor(id as RaceId).closeAt
+  } catch {
+    deps.log.warn('refund-needed key is not a round id', { key: id })
+    return null
+  }
+  if (closeAt.getTime() > now.getTime() || (await deps.store.getKv(scoredKey(id)))) return null
+  return { id, closes_at: closeAt, void_reason: null, reveal_seq: null, open_quote: null, close_quote: null, plan: null }
+}
+
+async function scoreRound(deps: ResultDeps, round: RoundView, now: Date): Promise<void> {
   const id = round.id as RaceId
+  const closeMs = round.closes_at.getTime()
   const picks: PicksRow[] = []
   const players = new Set<string>()
   for (const pick of await deps.store.picks(id)) {
@@ -91,8 +124,10 @@ async function scoreRound(deps: ResultDeps, round: RoundsRow, now: Date): Promis
       // A rejected pick never gets its pick message, so it cannot stall the round.
       if (await deps.store.getKv(rejectedKey(pick.id))) continue
       // A pick without its pick message may still turn out late, so the round waits for it until the reveal grace ends.
-      if (now.getTime() < round.closes_at.getTime() + REVEAL_GRACE_SECONDS * 1000) return
-      deps.log.warn('pick still unposted after reveal grace, dropped', { round: id, pick: pick.id })
+      if (now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000) return
+      // Past the grace the pick is late (lateRefund). Only a post in flight holds the round, until its seq lands.
+      if (await deps.store.getKv(sentKey(pick.id))) return
+      deps.log.warn('pick unposted after reveal grace, left out of the result', { round: id, pick: pick.id })
       continue
     }
     if (players.has(pick.player_account)) {
@@ -137,7 +172,7 @@ async function scoreRound(deps: ResultDeps, round: RoundsRow, now: Date): Promis
 
 async function decide(
   deps: ResultDeps,
-  round: RoundsRow,
+  round: RoundView,
   id: RaceId,
   picks: PicksRow[],
   now: Date,
@@ -209,6 +244,35 @@ async function refundPick(deps: ResultDeps, pick: PicksRow): Promise<void> {
   await deps.store.setOutcome(pick.id, pick.outcome, tx)
 }
 
+// Runs before scoring: an unposted pick past the grace is late, gets no settle, and is refunded alone, so a failing refund never holds a round.
+async function lateRefund(deps: ResultDeps, pick: PicksRow, now: Date): Promise<void> {
+  const closeMs = scheduleFor(pick.round_id as RaceId).closeAt.getTime()
+  if (now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000) return
+  if (await deps.store.getKv(rejectedKey(pick.id))) return
+  // A post in flight: the pick job stores its seq right after the publish, so the next poll sees it.
+  if (await deps.store.getKv(sentKey(pick.id))) return
+  deps.log.warn('pick unposted after reveal grace, late', { round: pick.round_id, pick: pick.id })
+  if (isFree(pick)) {
+    await deps.store.setOutcome(pick.id, 'late', null)
+    return
+  }
+  // Same kv key as picks.ts, so a late refund is paid once whichever job gets there first.
+  const refundKey = `pick-refund:${pick.id}`
+  let tx = await deps.store.getKv<string>(refundKey)
+  if (!tx) {
+    tx = (
+      await deps.ghost.refund({
+        roundId: pick.round_id,
+        account: pick.player_account,
+        amountTinybar: deps.entryFeeTinybar,
+        reason: 'late_entry',
+      })
+    ).tx
+    await deps.store.setKv(refundKey, tx)
+  }
+  await deps.store.setOutcome(pick.id, 'late', tx)
+}
+
 function sqlStore(pool: Pool): ResultStore {
   return {
     async closedUnscored(now) {
@@ -216,6 +280,19 @@ function sqlStore(pool: Pool): ResultStore {
         `select * from rounds r where r.closes_at <= $1
            and not exists (select 1 from kv where kv.key = 'scored:' || r.id) order by r.closes_at`,
         [now],
+      )
+      return rows
+    },
+    async unrowedRefunds() {
+      const { rows } = await pool.query<{ id: string }>(
+        `select substr(key, 15) as id from kv where key like 'refund-needed:%'
+           and not exists (select 1 from rounds r where r.id = substr(kv.key, 15))`,
+      )
+      return rows.map((row) => row.id)
+    },
+    async unposted() {
+      const { rows } = await pool.query<PicksRow>(
+        `select * from picks where hcs_seq is null and outcome is null and refund_tx is null order by id`,
       )
       return rows
     },
