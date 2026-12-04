@@ -22,6 +22,7 @@ export const ENS_OWNER: Address = '0xce29dF297bB33A73a4D1FC6F4A81Da979A356861'
 export const RECORD_KEY = 'ghostrace.record'
 export const ROLE_SET_ADDR = 1n
 export const ROLE_SET_TEXT = 0x10n
+export const ROOT_RESOURCE = 0n
 export const COIN_ETH = 60n
 
 export const resolverAbi = [
@@ -224,6 +225,9 @@ export const steps: Step[] = [
       if (await port.hasRole(addrResource(), ROLE_SET_ADDR, hot)) {
         throw new Error('hot key already holds the addr role. Refusing to grant.')
       }
+      if (await port.hasRole(ROOT_RESOURCE, ROLE_SET_TEXT, hot)) {
+        throw new Error('hot key holds root setText: scope is not per-key. Refusing to grant.')
+      }
       if (await port.hasRole(textResource(RECORD_KEY), ROLE_SET_TEXT, hot)) return null
       const hash = await port.grantSetter(RECORD_KEY, hot)
       if (!(await port.hasRole(textResource(RECORD_KEY), ROLE_SET_TEXT, hot))) {
@@ -295,6 +299,7 @@ export async function runEns(argv: string[], deps: EnsDeps): Promise<void> {
   deps.log(`  addr=${await port.addr(plan.name)}`)
   for (const key of READ_KEYS) deps.log(`  text[${key}]=${await port.text(plan.name, key)}`)
   if (await port.hasRole(addrResource(), ROLE_SET_ADDR, hot)) throw new Error('hot key holds the addr role after the run')
+  if (await port.hasRole(ROOT_RESOURCE, ROLE_SET_TEXT, hot)) throw new Error('hot key holds root setText: scope is not per-key')
   deps.log(`  hot key setText ${RECORD_KEY} grant=${await port.hasRole(textResource(RECORD_KEY), ROLE_SET_TEXT, hot)}`)
   deps.log(`  hot key addr grant=false`)
   deps.log(`scope=${scope}`)
