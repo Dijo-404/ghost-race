@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PrivateKey, Transaction, TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EcdsaAccount } from './accounts.js'
 import { payPick } from './pay.js'
@@ -192,12 +193,6 @@ describe('runSeed', () => {
     expect(logs.join('\n')).toContain('ENTRY_CLOSED')
   })
 
-  it('refuses before creating any account when the signer is not wired', async () => {
-    const { d, create } = deps({ signFor: defaultSignFor })
-    await expect(runSeed(['--accounts', '2', '--picks', '1'], d)).rejects.toThrow('x402 signing is not wired yet')
-    expect(create.calls).toHaveLength(0)
-    expect(existsSync(envFile)).toBe(false)
-  })
 
   it('refuses before creating any account when ENTRY_FEE_TINYBAR is unset', async () => {
     vi.stubEnv('ENTRY_FEE_TINYBAR', '')
@@ -207,16 +202,20 @@ describe('runSeed', () => {
     expect(existsSync(envFile)).toBe(false)
   })
 
-  it('still creates accounts with --picks 0 when the signer is not wired', async () => {
-    const { d, create } = deps({ signFor: defaultSignFor })
+  it('creates accounts with --picks 0 and no payment', async () => {
+    const { d, create } = deps()
     await runSeed(['--accounts', '1', '--picks', '0'], d)
     expect(create.calls).toHaveLength(1)
   })
 
-  it('production signer refuses a payTo other than GHOST_ACCOUNT_ID and never returns a header', async () => {
-    const req = { x402Version: 1, scheme: 'exact', network: 'n', asset: 'HBAR', payTo: '0.0.777', maxAmountRequired: '1', resource: '/api/rounds/r/pick', maxTimeoutSeconds: 60 }
-    await expect(defaultSignFor(GHOST)(req)).rejects.toThrow('refusing to pay 0.0.777: not GHOST_ACCOUNT_ID')
-    await expect(defaultSignFor(GHOST)({ ...req, payTo: GHOST })).rejects.toThrow('x402 signing is not wired yet')
+  it('seeded account signs its own pick, and the signer refuses a payTo other than GHOST_ACCOUNT_ID', async () => {
+    const account = { accountId: '0.0.1001', privateKey: PrivateKey.generateECDSA().toStringRaw(), evmAddress: '' }
+    const req = { x402Version: 2, resource: { url: '/api/rounds/r/pick' }, scheme: 'exact', network: 'hedera:testnet', asset: '0.0.0', payTo: '0.0.777', amount: '1', maxTimeoutSeconds: 60, extra: { feePayer: '0.0.7162784' } }
+    const terms = { ghost: GHOST, network: 'hedera:testnet', maxTinybar: '1' }
+    await expect(defaultSignFor(account)(req, terms)).rejects.toThrow('payTo 0.0.777 differs')
+    const header = await defaultSignFor(account)({ ...req, payTo: GHOST }, terms)
+    const tx = Transaction.fromBytes(Buffer.from(JSON.parse(Buffer.from(header, 'base64').toString()).payload.transaction, 'base64')) as TransferTransaction
+    expect(tx.hbarTransfersList.map((t) => t.accountId.toString())).toContain('0.0.1001')
   })
 
   it('does not sign when the 402 names a payTo other than GHOST_ACCOUNT_ID', async () => {

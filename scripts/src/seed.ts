@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createEcdsaAccount, type EcdsaAccount } from './accounts.js'
 import { need, opt } from './env.js'
-import { EXPECTED_NETWORK, payPick, type Choice, type Signer, type Terms } from './pay.js'
+import { EXPECTED_NETWORK, payerSigner, payPick, type Choice, type Signer, type Terms } from './pay.js'
 import { isRoundId } from './lib/e2e/round.js'
 
 const LABEL = 'seeded test account (team list)'
@@ -17,7 +17,7 @@ export type SeedDeps = {
   fetch: typeof fetch
   createAccount: (opts: { payerId: string; payerKey: string; network: string; initialHbar: number }) => Promise<EcdsaAccount>
   pick: typeof payPick
-  signFor: (ghost: string, account: EcdsaAccount) => Signer
+  signFor: (account: EcdsaAccount) => Signer
   envFile: string
   log: (line: string) => void
   rng: () => number
@@ -85,10 +85,8 @@ export function parseSeedArgs(argv: string[]): SeedOpts {
   return opts
 }
 
-export const defaultSignFor = (ghost: string): Signer => async (req) => {
-  if (req.payTo !== ghost) throw new Error(`refusing to pay ${req.payTo}: not GHOST_ACCOUNT_ID`)
-  throw new Error('x402 signing is not wired yet: needs the payment header and requirement fields from #31')
-}
+// Each seeded account pays its own picks, so the payer key only funds new accounts.
+export const defaultSignFor = (account: EcdsaAccount): Signer => payerSigner({ payer: account.accountId, key: account.privateKey })
 
 const defaults = (envFile: string): SeedDeps => ({
   fetch: globalThis.fetch,
@@ -113,9 +111,6 @@ export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Pro
   let terms: Terms | undefined
   if (opts.picks > 0) {
     // Checked before any account exists: a funded account that cannot pick wastes testnet HBAR.
-    if (deps.signFor === defaultSignFor) {
-      throw new Error('refusing to create accounts: x402 signing is not wired yet, so no pick could be paid. Use --picks 0 to create accounts only')
-    }
     terms = { ghost, network: EXPECTED_NETWORK, maxTinybar: need('ENTRY_FEE_TINYBAR') }
     await pickRound(deps, apiUrl, opts.round)
   }
@@ -149,7 +144,7 @@ export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Pro
         roundId,
         choice,
         player: account.accountId,
-        signPayment: deps.signFor(ghost, account),
+        signPayment: deps.signFor(account),
         terms,
       })
       deps.log(`# ${LABEL}: pick ${pick.id} ${choice} by ${account.accountId} paymentTx ${pick.paymentTx}`)
