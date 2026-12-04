@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Router, type Request, type RequestHandler } from 'express';
-import type { FortunesRow } from '@ghost/store';
+import { failPendingRefund, markRefundDone, recordPendingRefund, type FortunesRow, type PendingRefundsRow } from '@ghost/store';
 import { getFortune, insertFortune, PaymentReplayedError } from '@ghost/store/fortunes';
 import { ctxOf, type Ctx } from '../ctx.js';
 import { ApiError, type ErrorCode } from '../errors.js';
@@ -83,26 +83,52 @@ function outcomeOf(row: FortunesRow) {
   };
 }
 
+function logRefundWrite(id: string, paymentTx: string) {
+  return (err: unknown) => console.error(JSON.stringify({ event: 'refund_record_failed', fortune_id: id, payment_tx: paymentTx, error: String(err) }));
+}
+
+// Written before the ghost call so a refund that never reaches ghost is still retried by settlement.
+async function recordRefund(ctx: Ctx, id: string, payment: Payment): Promise<PendingRefundsRow | null> {
+  try {
+    return await recordPendingRefund(ctx.pool(), {
+      payment_tx: payment.id,
+      payer: payment.payer,
+      amount_tinybar: payment.amountTinybar,
+      ref: id,
+      reason: 'fortune_seal_failed',
+    });
+  } catch (err) {
+    logRefundWrite(id, payment.id)(err);
+    return null;
+  }
+}
+
 async function refundPaid(ctx: Ctx, id: string, payment: Payment): Promise<boolean> {
-  if (payment.payer === null) {
+  const stored = await recordRefund(ctx, id, payment);
+  if (stored?.status === 'done') return true;
+  const target = stored ?? { ref: id, payer: payment.payer, amount_tinybar: payment.amountTinybar };
+  if (target.payer === null) {
     console.error(JSON.stringify({ event: 'refund_failed', fortune_id: id, payment_tx: payment.id, error: 'no payer to refund' }));
     return false;
   }
+  const payer = target.payer;
+  let lastError: unknown;
   for (let attempt = 1; attempt <= REFUND_ATTEMPTS; attempt++) {
     try {
       await requestRefund(ctx, {
-        roundId: id,
-        account: payment.payer,
-        amountTinybar: payment.amountTinybar,
+        roundId: target.ref,
+        account: payer,
+        amountTinybar: target.amount_tinybar,
         reason: 'fortune_seal_failed',
       });
+      if (stored) await markRefundDone(ctx.pool(), stored.id, new Date()).catch(logRefundWrite(id, payment.id));
       return true;
     } catch (err) {
-      if (attempt === REFUND_ATTEMPTS) {
-        console.error(JSON.stringify({ event: 'refund_failed', fortune_id: id, payment_tx: payment.id, payer: payment.payer, error: String(err) }));
-      }
+      lastError = err;
     }
   }
+  console.error(JSON.stringify({ event: 'refund_failed', fortune_id: id, payment_tx: payment.id, payer, error: String(lastError) }));
+  if (stored) await failPendingRefund(ctx.pool(), stored.id, String(lastError), new Date()).catch(logRefundWrite(id, payment.id));
   return false;
 }
 

@@ -67,7 +67,7 @@ afterEach(() => {
 });
 
 beforeEach(async () => {
-  await db.pool.query('truncate fortunes');
+  await db.pool.query('truncate fortunes, pending_refunds');
   ghostCalls = [];
   paywallCalls = 0;
   paywall = payWith();
@@ -419,5 +419,82 @@ describe('GET /api/fortunes/:id', () => {
     const res = await request(appWith()).get('/api/fortunes/f-4d5e6f70');
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+  });
+});
+
+describe('failed seal refunds are kept until ghost accepts them', () => {
+  const pending = async () =>
+    (await db.pool.query<{ payment_tx: string; payer: string | null; ref: string; amount_tinybar: string; status: string; attempts: number; last_error: string | null }>(
+      'select payment_tx, payer, ref, amount_tinybar, status, attempts, last_error from pending_refunds order by id',
+    )).rows;
+  const refunds = () => ghostCalls.filter((c) => c.path === '/refunds');
+  const sealDown = (refund: () => Response) => {
+    ghost = (call) => (call.path === '/fortunes' ? new Response('{}', { status: 423 }) : refund());
+  };
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('marks the row done when the refund lands', async () => {
+    ghost = (call) => (call.path === '/fortunes' ? new Response('{}', { status: 423 }) : Response.json({ tx: '0.0.G@1' }));
+    const res = await buy();
+    expect(res.status).toBe(503);
+    expect(res.body.error.message).toContain('is being refunded');
+    expect(await pending()).toEqual([
+      expect.objectContaining({ payment_tx: PAYMENT, payer: '0.0.123456', amount_tinybar: '100000000', status: 'done', last_error: null }),
+    ]);
+  });
+
+  it('keeps the row pending with the error when ghost stays down through every retry', async () => {
+    sealDown(() => new Response('{}', { status: 500 }));
+    const res = await buy();
+    expect(res.status).toBe(503);
+    expect(refunds()).toHaveLength(3);
+    const rows = await pending();
+    expect(rows).toEqual([
+      expect.objectContaining({ payment_tx: PAYMENT, payer: '0.0.123456', status: 'pending', attempts: 1 }),
+    ]);
+    expect(rows[0]?.last_error).toContain('500');
+  });
+
+  it('records the fortune ID and payment with the refund reason ghost is asked for', async () => {
+    sealDown(() => new Response('{}', { status: 500 }));
+    await buy();
+    const [row] = await pending();
+    expect(row?.ref).toBe(ghostCalls.find((c) => c.path === '/fortunes')?.body.id);
+    expect(refunds()[0]?.body).toMatchObject({ roundId: row?.ref, account: '0.0.123456', amountTinybar: '100000000' });
+  });
+
+  it('records a row with no payer and makes no ghost refund call', async () => {
+    ghost = (call) => (call.path === '/fortunes' ? new Response('{}', { status: 500 }) : Response.json({ tx: '0.0.G@1' }));
+    const noPayer: RequestHandler = (_req, res, next) => {
+      res.locals.payment = { id: PAYMENT, payer: null, amountTinybar: '100000000', mode: 'x402' };
+      next();
+    };
+    const res = await request(appWith(noPayer)).post('/api/fortunes').send({});
+    expect(res.status).toBe(503);
+    expect(refunds()).toEqual([]);
+    expect(await pending()).toEqual([expect.objectContaining({ payment_tx: PAYMENT, payer: null, status: 'pending' })]);
+  });
+
+  it('does not record a second refund for a replayed paid request, and reuses the first one', async () => {
+    sealDown(() => new Response('{}', { status: 500 }));
+    await buy();
+    const firstRef = (await pending())[0]?.ref;
+    ghost = (call) =>
+      call.path === '/fortunes' ? new Response('{}', { status: 423 }) : Response.json({ tx: '0.0.G@1' });
+    await buy();
+    expect(await pending()).toHaveLength(1);
+    expect(refunds().at(-1)?.body.roundId).toBe(firstRef);
+    expect((await pending())[0]?.status).toBe('done');
+  });
+
+  it('makes no ghost call for a payment whose refund is already done', async () => {
+    ghost = (call) => (call.path === '/fortunes' ? new Response('{}', { status: 423 }) : Response.json({ tx: '0.0.G@1' }));
+    await buy();
+    expect(refunds()).toHaveLength(1);
+    await buy();
+    expect(refunds()).toHaveLength(1);
   });
 });
