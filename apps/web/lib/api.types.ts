@@ -54,7 +54,7 @@ export type RoundPick = {
   choice: Choice
   paymentTx: string
   ref: HcsRef
-  outcome: SettleOutcome | null
+  outcome: SettleOutcome | 'late' | null
   refundTx: string | null
 }
 
@@ -79,7 +79,7 @@ export type Round = {
   state: RoundState
   opensAt: string
   closesAt: string
-  commit: HcsRef
+  commit: HcsRef | null
   openQuote: Quote | null
   closeQuote: Quote | null
   picks: RoundPick[]
@@ -134,11 +134,11 @@ export type GhostStats = {
     l: number
     t: number
     n: number
-    brier: number
+    brier: number | null
     fortuneHit: string
     updated: string
   }
-  calibration: { bin: string; n: number; upRate: number }[]
+  calibration: { bin: string; n: number; upRate: number | null }[]
   fortune: { hit: number; n: number }
 }
 
@@ -148,6 +148,8 @@ export type LedgerEntry = {
   kind: 'revenue' | 'cost' | 'veto'
   source: 'entry' | 'fortune' | 'refund' | 'hcs' | 'gas' | 'input' | 'guardrail'
   amountTinybar: string
+  unit: 'tinybar' | 'wei'
+  payee?: string | null
   counterparty: string
   tx: string
   ref: string
@@ -161,6 +163,7 @@ export type Ledger = {
     revenueTinybar: string
     costTinybar: string
     netTinybar: string
+    gasCostWei: string
     distinctOutsidePayers: number
   }
   teamAccounts: string[]
@@ -179,10 +182,12 @@ export type ErrorCode =
   | 'FORTUNE_NOT_FOUND'
   | 'INVALID_CHOICE'
   | 'INVALID_PLAYER'
+  | 'INVALID_HORIZON'
   | 'PAYMENT_REPLAYED'
   | 'PAYMENT_NOT_SETTLED'
   | 'GHOST_PAUSED'
   | 'UPSTREAM_UNAVAILABLE'
+  | 'NOT_FOUND'
   | 'INTERNAL'
 
 export type ApiErrorBody = {
@@ -191,4 +196,9 @@ export type ApiErrorBody = {
     message: string
     hint: string
   }
+}
+
+export type Prices = {
+  pair: string
+  samples: { ts: string; price: string }[]
 }
