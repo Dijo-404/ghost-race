@@ -7,10 +7,12 @@ const BASE_URL = 'https://trade-api.gateway.uniswap.org/v1'
 const RATE_PER_SEC = 6
 const TIMEOUT_MS = 2000
 const MAX_ATTEMPTS = 4
-const BACKOFF_MS = [250, 1000]
+// Waits sum to 1.25 s, so 4 timeouts plus waits stay within the 10 s budget (9.25 s).
+const BACKOFF_MS = [250, 1000, 0]
+const AMOUNT = /^[1-9]\d*$/
 
-// WETH and USDC per chain. Mainnet: canonical WETH9 and Circle USDC. Sepolia: testnet WETH and Circle USDC.
-// Verify against the Uniswap token list before a live run.
+// WETH and USDC per chain. Mainnet: WETH9 and Circle USDC. Sepolia: testnet WETH and Circle USDC.
+// Source: Uniswap default token list, https://tokens.uniswap.org (chains 1 and 11155111).
 const TOKENS: Record<number, { WETH: string; USDC: string }> = {
   1: {
     WETH: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
@@ -69,7 +71,9 @@ export type ClientOptions = {
 const quoteBody = z.looseObject({
   quote: z.looseObject({
     quoteId: z.string(),
-    output: z.looseObject({ amount: z.string() }),
+    chainId: z.number().optional(),
+    input: z.looseObject({ amount: z.string() }).optional(),
+    output: z.looseObject({ amount: z.string().regex(AMOUNT) }),
   }),
 })
 
@@ -137,6 +141,7 @@ export function createUniswapClient(opts: ClientOptions): UniswapClient {
 
   async function quote({ chainId, amountIn }: QuoteRequest, { priority }: { priority: Priority }): Promise<Quote> {
     const tokens = tokensFor(chainId)
+    if (!AMOUNT.test(amountIn)) throw new Error('amountIn must be a positive integer string')
     const body = {
       tokenIn: tokens.WETH,
       tokenInChainId: chainId,
@@ -150,19 +155,23 @@ export function createUniswapClient(opts: ClientOptions): UniswapClient {
       try {
         const raw = await post('/quote', body, priority)
         const parsed = quoteBody.safeParse(raw)
-        if (!parsed.success) throw new UniswapError('BAD_RESPONSE', 'quote without quoteId or output amount')
+        if (!parsed.success) throw new UniswapError('BAD_RESPONSE', 'quote without quoteId or valid output amount')
+        const q = parsed.data.quote
+        if ((q.chainId !== undefined && q.chainId !== chainId) || (q.input && q.input.amount !== amountIn)) {
+          throw new UniswapError('BAD_RESPONSE', 'quote does not match the request')
+        }
         return {
-          quoteId: parsed.data.quote.quoteId,
+          quoteId: q.quoteId,
           chainId,
           amountIn,
-          amountOut: parsed.data.quote.output.amount,
+          amountOut: q.output.amount,
           requestedAt,
           raw,
         }
       } catch (err) {
         if (!(err instanceof UniswapError) || !RETRYABLE.has(err.code) || attempt === MAX_ATTEMPTS) throw err
         log.warn('uniswap quote retry', { attempt, code: err.code })
-        await sleep(BACKOFF_MS[Math.min(attempt - 1, BACKOFF_MS.length - 1)] ?? 1000)
+        await sleep(BACKOFF_MS[attempt - 1] ?? 0)
       }
     }
   }

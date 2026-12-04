@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { priceOf } from '@ghost/protocol/score'
 import { createBucket, type Sleep } from './bucket.js'
 import type { Context } from './ctx.js'
 import { createLogger } from './log.js'
@@ -97,15 +98,17 @@ describe('bucket', () => {
   })
 })
 
-type Reply = Response | 'hang'
+type Reply = Response | 'hang' | 'error'
 
-function scripted(replies: Reply[]) {
+function scripted(replies: Reply[], onCall?: (init: RequestInit) => void) {
   const calls: Array<{ url: string; init: RequestInit }> = []
   const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     calls.push({ url: String(url), init: init ?? {} })
+    onCall?.(init ?? {})
     const reply = replies[calls.length - 1]
     if (!reply) throw new Error('unexpected fetch call')
     if (reply === 'hang') return new Promise<Response>(() => {})
+    if (reply === 'error') throw new TypeError('fetch failed')
     return reply
   }) as typeof globalThis.fetch
   return { fetch, calls }
@@ -181,8 +184,53 @@ describe('quote', () => {
     const err = await failureOf(t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' })))
     expect(err.code).toBe('TIMEOUT')
     expect(calls).toHaveLength(4)
-    // 4 x 2 s timeouts plus backoff 250 ms + 1 s + 1 s = 10.25 s. The spec's 10 s budget is exceeded by 250 ms.
-    expect(t.now()).toBe(10_250)
+    expect(t.now()).toBeLessThanOrEqual(10_000)
+  })
+
+  it('throws UPSTREAM after 4 network errors', async () => {
+    const { client, calls, t } = build(['error', 'error', 'error', 'error'])
+    const err = await failureOf(t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' })))
+    expect(err.code).toBe('UPSTREAM')
+    expect(calls).toHaveLength(4)
+  })
+
+  it('returns a quote after a 503 and a 200', async () => {
+    const { client, calls, t } = build([json(503), json(200, quoteOk)])
+    const quote = await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' }))
+    expect(quote.quoteId).toBe('quote-1')
+    expect(calls).toHaveLength(2)
+  })
+
+  it('rejects a non-positive or malformed amountIn before any fetch', async () => {
+    const { client, calls } = build([])
+    for (const amountIn of ['garbage', '0', '01', '-5', '1e9', ' 12', '']) {
+      await expect(client.quote({ chainId: 1, amountIn }, { priority: 'score' })).rejects.toThrow(/amountIn/)
+    }
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each(['0', '-5', '3412.55', '', '1e9', ' 12'])('throws BAD_RESPONSE for output amount %j without retry', async (amount) => {
+    const body = { quote: { quoteId: 'x', output: { amount } } }
+    const { client, calls, t } = build([json(200, body)])
+    const err = await failureOf(t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' })))
+    expect(err.code).toBe('BAD_RESPONSE')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('throws BAD_RESPONSE when the response chainId differs from the request', async () => {
+    const body = { quote: { ...quoteOk.quote, chainId: 11155111 } }
+    const { client, calls, t } = build([json(200, body)])
+    const err = await failureOf(t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' })))
+    expect(err.code).toBe('BAD_RESPONSE')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('throws BAD_RESPONSE when the response input amount differs from the request', async () => {
+    const body = { quote: { ...quoteOk.quote, input: { amount: '5' } } }
+    const { client, calls, t } = build([json(200, body)])
+    const err = await failureOf(t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' })))
+    expect(err.code).toBe('BAD_RESPONSE')
+    expect(calls).toHaveLength(1)
   })
 
   it('throws ACCESS_DENIED on 403 after one attempt', async () => {
@@ -219,7 +267,39 @@ describe('quote', () => {
     expect(calls).toHaveLength(0)
   })
 
-  it.todo('asserts priceOf(ONE_WETH, "3412550000") === "3412.55" from @ghost/protocol (waits on #3)')
+  it('prices the quote with priceOf from @ghost/protocol', async () => {
+    const { client, t } = build([json(200, quoteOk)])
+    const quote = await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' }))
+    expect(priceOf(quote.amountIn, quote.amountOut)).toBe('3412.55')
+  })
+
+  it('lets a score quote take the next token ahead of a waiting sample quote', async () => {
+    const t = fakeTime()
+    const bucket = createBucket({ ratePerSec: 6, clock: t.clock, sleep: t.sleep })
+    const fetchLog: Array<{ at: number; amount: string }> = []
+    const twoWeth = { quote: { ...quoteOk.quote, input: { amount: '2000000000000000000' } } }
+    const http = scripted([json(200, twoWeth), json(200, quoteOk)], (init) =>
+      fetchLog.push({ at: t.now(), amount: JSON.parse(String(init.body)).amount }),
+    )
+    const client = createUniswapClient({
+      apiKey: 'test-key',
+      fetch: http.fetch,
+      clock: t.clock,
+      sleep: t.sleep,
+      bucket,
+      log: createLogger(() => {}),
+    })
+    await t.settle(Promise.all(Array.from({ length: 6 }, () => bucket.acquire('score'))))
+    const sample = client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'sample' })
+    const score = client.quote({ chainId: 1, amountIn: '2000000000000000000' }, { priority: 'score' })
+    await t.settle(Promise.all([sample, score]))
+    expect(fetchLog).toHaveLength(2)
+    expect(fetchLog[0]?.amount).toBe('2000000000000000000')
+    expect(fetchLog[0]?.at).toBeGreaterThanOrEqual(166)
+    expect(fetchLog[0]?.at).toBeLessThanOrEqual(168)
+    expect(fetchLog[1]?.amount).toBe(ONE_WETH)
+    expect(fetchLog[1]?.at).toBeGreaterThan(fetchLog[0]?.at ?? Infinity)
+  })
 })
 
 describe('client', () => {
