@@ -39,7 +39,8 @@
     "./mirror": {
       "types": "./dist/mirror.d.ts",
       "default": "./dist/mirror.js"
-    }
+    },
+    "./fixtures/*": "./fixtures/*"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

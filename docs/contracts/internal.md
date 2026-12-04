@@ -65,6 +65,10 @@ All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or w
 
 `api` calls `POST /fortunes` after verifying the x402 payment, then inserts the `fortunes` row. If the seal fails after payment settled, `api` asks `ghost` for a `fortune_seal_failed` refund and returns `UPSTREAM_UNAVAILABLE`.
 
+## api → settlement
+
+`api` calls `GET /internal/prices` to serve the public `GET /api/prices`. No other api-to-settlement call exists.
+
 ## Pick hand-off (database, not HTTP)
 
 1. `api` verifies the x402 payment and inserts a `picks` row with `hcs_seq` null.
