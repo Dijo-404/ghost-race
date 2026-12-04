@@ -10,13 +10,11 @@ import { addDailySpend, checkSwap, readDailySpend } from '../guardrails.js'
 import { createHcsPublisher, type HcsPublisher } from '../hcs.js'
 import { recordGas, recordVeto } from '../ledger.js'
 import { createLogger } from '../log.js'
-import { ring } from '../prices.js'
 import { errorSummary, executeSwap, type Receipt, type SwapDeps, type TxRequest, type TypedPermit } from '../swap.js'
 import { createUniswapClient, type UniswapClient } from '../uniswap.js'
 
 // Sepolia WETH, as in uniswap.ts TOKENS[11155111].
 const SEPOLIA_WETH = '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14' as Address
-const PRICE_FRESH_MS = 60_000
 
 const body = z.object({
   roundId: z.string().regex(/^r-/),
@@ -109,10 +107,6 @@ function liveDeps(): SwapDeps {
     chainId: config.SWAP_CHAIN_ID,
     weth: SEPOLIA_WETH,
     now: () => clock().getTime(),
-    latestPriceUsd: () => {
-      const last = ring.since(clock().getTime() - PRICE_FRESH_MS).at(-1)
-      return last ? Number(last.price) : null
-    },
     enforce: async ({ sizeUsd, maxSlipBps }) =>
       checkSwap({
         tokenIn: 'WETH',

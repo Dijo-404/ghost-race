@@ -28,7 +28,6 @@ export type SwapDeps = {
   chainId: number
   weth: Address
   now: () => number
-  latestPriceUsd: () => number | null
   enforce: (req: { roundId: string; sizeUsd: number; maxSlipBps: number }) => Promise<Check>
   addDailySpend: (sizeUsd: number) => Promise<void>
   recordVeto: (event: { reason: string; sizeUsd: number; roundId: string }) => Promise<unknown>
@@ -127,8 +126,22 @@ export function errorSummary(err: unknown): string {
   return err instanceof Error ? err.name : 'non-error thrown'
 }
 
-function wethAmount(sizeUsd: number, priceUsd: number): string {
-  return BigInt(Math.round((sizeUsd / priceUsd) * 1e18)).toString()
+// Spot price probe: a small fixed WETH amount, so its USDC out reads the pool price, not a size effect.
+const PROBE_WETH = 10n ** 15n
+const BPS = 10_000n
+
+const usdcUnits = (usd: number): bigint => BigInt(Math.round(usd * 1e6))
+
+// Within maxSlipBps of the plan, both ways (protocol.md rule 6).
+function inBand(out: bigint, planUnits: bigint, maxSlipBps: number): boolean {
+  const m = BigInt(maxSlipBps)
+  return out * BPS >= planUnits * (BPS - m) && out * BPS <= planUnits * (BPS + m)
+}
+
+// Largest tolerance (capped at maxSlipBps) whose on-chain floor out*(1-tol) still reaches the plan floor.
+function slippageFor(out: bigint, planUnits: bigint, maxSlipBps: number): number {
+  const keep = (planUnits * (BPS - BigInt(maxSlipBps)) + out - 1n) / out
+  return Math.min(maxSlipBps, Number(BPS - keep))
 }
 
 export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<SwapResult> {
@@ -136,7 +149,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
   const { roundId, sizeUsd, maxSlipBps } = req
   const deadline = deps.now() + DEADLINE_MS
   const left = () => deadline - deps.now()
-  let spent = false
+  const planUnits = usdcUnits(sizeUsd)
   // Any broadcast, approval included: a failure after it is an unknown outcome, not a route error.
   let broadcasted = false
   // Only the swap hash is reported; an approval hash is never returned as the swap.
@@ -150,7 +163,23 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     }
   }
 
-  const broadcast = async (tx: TxRequest, stop: string, isSwap: boolean): Promise<{ hash: Hex; receipt: Receipt }> => {
+  const quoteAt = async (amountIn: bigint, slippageBps: number): Promise<Quote> => {
+    let quote: Quote
+    try {
+      quote = await deps.uniswap.quote(
+        { chainId: deps.chainId, amountIn: amountIn.toString(), slippageTolerance: slippageBps / 100 },
+        { priority: 'score' },
+      )
+    } catch (err) {
+      const noRoute = err instanceof UniswapError && err.code === 'NO_ROUTE'
+      throw new Stop(noRoute ? 'no_route' : 'quote_failed')
+    }
+    if (quote.chainId !== deps.chainId) throw new Stop('chain_mismatch')
+    return quote
+  }
+
+  // usd is the size being swapped (the quoted USDC out), or null for an approval, which moves no value.
+  const broadcast = async (tx: TxRequest, stop: string, usd: number | null): Promise<{ hash: Hex; receipt: Receipt }> => {
     if (left() <= 0) throw new Stop('quote_failed')
     let raw: Hex
     try {
@@ -160,19 +189,16 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     }
     const hash = keccak256(raw)
     // Counted before the send, so a send that times out after the node took the tx is still counted.
-    if (!spent) {
-      spent = true
-      await deps.addDailySpend(sizeUsd)
-    }
+    if (usd !== null) await deps.addDailySpend(usd)
     broadcasted = true
     try {
       await deps.wallet.sendRawTransaction(raw)
     } catch (err) {
-      if (nodeRejected(err)) throw new Stop(isSwap ? 'broadcast_rejected' : 'approval_failed')
-      if (isSwap) swapHash = hash
+      if (nodeRejected(err)) throw new Stop(usd !== null ? 'broadcast_rejected' : 'approval_failed')
+      if (usd !== null) swapHash = hash
       throw err
     }
-    if (isSwap) swapHash = hash
+    if (usd !== null) swapHash = hash
     const receipt = await deps.waitForReceipt(hash, left())
     await ledger('gas', () =>
       deps.recordGas({ roundId, amountWei: (receipt.gasUsed * receipt.effectiveGasPrice).toString(), tx: hash }),
@@ -192,9 +218,11 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     const router = ROUTERS[deps.chainId]
     if (!router) throw new Stop('chain_mismatch')
 
-    const price = deps.latestPriceUsd()
-    if (price === null || !(price > 0)) throw new Stop('quote_failed')
-    const amountIn = wethAmount(sizeUsd, price)
+    // Sized from the swap chain's own pool: the mainnet ring price does not describe the testnet pool.
+    // shortcut: linear in the probe price, so price impact at large sizes is left to the band veto; upgrade if sizes grow.
+    const probe = await quoteAt(PROBE_WETH, maxSlipBps)
+    const amountIn = (planUnits * PROBE_WETH) / BigInt(probe.amountOut)
+    if (amountIn <= 0n) throw new Stop('quote_failed')
 
     let approval: unknown
     try {
@@ -202,7 +230,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
         await deps.uniswap.checkApproval({
           walletAddress: deps.wallet.address,
           token: deps.weth,
-          amount: amountIn,
+          amount: amountIn.toString(),
           chainId: deps.chainId,
         }),
       )
@@ -211,26 +239,27 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       throw new Stop('approval_failed')
     }
     if (approval) {
-      const approve = toApproval(approval, deps.weth, deps.wallet.address, deps.chainId, router, BigInt(amountIn))
-      const { receipt } = await broadcast(approve, 'approval_failed', false)
+      const approve = toApproval(approval, deps.weth, deps.wallet.address, deps.chainId, router, amountIn)
+      const { receipt } = await broadcast(approve, 'approval_failed', null)
       if (receipt.status === 'reverted') return { swapTx: null, error: 'approval_failed', vetoed: false }
     }
 
-    let quote: Quote
-    try {
-      quote = await deps.uniswap.quote({ chainId: deps.chainId, amountIn, slippageTolerance: maxSlipBps / 100 }, { priority: 'score' })
-    } catch (err) {
-      const noRoute = err instanceof UniswapError && err.code === 'NO_ROUTE'
-      throw new Stop(noRoute ? 'no_route' : 'quote_failed')
-    }
-    if (quote.chainId !== deps.chainId) return { swapTx: null, error: 'chain_mismatch', vetoed: false }
-
-    // The quote's own slippage and the output floor at the latest price both have to hold.
-    const slippage = slippageJson.safeParse(quote.raw)
-    const minOut = (BigInt(Math.round(sizeUsd * 1e6)) * BigInt(10_000 - maxSlipBps)) / 10_000n
-    if (!slippage.success || slippage.data.quote.slippage > maxSlipBps / 100 || BigInt(quote.amountOut) < minOut) {
+    const slipVeto = async (): Promise<SwapResult> => {
       await ledger('veto', () => deps.recordVeto({ reason: 'slippage_too_high', sizeUsd, roundId }))
       return { swapTx: null, error: 'slippage_too_high', vetoed: true }
+    }
+
+    let quote = await quoteAt(amountIn, maxSlipBps)
+    if (!inBand(BigInt(quote.amountOut), planUnits, maxSlipBps)) return slipVeto()
+    // The first quote's floor can sit below the plan floor, so the on-chain tolerance is tightened and quoted again.
+    const tol = slippageFor(BigInt(quote.amountOut), planUnits, maxSlipBps)
+    if (tol < maxSlipBps) quote = await quoteAt(amountIn, tol)
+
+    const out = BigInt(quote.amountOut)
+    const slippage = slippageJson.safeParse(quote.raw)
+    const floorHolds = out * (BPS - BigInt(tol)) >= planUnits * (BPS - BigInt(maxSlipBps))
+    if (!slippage.success || slippage.data.quote.slippage > tol / 100 || !inBand(out, planUnits, maxSlipBps) || !floorHolds) {
+      return slipVeto()
     }
 
     let signature: Hex | undefined
@@ -252,7 +281,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       throw new Stop('quote_failed')
     }
     const tx = toTx(built.swap, router, deps.wallet.address, 'quote_failed', deps.chainId)
-    const { hash, receipt } = await broadcast(tx, 'sign_failed', true)
+    const { hash, receipt } = await broadcast(tx, 'sign_failed', Number(out) / 1e6)
     if (receipt.status === 'reverted') return { swapTx: null, error: 'reverted', vetoed: false }
     return { swapTx: hash, error: null, vetoed: false }
   } catch (err) {

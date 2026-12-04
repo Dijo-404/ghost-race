@@ -58,7 +58,6 @@ function makeDeps(over: Partial<SwapDeps> = {}) {
     chainId: 11155111,
     weth: WETH,
     now: () => 0,
-    latestPriceUsd: () => 3000,
     enforce: vi.fn(async () => ({ allow: true as const })),
     addDailySpend: vi.fn(async () => {}),
     recordVeto: vi.fn(async () => {}),
@@ -182,7 +181,7 @@ describe('executeSwap', () => {
     const out = await executeSwap(deps, REQ)
     expect(out).toEqual({ swapTx: null, error: 'approval_failed', vetoed: false })
     expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(1)
-    expect(deps.uniswap.quote).not.toHaveBeenCalled()
+    expect(deps.uniswap.quote).toHaveBeenCalledTimes(1)
   })
 
   it('never reports the approval hash when the approval receipt throws', async () => {
@@ -192,7 +191,7 @@ describe('executeSwap', () => {
     vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: approvalTx })
     const out = await executeSwap(deps, REQ)
     expect(out).toEqual({ swapTx: null, error: 'swap_outcome_unknown', vetoed: false })
-    expect(deps.uniswap.quote).not.toHaveBeenCalled()
+    expect(deps.uniswap.quote).toHaveBeenCalledTimes(1)
     expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(1)
   })
 
@@ -236,7 +235,7 @@ describe('executeSwap', () => {
     ['slippage above the cap', quoteFor(), { quote: { quoteId: 'q-1', slippage: 0.6 } }],
   ])('vetoes a quote with %s without any send', async (_name, quote, raw) => {
     const deps = makeDeps()
-    vi.mocked(deps.uniswap.quote).mockResolvedValueOnce({ ...quote, raw: { ...quote.raw, ...raw } })
+    vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor()).mockResolvedValueOnce({ ...quote, raw: { ...quote.raw, ...raw } })
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'slippage_too_high', vetoed: true })
     expect(deps.recordVeto).toHaveBeenCalledWith({ reason: 'slippage_too_high', sizeUsd: SIZE, roundId: ROUND })
     expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
@@ -253,15 +252,80 @@ describe('executeSwap', () => {
     expect(deps.uniswap.quote).toHaveBeenCalledWith(expect.objectContaining({ slippageTolerance: 0.5 }), { priority: 'score' })
   })
 
-  it('vetoes a quote whose output is below the floor at the latest price, and accepts one at the floor', async () => {
+  it('vetoes a quote whose output is below the plan floor, and accepts one at the floor with zero tolerance', async () => {
     const low = makeDeps()
-    vi.mocked(low.uniswap.quote).mockResolvedValueOnce({ ...quoteFor(), amountOut: '4974999' })
+    vi.mocked(low.uniswap.quote).mockResolvedValueOnce(quoteFor()).mockResolvedValueOnce({ ...quoteFor(), amountOut: '4974999' })
     expect(await executeSwap(low, REQ)).toEqual({ swapTx: null, error: 'slippage_too_high', vetoed: true })
     expect(low.wallet.sendRawTransaction).not.toHaveBeenCalled()
 
     const atFloor = makeDeps()
-    vi.mocked(atFloor.uniswap.quote).mockResolvedValueOnce({ ...quoteFor(), amountOut: '4975000' })
+    vi.mocked(atFloor.uniswap.quote)
+      .mockResolvedValueOnce(quoteFor())
+      .mockResolvedValueOnce({ ...quoteFor(), amountOut: '4975000', raw: { quote: { quoteId: 'q-1', slippage: 0 } } })
+      .mockResolvedValueOnce({ ...quoteFor(), amountOut: '4975000', raw: { quote: { quoteId: 'q-1', slippage: 0 } } })
     expect((await executeSwap(atFloor, REQ)).swapTx).toBe(HASH)
+  })
+
+  describe('rule 6 band and on-chain floor', () => {
+    const quoted = (amountOut: string, slippage = 0.5) => ({ ...quoteFor(), amountOut, raw: { quote: { quoteId: 'q-1', slippage } } })
+    // The spot probe answers first; the rest are the swap quote and any re-quote.
+    const quotes = (deps: SwapDeps, ...rest: ReturnType<typeof quoted>[]) => {
+      const quote = vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor())
+      for (const q of rest) quote.mockResolvedValueOnce(q)
+    }
+
+    it.each([
+      ['1% above the plan', '5050000'],
+      ['1% below the plan', '4950000'],
+      ['one unit above the upper edge', '5025001'],
+    ])('vetoes a quote %s with no send and a slippage_too_high veto', async (_name, amountOut) => {
+      const deps = makeDeps()
+      quotes(deps, quoted(amountOut))
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'slippage_too_high', vetoed: true })
+      expect(deps.recordVeto).toHaveBeenCalledWith({ reason: 'slippage_too_high', sizeUsd: SIZE, roundId: ROUND })
+      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+      expect(deps.addDailySpend).not.toHaveBeenCalled()
+    })
+
+    it.each([['inside the band', '5020000'], ['exactly on the upper edge', '5025000'], ['exactly at the plan', '5000000']])(
+      'passes a quote %s',
+      async (_name, amountOut) => {
+        const deps = makeDeps()
+        quotes(deps, quoted(amountOut))
+        expect((await executeSwap(deps, REQ)).swapTx).toBe(HASH)
+        expect(deps.uniswap.quote).toHaveBeenCalledTimes(2)
+      },
+    )
+
+    it('sends the on-chain floor at least the plan floor when the quote sits below the plan', async () => {
+      const deps = makeDeps()
+      quotes(deps, quoted('4990000'), quoted('4990000', 0.3))
+      expect((await executeSwap(deps, REQ)).swapTx).toBe(HASH)
+      expect(deps.uniswap.quote).toHaveBeenNthCalledWith(3, expect.objectContaining({ slippageTolerance: 0.3 }), { priority: 'score' })
+    })
+
+    it('vetoes when the re-quoted floor falls below the plan floor', async () => {
+      const deps = makeDeps()
+      quotes(deps, quoted('4990000'), quoted('4985000', 0.3))
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'slippage_too_high', vetoed: true })
+      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+    })
+
+    it('sizes the WETH input from the spot probe price, not the mainnet ring price', async () => {
+      const deps = makeDeps()
+      vi.mocked(deps.uniswap.quote).mockResolvedValueOnce({ ...quoteFor(), amountOut: '46845000' })
+      await executeSwap(deps, REQ)
+      expect(deps.uniswap.quote).toHaveBeenNthCalledWith(1, expect.objectContaining({ amountIn: '1000000000000000' }), { priority: 'score' })
+      expect(deps.uniswap.quote).toHaveBeenNthCalledWith(2, expect.objectContaining({ amountIn: '106734977051979' }), { priority: 'score' })
+    })
+
+    it('counts the spend at the USD size the quote returns, not the requested size', async () => {
+      const deps = makeDeps()
+      quotes(deps, quoted('4990000'), quoted('4990000', 0.3))
+      await executeSwap(deps, REQ)
+      expect(deps.addDailySpend).toHaveBeenCalledTimes(1)
+      expect(deps.addDailySpend).toHaveBeenCalledWith(4.99)
+    })
   })
 
   it('does not send the swap when the budget ran out during the approval', async () => {
@@ -289,7 +353,7 @@ describe('executeSwap', () => {
       values: { details: { token: WETH } },
     }
     const deps = makeDeps()
-    vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor(11155111, { permitData }))
+    vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor()).mockResolvedValueOnce(quoteFor(11155111, { permitData }))
     const out = await executeSwap(deps, REQ)
     expect(out.swapTx).toBe(HASH)
     expect(deps.wallet.signTypedData).toHaveBeenCalledWith({
@@ -317,7 +381,7 @@ describe('executeSwap', () => {
         signTypedData: vi.fn(async () => Promise.reject(new Error('user rejected'))),
       },
     })
-    vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor(11155111, { permitData }))
+    vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor()).mockResolvedValueOnce(quoteFor(11155111, { permitData }))
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'sign_failed', vetoed: false })
     expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
@@ -402,10 +466,13 @@ describe('executeSwap', () => {
     expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
-  it('returns quote_failed and never quotes when no fresh price is known', async () => {
-    const deps = makeDeps({ latestPriceUsd: () => null })
+  it('returns quote_failed and sends nothing when the spot probe fails', async () => {
+    const deps = makeDeps()
+    vi.mocked(deps.uniswap.quote).mockRejectedValueOnce(new UniswapError('UPSTREAM', 'HTTP 503'))
     expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'quote_failed', vetoed: false })
-    expect(deps.uniswap.quote).not.toHaveBeenCalled()
+    expect(deps.uniswap.quote).toHaveBeenCalledTimes(1)
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+    expect(deps.addDailySpend).not.toHaveBeenCalled()
   })
 
   it('still returns the swap result when the gas ledger write fails', async () => {
