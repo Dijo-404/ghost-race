@@ -241,15 +241,30 @@ describe('paywall x402 mode', () => {
     expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
   });
 
-  it('treats a settled reply without a valid 0.0.N@sec.nanos transaction id as upstream failure', async () => {
+  it('answers 500 with a do-not-retry hint when a settled reply has no valid transaction id', async () => {
     vi.stubEnv('X402_ENABLED', 'true');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const app = appWith(
       'entry',
       facilitator(() => Response.json({ success: true, transaction: '0.0.5-1764929110-1' })) as unknown as typeof fetch,
     );
     const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe('INTERNAL');
+    expect(res.body.error.hint).toContain('Do not retry');
     expect(res.body.payment).toBeUndefined();
+  });
+
+  it('records the payer as null when the facilitator names the fee payer', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const tx = nextTx();
+    const app = appWith(
+      'entry',
+      facilitator(() => Response.json({ success: true, transactionId: tx, network: NETWORK, payer: FEE })) as unknown as typeof fetch,
+    );
+    const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
+    expect(res.status).toBe(200);
+    expect(res.body.payment).toEqual({ id: tx, payer: null, amountTinybar: config.ENTRY_FEE_TINYBAR, mode: 'x402' });
   });
 
   it('gives up after 5 s when the facilitator is silent', async () => {

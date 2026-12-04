@@ -24,7 +24,8 @@ export const NETWORK = 'hedera:testnet';
 export const HBAR = '0.0.0';
 
 const TX_ID = /^0\.0\.\d+@\d+\.\d{9}$/;
-const FEE_PAYER = /^0\.0\.\d+$/;
+const ACCOUNT = /^0\.0\.\d+$/;
+const FEE_PAYER = ACCOUNT;
 
 export function parseX402Enabled(env: NodeJS.ProcessEnv): boolean {
   const value = env.X402_ENABLED;
@@ -147,13 +148,20 @@ export async function settle(
       body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: requirements }),
     },
     timeoutMs,
-  )) as { success?: unknown; transaction?: unknown; payer?: unknown; network?: unknown };
+  )) as { success?: unknown; transaction?: unknown; transactionId?: unknown; payer?: unknown; network?: unknown };
   if (body?.success !== true) throw notSettled();
-  if (typeof body.transaction !== 'string' || !TX_ID.test(body.transaction)) throw unavailable();
-  if (body.network !== undefined && body.network !== requirements.network) throw unavailable();
-  return {
-    txId: body.transaction,
-    payer: typeof body.payer === 'string' ? body.payer : null,
-    amountTinybar: requirements.amount,
-  };
+  // The facilitator has taken the money from here on, so no branch may answer with a retry hint.
+  const txId = body.transaction ?? body.transactionId;
+  if (typeof txId !== 'string' || !TX_ID.test(txId) || (body.network !== undefined && body.network !== requirements.network)) {
+    console.error(JSON.stringify({ event: 'settled_unreadable', payee: requirements.payTo, amount: requirements.amount }));
+    throw new ApiError(
+      500,
+      'INTERNAL',
+      'The payment settled but its transaction could not be read.',
+      'Do not retry: the payer was charged. The operator must match the settled_unreadable log entry.',
+    );
+  }
+  // The facilitator reports the fee payer as payer, which is never the account that paid.
+  const payer = typeof body.payer === 'string' && ACCOUNT.test(body.payer) && body.payer !== requirements.extra.feePayer ? body.payer : null;
+  return { txId, payer, amountTinybar: requirements.amount };
 }

@@ -61,11 +61,44 @@ describe('settle', () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
-  it('refuses a reply for another network', async () => {
+  it('reads the transaction id from the scheme-spec field name transactionId', async () => {
+    const fetchFn = json({ success: true, transactionId: TX, network: NETWORK });
+    expect(await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).toMatchObject({ txId: TX });
+  });
+
+  it('records no payer when the facilitator reports the fee payer, which is not the account that paid', async () => {
+    const fetchFn = json({ success: true, transaction: TX, network: NETWORK, payer: FEE });
+    expect(await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).toMatchObject({ payer: null });
+  });
+
+  it.each([
+    ['a payer that is not an account id', 'facilitator'],
+    ['a missing payer', undefined],
+  ])('records no payer for %s', async (_label, payer) => {
+    const fetchFn = json({ success: true, transaction: TX, network: NETWORK, payer });
+    expect(await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).toMatchObject({ payer: null });
+  });
+
+  it('answers 500 with a do-not-retry hint when settled reply names another network', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const fetchFn = json({ success: true, transaction: TX, network: 'eip155:80002' });
     await expect(settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).rejects.toMatchObject({
-      status: 503,
+      status: 500,
+      code: 'INTERNAL',
+      hint: expect.stringContaining('Do not retry'),
     });
+  });
+
+  it.each([
+    ['no transaction id', { success: true }],
+    ['a malformed transaction id', { success: true, transaction: 'tx-1' }],
+  ])('answers 500 with a do-not-retry hint for a settled reply with %s', async (_label, reply) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchFn = json(reply);
+    const err = await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 500, code: 'INTERNAL' });
+    expect((err as ApiError).hint).toContain('Do not retry');
   });
 });
 
