@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: Check repo links
+        run: |
+          cat > "$RUNNER_TEMP/mlc.json" <<'EOF'
+          {
+            "ignorePatterns": [{ "pattern": "^https?://" }, { "pattern": "^mailto:" }],
+            "timeout": "10s"
+          }
+          EOF
+          npx -y markdown-link-check@3 -q -c "$RUNNER_TEMP/mlc.json" README.md $(find docs -name '*.md')
+      - name: Render Mermaid diagrams
+        run: |
+          mkdir -p "$RUNNER_TEMP/mermaid"
+          for f in README.md $(find docs -name '*.md'); do
+            npx -y @mermaid-js/mermaid-cli@11 -i "$f" -o "$RUNNER_TEMP/mermaid/$(echo "$f" | tr / _)"
+          done
+
+  python:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/ghost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        working-directory: .
+      - run: npm run build
+        working-directory: .
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: services/ghost/uv.lock
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run pytest
