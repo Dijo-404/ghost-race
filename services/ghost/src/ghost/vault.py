@@ -77,6 +77,16 @@ class Vault:
     def mark_swap_attempt(self, id: str, at: str) -> bool:
         return self._update_once(id, secrets.c.swap_attempted_at.is_(None), swap_attempted_at=at)
 
+    def set_swap_result(self, id: str, swap_tx: str | None, swap_error: str | None) -> bool:
+        if swap_tx is None and swap_error is None:
+            return False
+        return self._update_once(
+            id,
+            secrets.c.swap_tx.is_(None) & secrets.c.swap_error.is_(None),
+            swap_tx=swap_tx,
+            swap_error=swap_error,
+        )
+
     def set_reveal(
         self,
         id: str,

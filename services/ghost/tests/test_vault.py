@@ -120,3 +120,28 @@ def test_refund_ledger_seq_is_set_once(vault: Vault) -> None:
     vault.set_refund_ledger("r-3", "0.0.8", 8)
     row, _ = vault.reserve_refund("r-3", "0.0.8", "10")
     assert row.ledger_seq == 7
+
+
+def test_swap_result_is_write_once(vault: Vault) -> None:
+    vault.put_if_absent(rec())
+    assert vault.set_swap_result("r-1", None, None) is False
+    assert vault.set_swap_result("r-1", "0xabc", None) is True
+    assert vault.set_swap_result("r-1", "0xdef", None) is False
+    assert vault.set_swap_result("r-1", None, "not_planned") is False
+
+    stored = vault.get("r-1")
+    assert stored is not None
+    assert (stored.swap_tx, stored.swap_error) == ("0xabc", None)
+
+
+def test_swap_result_error_is_write_once(vault: Vault) -> None:
+    vault.put_if_absent(rec())
+    assert vault.set_swap_result("r-1", None, "settlement_unreachable") is True
+    assert vault.set_swap_result("r-1", "0xabc", None) is False
+    stored = vault.get("r-1")
+    assert stored is not None
+    assert (stored.swap_tx, stored.swap_error) == (None, "settlement_unreachable")
+
+
+def test_swap_result_for_missing_round_is_false(vault: Vault) -> None:
+    assert vault.set_swap_result("nope", "0xabc", None) is False
