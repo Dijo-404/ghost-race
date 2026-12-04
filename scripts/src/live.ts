@@ -3,10 +3,15 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fetchTopicMessages } from '@ghost/protocol/mirror'
 import type { MirrorMessage } from '@ghost/protocol/mirror'
+import './env.js'
 import { hashscanAccount, hashscanTopic, isTxHash, sepoliaTx } from './lib/explorer-links.js'
 
 const OUT = resolve(dirname(fileURLToPath(import.meta.url)), '../../docs/live.md')
 const SEPOLIA_CHAIN = '11155111'
+const ROUND_ID = /^(r-\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z|f-[0-9a-f]{8})$/
+const PHASE = /^(open|close)$/
+const QUOTE_ID = /^[A-Za-z0-9._:/+=-]{1,128}$/
+const AMOUNT = /^\d+$/
 const TOPICS = [
   { name: 'commits', envVar: 'TOPIC_COMMITS' },
   { name: 'rounds', envVar: 'TOPIC_ROUNDS' },
@@ -21,7 +26,7 @@ export type LiveDeps = {
 
 type Body = { type?: unknown; id?: unknown; quoteId?: unknown; phase?: unknown; amountOut?: unknown; swapTx?: unknown }
 
-const cell = (value: unknown): string => String(value).replace(/\|/g, '\\|')
+const field = (value: unknown, shape: RegExp): string => (typeof value === 'string' && shape.test(value) ? value : 'invalid')
 const bodyOf = (m: MirrorMessage): Body => (m.body ?? {}) as Body
 const ofType = (list: MirrorMessage[], type: string): MirrorMessage[] => list.filter((m) => bodyOf(m).type === type)
 
@@ -85,7 +90,7 @@ export async function runLive(over: Partial<LiveDeps> = {}): Promise<string> {
     const quotes = ofType(rounds, 'quote').slice(-3)
     for (const m of quotes) {
       const b = bodyOf(m)
-      lines.push(`| ${cell(b.id)} | ${cell(b.phase)} | ${cell(b.quoteId)} | ${cell(b.amountOut)} |`)
+      lines.push(`| ${field(b.id, ROUND_ID)} | ${field(b.phase, PHASE)} | ${field(b.quoteId, QUOTE_ID)} | ${field(b.amountOut, AMOUNT)} |`)
     }
     if (quotes.length === 0) lines.push('| none yet | - | - | - |')
   } else lines.push(`| ${shown('TOPIC_ROUNDS', null)} | - | - | - |`)
@@ -96,9 +101,9 @@ export async function runLive(over: Partial<LiveDeps> = {}): Promise<string> {
     const swaps = ofType(commits, 'reveal').filter((m) => bodyOf(m).swapTx !== null && bodyOf(m).swapTx !== undefined).slice(-3)
     for (const m of swaps) {
       const b = bodyOf(m)
-      const tx = String(b.swapTx)
-      const link = chain === SEPOLIA_CHAIN && isTxHash(tx) ? sepoliaTx(tx) : 'no link'
-      lines.push(`| ${cell(b.id)} | ${cell(tx)} | ${link} |`)
+      const tx = typeof b.swapTx === 'string' && isTxHash(b.swapTx) ? b.swapTx : null
+      const link = chain === SEPOLIA_CHAIN && tx !== null ? sepoliaTx(tx) : 'no link'
+      lines.push(`| ${field(b.id, ROUND_ID)} | ${tx ?? 'invalid'} | ${link} |`)
     }
     if (swaps.length === 0) lines.push('| none yet | - | - |')
   } else lines.push(`| ${shown('TOPIC_COMMITS', null)} | - | - |`)
