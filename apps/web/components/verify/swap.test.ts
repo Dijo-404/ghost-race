@@ -30,10 +30,10 @@ function clientFor(receipt: unknown) {
 }
 
 describe('buildSwapObservation', () => {
-  it('reads found, UP direction, USD size and a null slippage from a successful receipt', async () => {
+  it('reads found, UP direction and USD size from a successful receipt', async () => {
     const client = clientFor(RECEIPT)
     const obs = await buildSwapObservation(HASH, GHOST, client)
-    expect(obs).toEqual({ hash: HASH, found: true, direction: 'UP', sizeUsd: 5, slippageBps: null })
+    expect(obs).toEqual({ hash: HASH, found: true, direction: 'UP', sizeUsd: 5 })
     expect(client.getTransactionReceipt).toHaveBeenCalledWith({ hash: HASH })
   })
 
@@ -53,7 +53,7 @@ describe('buildSwapObservation', () => {
       logs: [log(WETH, GHOST, POOL, 1n), log(USDC, POOL, GHOST, 2_497_317n)],
     }
     const obs = await buildSwapObservation(HASH, GHOST, clientFor(receipt))
-    expect(obs).toEqual({ hash: HASH, found: true, direction: 'DOWN', sizeUsd: 2.497317, slippageBps: null })
+    expect(obs).toEqual({ hash: HASH, found: true, direction: 'DOWN', sizeUsd: 2.497317 })
   })
 
   it('reports a reverted receipt as not found with no direction', async () => {
@@ -70,7 +70,7 @@ describe('buildSwapObservation', () => {
       }),
     }
     const obs = await buildSwapObservation(HASH, GHOST, client)
-    expect(obs).toEqual({ hash: HASH, found: false, direction: null, sizeUsd: null, slippageBps: null })
+    expect(obs).toEqual({ hash: HASH, found: false, direction: null, sizeUsd: null })
   })
 
   it('rethrows RPC failures instead of reporting not found', async () => {

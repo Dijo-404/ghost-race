@@ -31,7 +31,6 @@ const swapOf = (obs: Partial<SwapObservation> = {}) =>
     found: true,
     direction: 'DOWN',
     sizeUsd: 5,
-    slippageBps: 10,
     ...obs,
   }))
 
@@ -162,17 +161,24 @@ describe('rule 6 swap', () => {
     expect(row.state).toBe('fail')
   })
 
-  it('a real swap whose receipt has no slippage is unchecked, never green', async () => {
+  it('a receipt with 4.98 USDC of a 5 USDC plan is green and states the bps', async () => {
     const input = withSwapTx(inputOf(raw(valid)), HASH)
-    const check = await checkRound(input, { tamper: false, swapOf: swapOf({ slippageBps: null }) })
+    const check = await checkRound(input, { tamper: false, swapOf: swapOf({ sizeUsd: 4.98 }) })
     const rows = buildRows(input, check, 0)
     const row = rows.find((r) => r.rule === 'swap_matches_plan')!
-    expect(row.state).toBe('unchecked')
-    expect(row.reason).toBe('Slippage cannot be checked from chain data.')
-    expect(headerOf(rows)).toEqual({
-      tone: 'neutral',
-      text: 'Not fully checked: slippage cannot be checked from chain data.',
-    })
+    expect(row.state).toBe('ok')
+    expect(row.reason).toBe('Swap received 4.98 USDC for a planned 5 USDC: 40 bps off, cap 50 bps.')
+    expect(headerOf(rows)).toEqual({ tone: 'ok', text: 'Verified: all checks pass' })
+  })
+
+  it('a receipt with 4.9 USDC of a 5 USDC plan is red and states the bps', async () => {
+    const input = withSwapTx(inputOf(raw(valid)), HASH)
+    const check = await checkRound(input, { tamper: false, swapOf: swapOf({ sizeUsd: 4.9 }) })
+    const rows = buildRows(input, check, 0)
+    const row = rows.find((r) => r.rule === 'swap_matches_plan')!
+    expect(row.state).toBe('fail')
+    expect(row.reason).toBe('Swap received 4.9 USDC for a planned 5 USDC: 200 bps off, cap 50 bps.')
+    expect(headerOf(rows).tone).toBe('fail')
   })
 
   it('a missing RPC shows waiting with the RPC note and no red', async () => {

@@ -136,7 +136,7 @@ export type GhostStats = {
     n: number
     brier: number | null
     fortuneHit: string
-    updated: string
+    updated: string | null
   }
   calibration: { bin: string; n: number; upRate: number | null }[]
   fortune: { hit: number; n: number }

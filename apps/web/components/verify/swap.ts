@@ -51,7 +51,7 @@ export async function buildSwapObservation(
     receipt = await client.getTransactionReceipt({ hash: hash as `0x${string}` })
   } catch (err) {
     if (err instanceof TransactionReceiptNotFoundError) {
-      return { hash, found: false, direction: null, sizeUsd: null, slippageBps: null }
+      return { hash, found: false, direction: null, sizeUsd: null }
     }
     throw err
   }
@@ -61,8 +61,7 @@ export async function buildSwapObservation(
   const usdc = transfers.find((t) => t.token === USDC && (t.from === addr || t.to === addr))
   const direction = weth ? (weth.to === addr ? 'UP' : 'DOWN') : null
   const sizeUsd = usdc ? Number(usdc.value) / 1e6 : null
-  // shortcut: slippage needs the quote's reference price, which the receipt lacks; rule 6 reports unchecked, upgrade if a price source is added.
-  return { hash, found, direction: found ? direction : null, sizeUsd: found ? sizeUsd : null, slippageBps: null }
+  return { hash, found, direction: found ? direction : null, sizeUsd: found ? sizeUsd : null }
 }
 
 export type SwapLookup = { swapOf: SwapOf | null; missing: Exclude<SwapNote, null> }

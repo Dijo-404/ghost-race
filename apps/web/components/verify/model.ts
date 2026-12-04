@@ -1,6 +1,6 @@
 import { REVEAL_GRACE_SECONDS, ROUND_SECONDS } from '@ghost/protocol/constants'
 import type { FortunePlan, RaceRevealMessage } from '@ghost/protocol/types'
-import type { RuleName, RuleResult, VerifyInput } from '@ghost/protocol/verify'
+import type { RuleName, RuleResult, SwapObservation, VerifyInput } from '@ghost/protocol/verify'
 import { sepoliaTx } from '../../lib/links'
 import type { Check, SwapNote } from './check'
 
@@ -43,8 +43,6 @@ const REASONS: Record<string, string> = {
   swap_not_found: 'The swap transaction is not found on Sepolia.',
   swap_direction_mismatch: 'The swap went the other way from the plan.',
   swap_size_mismatch: 'The swap size differs from the plan.',
-  swap_slippage_missing: 'Slippage cannot be checked from chain data.',
-  swap_slippage_exceeded: 'The swap slipped past the plan cap.',
   invalid_input: 'The round data could not be parsed.',
 }
 
@@ -76,7 +74,6 @@ export function closesAtMs(input: VerifyInput): number | null {
 function stateOf(r: RuleResult, now: number, closesMs: number | null, note: SwapNote): RowState {
   if (r.ok && UNCHECKED.has(r.reason)) return 'unchecked'
   if (r.ok) return 'ok'
-  if (r.rule === 'swap_matches_plan' && r.reason === 'swap_slippage_missing') return 'unchecked'
   if (r.rule === 'reveal_after_close' && r.reason === 'reveal_missing' && closesMs !== null)
     return now < closesMs + REVEAL_GRACE_SECONDS * 1000 ? 'waiting' : 'fail'
   if (r.rule === 'swap_matches_plan' && r.reason === 'swap_missing' && note) return 'waiting'
@@ -92,6 +89,10 @@ const SWAP_NOTES: Record<Exclude<SwapNote, null>, string> = {
 function reasonOf(r: RuleResult, state: RowState, note: SwapNote): string {
   if (state === 'waiting' && r.rule === 'swap_matches_plan') return SWAP_NOTES[note ?? 'rpc_error']
   if (state === 'waiting') return WAITING_REASONS[r.reason] ?? plainReason(r)
+  if (r.rule === 'swap_matches_plan' && typeof r.evidence.slippageBps === 'number') {
+    const observed = (r.evidence.observed as SwapObservation).sizeUsd
+    return `Swap received ${observed} USDC for a planned ${r.evidence.sizeUsd} USDC: ${r.evidence.slippageBps} bps off, cap ${r.evidence.maxSlipBps} bps.`
+  }
   if (r.ok && r.rule === 'swap_matches_plan' && r.reason === 'swap_skipped') {
     const error = r.evidence.swapError
     return typeof error === 'string' ? `Swap skipped: ${error}` : 'Swap skipped.'
@@ -144,8 +145,6 @@ export function headerOf(rows: Row[]): Header {
   if (failed) return { tone: 'fail', text: `Verify failed: ${failed.reason}` }
   const waiting = rows.find((r) => r.state === 'waiting')
   if (waiting) return { tone: 'neutral', text: `Waiting: ${waiting.reason}` }
-  if (rows.some((r) => r.rule === 'swap_matches_plan' && r.state === 'unchecked'))
-    return { tone: 'neutral', text: 'Not fully checked: slippage cannot be checked from chain data.' }
   if (rows.some((r) => r.state === 'unchecked')) return { tone: 'neutral', text: 'Not fully checked: no proven reveal.' }
   return { tone: 'ok', text: 'Verified: all checks pass' }
 }

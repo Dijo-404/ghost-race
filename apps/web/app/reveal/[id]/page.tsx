@@ -71,7 +71,7 @@ export default function RevealPage() {
       ) : (
         <p className="mt-6 text-sm text-muted">Loading the round.</p>
       )}
-      {round && error && <p className="mt-4 text-sm text-fail">{error.message} {error.hint}</p>}
+      {round && error && <p className="mt-4 text-sm text-muted">{error.message} {error.hint}</p>}
     </>
   )
 }
