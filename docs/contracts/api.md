@@ -102,7 +102,7 @@ No body needed. After payment: `200 {"id":"f-1a2b3c4d","commit":"HcsRef","deadli
 }
 ```
 
-After reveal: `state` is `revealed`, `reveal` is `{"plan":{…},"salt":"…","ref":"HcsRef"}`, `outcome` is `{"hit":true,"price":"3380.12","closeQuote":{…},"ref":"HcsRef"}`. `state` can also be `void`. A revealed fortune with no scored outcome (its close quote was voided and no result was published) keeps `reveal` and has `outcome` null, never `hit` null.
+After reveal: `state` is `revealed`, `reveal` is `{"plan":{…},"salt":"…","ref":"HcsRef"}`, `outcome` is `{"hit":true,"price":"3380.12","closeQuote":{…},"ref":"HcsRef"}`. `state` can also be `void`. A revealed fortune whose result is not yet indexed keeps `reveal` and has `outcome` null, never `hit` null; poll again. A voided close quote publishes a void result and `state` becomes `void`.
 
 ## GET /api/ghost/stats
 
