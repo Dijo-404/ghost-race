@@ -1,4 +1,5 @@
 import { buildVerifyInput, fetchTopicMessages } from '@ghost/protocol/mirror'
+import type { MirrorMessage } from '@ghost/protocol/mirror'
 import { verifyRound } from '@ghost/protocol/verify'
 import type { VerifyInput, VerifyReport } from '@ghost/protocol/verify'
 import { need } from './env.js'
@@ -9,6 +10,10 @@ import type { Row } from './lib/e2e/table.js'
 
 const POLL_MS = 15_000
 const RACE_RULES = 5
+// Settlement publishes the result a poll after it sees the reveal, so the result may trail the reveal.
+const RESULT_LAG_MS = 60_000
+
+type Feed = { commits: MirrorMessage[]; rounds: MirrorMessage[] }
 
 export type Deps = {
   apiUrl: string
@@ -41,29 +46,36 @@ export function parseArgs(argv: string[]): { rounds: number; minPaid: number } {
   return args
 }
 
-async function loadInput(d: Deps, id: string): Promise<VerifyInput | null> {
+async function pull(d: Deps, topic: string, seen: MirrorMessage[]): Promise<MirrorMessage[]> {
+  const after = seen.at(-1)?.sequence ?? 0
+  const fresh = await tries(d.sleep, () => fetchTopicMessages(d.mirrorUrl, topic, { afterSequence: after, fetch: d.fetch }))
+  return [...seen, ...fresh]
+}
+
+async function loadInput(d: Deps, feed: Feed, id: string): Promise<VerifyInput | null> {
   try {
-    return await tries(d.sleep, async () => {
-      const commits = await fetchTopicMessages(d.mirrorUrl, d.commitsTopic, { fetch: d.fetch })
-      const rounds = await fetchTopicMessages(d.mirrorUrl, d.roundsTopic, { fetch: d.fetch })
-      return buildVerifyInput(commits, rounds, id)
-    })
+    feed.commits = await pull(d, d.commitsTopic, feed.commits)
+    feed.rounds = await pull(d, d.roundsTopic, feed.rounds)
   } catch {
     return null
   }
+  return buildVerifyInput(feed.commits, feed.rounds, id)
 }
 
-async function awaitReveal(
+async function awaitRound(
   d: Deps,
+  feed: Feed,
   id: string,
   deadlineMs: number,
 ): Promise<{ input: VerifyInput; report: VerifyReport } | null> {
   for (;;) {
-    const input = await loadInput(d, id)
+    const input = await loadInput(d, feed, id)
     if (input === null) return null
     const report = await verifyRound(input)
-    if (input.reveal !== null || d.now() >= deadlineMs) return { input, report }
-    d.out(`${id}: no reveal yet, polling`)
+    const complete = input.reveal !== null && input.result !== null
+    const limit = input.reveal === null ? deadlineMs : deadlineMs + RESULT_LAG_MS
+    if (complete || d.now() >= limit) return { input, report }
+    d.out(`${id}: ${input.reveal === null ? 'no reveal yet' : 'no result yet'}, polling`)
     await d.sleep(POLL_MS)
   }
 }
@@ -72,11 +84,11 @@ function failRow(id: string, reason: string): Row {
   return { id, commit: '-', reveal: '-', rules: ['-', '-', '-', '-', '-'], note: '-', paid: null, result: `red: ${reason}`, red: true }
 }
 
-async function watchRound(d: Deps, id: string): Promise<Row> {
+async function watchRound(d: Deps, feed: Feed, id: string): Promise<Row> {
   const { readyMs, deadlineMs } = timesOf(id)
   d.out(`${id}: waiting for the round to close`)
   while (d.now() < readyMs) await d.sleep(Math.min(POLL_MS, readyMs - d.now()))
-  const found = await awaitReveal(d, id, deadlineMs)
+  const found = await awaitRound(d, feed, id, deadlineMs)
   if (found === null) return failRow(id, 'mirror_unavailable')
   const { input, report } = found
   let paid: number | null = null
@@ -110,10 +122,11 @@ function exitCode(rows: Row[], minPaid: number): number {
 export async function runE2e(argv: string[], d: Deps, rows: Row[] = []): Promise<number> {
   const { rounds, minPaid } = parseArgs(argv)
   let id = await tries(d.sleep, () => currentId(d.fetch, d.apiUrl))
+  const feed: Feed = { commits: [], rounds: [] }
   for (let i = 0; i < rounds; i++) {
     if (i > 0) id = nextId(id)
     d.out(`round ${i + 1}/${rounds}: ${id}`)
-    rows.push(await watchRound(d, id))
+    rows.push(await watchRound(d, feed, id))
   }
   d.out(renderTable(rows))
   return exitCode(rows, minPaid)

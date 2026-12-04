@@ -2,6 +2,7 @@ import { isRoundId } from './round.js'
 
 const RETRIES = 3
 const RETRY_MS = 2000
+const HEDERA_TX = /^0\.0\.\d+@\d+\.\d{9}$/
 
 export async function tries<T>(sleep: (ms: number) => Promise<unknown>, fn: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt++) {
@@ -29,7 +30,8 @@ export async function currentId(fetchFn: typeof fetch, apiUrl: string): Promise<
 export async function paidPicks(fetchFn: typeof fetch, apiUrl: string, id: string): Promise<number> {
   const body = (await getJson(fetchFn, `${apiUrl}/api/rounds/${id}`)) as { picks?: unknown } | null
   if (!Array.isArray(body?.picks)) throw new Error(`round ${id} has no picks list`)
+  // Free picks carry `free-<uuid>` and settlement treats them as unpaid, so only a real Hedera tx counts.
   return body.picks.filter((p: { paymentTx?: unknown; outcome?: unknown }) => {
-    return typeof p?.paymentTx === 'string' && p.paymentTx !== '' && p.outcome !== 'late'
+    return typeof p?.paymentTx === 'string' && HEDERA_TX.test(p.paymentTx) && p.outcome !== 'late'
   }).length
 }
