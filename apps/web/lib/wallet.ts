@@ -68,6 +68,9 @@ function getClient(): Promise<SignClient> {
     sc.on('session_delete', (e) => forget(e.topic))
     sc.on('session_expire', (e) => forget(e.topic))
     return sc
+  }, (err: unknown) => {
+    client = undefined
+    throw err
   })
   return client
 }
