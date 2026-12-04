@@ -64,8 +64,28 @@ function getClient(): Promise<SignClient> {
       url: window.location.origin,
       icons: [],
     },
+  }).then((sc) => {
+    sc.on('session_delete', (e) => forget(e.topic))
+    sc.on('session_expire', (e) => forget(e.topic))
+    return sc
   })
   return client
+}
+
+// Drops the session when the wallet ends it, so the next payment pairs again.
+function forget(deleted: string) {
+  if (topic !== deleted) return
+  topic = undefined
+  setState({ status: 'disconnected' })
+}
+
+function sessionExists(sc: SignClient, t: string): boolean {
+  try {
+    sc.session.get(t)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function toWalletError(err: unknown): WalletError {
@@ -123,11 +143,14 @@ export async function transferHbar(req: PaymentRequirements): Promise<string> {
     .addHbarTransfer(AccountId.fromString(req.payTo), amount)
     .freeze()
   const transactionList = btoa(String.fromCharCode(...tx.toBytes()))
+  const current = topic
   let res: { transactionId?: unknown }
+  let sc: SignClient | undefined
   try {
-    const sc = await getClient()
+    sc = await getClient()
+    if (!sessionExists(sc, current)) throw new WalletError('unreachable')
     res = (await sc.request({
-      topic,
+      topic: current,
       chainId: CHAIN,
       request: {
         method: TRANSFER_METHOD,
@@ -135,6 +158,7 @@ export async function transferHbar(req: PaymentRequirements): Promise<string> {
       },
     })) as { transactionId?: unknown }
   } catch (err) {
+    if (sc && !sessionExists(sc, current)) forget(current)
     throw toWalletError(err)
   }
   if (typeof res.transactionId !== 'string' || !TX_ID.test(res.transactionId)) {

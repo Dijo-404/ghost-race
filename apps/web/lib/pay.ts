@@ -43,8 +43,14 @@ const DEFAULT_DEPS: PayDeps = {
 // Spec risk table: if the browser wallet flow fails, the demo pays from a server-side payer.
 export const SERVER_PAYER_FALLBACK = process.env.NEXT_PUBLIC_PAYER_MODE === 'server'
 
+// shortcut: 10 HBAR cap above the 0.5 and 0.25 HBAR fees, upgrade when the API sends its own fee limit
+const MAX_TINYBAR = 1_000_000_000n
+
 const MESSAGES = {
   notSettled: "Payment didn't settle, your entry wasn't taken. Try again.",
+  paidNotSettled: "Payment didn't settle and the HBAR may have left your wallet. Check HashPack before you try again.",
+  paidUnconfirmed: 'The payment was sent but the API could not confirm it. Do not pay again. Check HashPack first.',
+  refused: 'The payment request was refused. Nothing was charged.',
   closed: 'The entry window closed. Wait for the next round.',
   replayed: 'This payment was already used. Start the pick again.',
   cancelled: 'You cancelled the payment in HashPack. Nothing was charged.',
@@ -95,7 +101,7 @@ async function pay<T>(
   } catch (err) {
     if (!(err instanceof ApiError) || err.status !== 402) return fail(err)
     const parsed = requirementsFrom(err.body)
-    if (!parsed) return fail(err)
+    if (!parsed) return fail(new Error(MESSAGES.refused))
     req = parsed
   }
 
@@ -120,15 +126,19 @@ async function pay<T>(
     report('settled')
     return res
   } catch (err) {
-    return fail(err)
+    report('failed', paidMessageFor(err))
+    throw err
   }
 }
 
 function requirementsFrom(body: unknown): PaymentRequirements | null {
   const accepts = body && typeof body === 'object' && 'accepts' in body ? body.accepts : undefined
   const req = Array.isArray(accepts) ? (accepts[0] as Partial<PaymentRequirements> | undefined) : undefined
-  if (!req || typeof req.payTo !== 'string' || typeof req.maxAmountRequired !== 'string') return null
-  if (!/^0\.0\.\d+$/.test(req.payTo) || !/^\d+$/.test(req.maxAmountRequired)) return null
+  if (!req || req.scheme !== 'exact' || req.asset !== 'HBAR' || req.network !== NETWORK) return null
+  if (typeof req.payTo !== 'string' || !/^0\.0\.\d+$/.test(req.payTo)) return null
+  if (typeof req.maxAmountRequired !== 'string' || !/^\d+$/.test(req.maxAmountRequired)) return null
+  const amount = BigInt(req.maxAmountRequired)
+  if (amount <= 0n || amount > MAX_TINYBAR) return null
   return req as PaymentRequirements
 }
 
@@ -141,4 +151,11 @@ function messageFor(err: unknown): string {
     return `${err.message} ${err.hint}`
   }
   return err instanceof Error ? err.message : 'Payment failed.'
+}
+
+// Used once HBAR has left the wallet, so the message must not say nothing was taken.
+function paidMessageFor(err: unknown): string {
+  if (err instanceof ApiError && (err.status === 0 || err.status >= 500)) return MESSAGES.paidUnconfirmed
+  if (err instanceof ApiError && (err.code === 'PAYMENT_NOT_SETTLED' || err.status === 402)) return MESSAGES.paidNotSettled
+  return messageFor(err)
 }

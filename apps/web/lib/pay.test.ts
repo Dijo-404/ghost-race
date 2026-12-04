@@ -1,8 +1,38 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './api'
 import type { FortuneCreated, PickResponse } from './api.types'
 import { buildPaymentHeader, payEntry, payFortune, type PayDeps, type PayState } from './pay'
+import type { PaymentRequirements } from './pay'
 import { WalletError } from './wallet'
+
+// Fake WalletConnect client: no relay, no network. Tests fire session events and toggle sessions directly.
+const wc = vi.hoisted(() => {
+  const handlers = new Map<string, (e: { topic: string }) => void>()
+  const sessions = new Set<string>()
+  const client = {
+    on: (name: string, fn: (e: { topic: string }) => void) => {
+      handlers.set(name, fn)
+    },
+    session: {
+      get: (t: string) => {
+        if (!sessions.has(t)) throw new Error('Missing or invalid. Record was not found in registry')
+        return {}
+      },
+    },
+    connect: async () => ({
+      uri: undefined,
+      approval: async () => {
+        sessions.add('topic-1')
+        return { topic: 'topic-1', namespaces: { hedera: { accounts: ['hedera:testnet:0.0.123456'] } } }
+      },
+    }),
+    request: vi.fn(async (_args: unknown) => ({ transactionId: '0.0.123456@1764929110.000000000' })),
+    disconnect: vi.fn(async () => undefined),
+  }
+  return { client, handlers, sessions }
+})
+
+vi.mock('@walletconnect/sign-client', () => ({ default: { init: async () => wc.client } }))
 
 const ROUND = 'r-2026-12-05T10:40Z'
 const BODY = { choice: 'UP' as const, player: '0.0.123456' }
@@ -94,16 +124,17 @@ describe('payEntry', () => {
     expect(deps.pickRound).toHaveBeenNthCalledWith(2, ROUND, BODY, buildPaymentHeader(TX))
   })
 
-  it('fails after one retry when the second answer is another 402', async () => {
+  it('fails after one retry when the second answer is another 402, and says the HBAR may have moved', async () => {
     const deps = fakeDeps({ pickRound: vi.fn(async () => { throw paymentRequired('PAYMENT_NOT_SETTLED') }) as never })
     const { states, onState } = collect()
 
     await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow('The API returned HTTP 402.')
 
     expect(deps.pickRound).toHaveBeenCalledTimes(2)
+    expect(deps.transferHbar).toHaveBeenCalledTimes(1)
     expect(states.at(-1)).toEqual({
       step: 'failed',
-      message: "Payment didn't settle, your entry wasn't taken. Try again.",
+      message: "Payment didn't settle and the HBAR may have left your wallet. Check HashPack before you try again.",
     })
   })
 
@@ -127,19 +158,52 @@ describe('payEntry', () => {
     })
   })
 
-  it('does not pay when the 402 body has no usable requirements', async () => {
+  it('refuses requirements that are not exact HBAR on the network, or out of range, without paying', async () => {
+    const bad = [
+      { ...REQ, payTo: 'https://evil.test' },
+      { ...REQ, scheme: 'upto' },
+      { ...REQ, asset: 'USDC' },
+      { ...REQ, network: 'hedera-mainnet' },
+      { ...REQ, maxAmountRequired: '0' },
+      { ...REQ, maxAmountRequired: '99999999999999999999' },
+      { ...REQ, maxAmountRequired: '1000000000001' },
+    ]
+    for (const req of bad) {
+      const deps = fakeDeps({
+        pickRound: vi.fn(async () => {
+          throw paymentRequired('UNKNOWN', { accepts: [req] })
+        }) as never,
+      })
+      const { states, onState } = collect()
+
+      await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow(
+        'The payment request was refused. Nothing was charged.',
+      )
+
+      expect(deps.connectWallet).not.toHaveBeenCalled()
+      expect(deps.transferHbar).not.toHaveBeenCalled()
+      expect(deps.pickRound).toHaveBeenCalledTimes(1)
+      expect(states.at(-1)?.step).toBe('failed')
+    }
+  })
+
+  it.each([0, 503])('keeps the paid state when the API stays down after payment (status %i)', async (status) => {
     const deps = fakeDeps({
-      pickRound: vi.fn(async () => {
-        throw paymentRequired('UNKNOWN', { accepts: [{ ...REQ, payTo: 'https://evil.test' }] })
+      pickRound: vi.fn(async (_id, _body, header) => {
+        if (!header) throw paymentRequired()
+        throw apiError(status, 'UPSTREAM_UNAVAILABLE')
       }) as never,
     })
     const { states, onState } = collect()
 
-    await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toBeInstanceOf(ApiError)
+    await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow()
 
-    expect(deps.connectWallet).not.toHaveBeenCalled()
-    expect(deps.pickRound).toHaveBeenCalledTimes(1)
-    expect(states.at(-1)?.step).toBe('failed')
+    expect(deps.transferHbar).toHaveBeenCalledTimes(1)
+    expect(deps.pickRound).toHaveBeenCalledTimes(2)
+    expect(states.at(-1)).toEqual({
+      step: 'failed',
+      message: 'The payment was sent but the API could not confirm it. Do not pay again. Check HashPack first.',
+    })
   })
 
   it('maps an entry closed answer to the exact message without paying', async () => {
@@ -208,6 +272,22 @@ describe('payFortune', () => {
 })
 
 describe('wallet', () => {
+  const REQUIREMENTS = REQ as PaymentRequirements
+
+  async function connectedWallet() {
+    vi.stubEnv('NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID', 'test-project')
+    vi.stubGlobal('window', { location: { origin: 'https://ghost.test' } })
+    vi.resetModules()
+    const wallet = await import('./wallet')
+    await wallet.connectWallet()
+    return wallet
+  }
+
+  beforeEach(() => {
+    wc.sessions.clear()
+    wc.client.request.mockClear()
+  })
+
   it('reports disconnected first and refuses to connect without a WalletConnect project ID', async () => {
     vi.stubEnv('NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID', '')
     vi.resetModules()
@@ -220,5 +300,58 @@ describe('wallet', () => {
     expect(seen).toEqual(['disconnected'])
     await expect(wallet.connectWallet()).rejects.toMatchObject({ code: 'unreachable' })
     expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it.each(['session_delete', 'session_expire'])('drops the session on %s so the next payment pairs again', async (event) => {
+    const wallet = await connectedWallet()
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
+    const seen: string[] = []
+    wallet.subscribeWallet((s) => seen.push(s.status))
+
+    wc.handlers.get(event)?.({ topic: 'topic-1' })
+
+    expect(wallet.getWalletSession()).toBeNull()
+    expect(seen.at(-1)).toBe('disconnected')
+  })
+
+  it('ignores session events for another topic', async () => {
+    const wallet = await connectedWallet()
+
+    wc.handlers.get('session_delete')?.({ topic: 'other-topic' })
+
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
+  })
+
+  it('resets to disconnected when the session is gone before a transfer', async () => {
+    const wallet = await connectedWallet()
+    wc.sessions.clear()
+
+    await expect(wallet.transferHbar(REQUIREMENTS)).rejects.toMatchObject({ code: 'unreachable' })
+
+    expect(wc.client.request).not.toHaveBeenCalled()
+    expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('resets to disconnected when the request fails and the session is gone', async () => {
+    const wallet = await connectedWallet()
+    wc.client.request.mockImplementationOnce(async () => {
+      wc.sessions.delete('topic-1')
+      throw new Error('Session expired')
+    })
+
+    await expect(wallet.transferHbar(REQUIREMENTS)).rejects.toMatchObject({ code: 'unreachable' })
+
+    expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('keeps the session when the user cancels the transfer in HashPack', async () => {
+    const wallet = await connectedWallet()
+    wc.client.request.mockImplementationOnce(async () => {
+      throw new Error('User rejected the request')
+    })
+
+    await expect(wallet.transferHbar(REQUIREMENTS)).rejects.toMatchObject({ code: 'cancelled' })
+
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
   })
 })
