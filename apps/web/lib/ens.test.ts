@@ -14,7 +14,7 @@ vi.mock('viem', () => ({
 vi.mock('viem/chains', () => ({ sepolia: { id: 11155111 } }))
 vi.mock('./env', () => ({ env: mocks.env }))
 
-import { getGhostTopics, resolveGhostIdentity } from './ens'
+import { fortuneParts, getGhostTopics, resolveGhostIdentity, validRecord } from './ens'
 
 const TOPICS = '{"commits":"0.0.1","rounds":"0.0.2","ledger":"0.0.3"}'
 const RECORD = '{"w":12,"l":9,"t":3,"n":24,"brier":0.231,"fortuneHit":"7/11","updated":"2026-12-05T10:00:00Z"}'
@@ -175,5 +175,65 @@ describe('getGhostTopics', () => {
     mocks.texts['hedera.topics'] = '["0.0.1"]'
 
     await expect(getGhostTopics('invalid.test.eth')).rejects.toThrow(/hedera.topics/)
+  })
+})
+
+describe('ghost record rules', () => {
+  const VALID = '{"w":2,"l":2,"t":1,"n":5,"brier":0.234,"fortuneHit":"7/11","updated":"2026-12-05T10:45:00Z"}'
+
+  let seq = 0
+  async function recordFor(raw: string) {
+    mocks.texts['ghostrace.record'] = raw
+    return (await resolveGhostIdentity(`rec${++seq}.test.eth`)).record
+  }
+
+  it('accepts a valid record, a null brier and a missing updated', async () => {
+    expect(await recordFor(VALID)).toMatchObject({ w: 2, l: 2, t: 1, n: 5, brier: 0.234, fortuneHit: '7/11' })
+    expect(await recordFor(VALID.replace('0.234', 'null'))).toMatchObject({ brier: null })
+    expect(await recordFor(VALID.replace(',"updated":"2026-12-05T10:45:00Z"', ''))).toMatchObject({ n: 5 })
+  })
+
+  it('rejects negative and fractional counts', async () => {
+    expect(await recordFor('{"w":-5,"l":0,"t":0,"n":-5,"brier":0.2,"fortuneHit":"1/2"}')).toBeNull()
+    expect(await recordFor(VALID.replace('"w":2', '"w":-2'))).toBeNull()
+    expect(await recordFor(VALID.replace('"w":2', '"w":2.5'))).toBeNull()
+    expect(await recordFor(VALID.replace('"n":5', '"n":"5"'))).toBeNull()
+  })
+
+  it('rejects n that is not w + l + t', async () => {
+    expect(await recordFor(VALID.replace('"n":5', '"n":99'))).toBeNull()
+    expect(await recordFor('{"w":1,"l":1,"t":1,"n":2,"brier":0.2,"fortuneHit":"1/2"}')).toBeNull()
+  })
+
+  it('rejects a brier outside [0, 1]', async () => {
+    expect(await recordFor(VALID.replace('0.234', '-3'))).toBeNull()
+    expect(await recordFor(VALID.replace('0.234', '7'))).toBeNull()
+  })
+
+  it('rejects a fortune hit above n or in the wrong shape', async () => {
+    expect(await recordFor(VALID.replace('"7/11"', '"12/3"'))).toBeNull()
+    expect(await recordFor(VALID.replace('"7/11"', '"seven"'))).toBeNull()
+    expect(await recordFor(VALID.replace('"7/11"', '"7/11 junk"'))).toBeNull()
+    expect(await recordFor(VALID.replace('"7/11"', '"7/11/2"'))).toBeNull()
+  })
+
+  it('rejects an updated that is not an ISO time', async () => {
+    expect(await recordFor(VALID.replace('2026-12-05T10:45:00Z', 'yesterday'))).toBeNull()
+    expect(await recordFor(VALID.replace('2026-12-05T10:45:00Z', '2026-13-45T10:45:00Z'))).toBeNull()
+    expect(await recordFor(VALID.replace('"updated":"2026-12-05T10:45:00Z"', '"updated":5'))).toBeNull()
+  })
+
+  it('validRecord applies the same rules to a record that was already parsed', () => {
+    const ok = { w: 2, l: 2, t: 1, n: 5, brier: 0.2, fortuneHit: '7/11' }
+    expect(validRecord(ok)).toBe(true)
+    expect(validRecord({ ...ok, n: 4 })).toBe(false)
+    expect(validRecord({ ...ok, brier: 1.5 })).toBe(false)
+    expect(validRecord({ ...ok, fortuneHit: '12/3' })).toBe(false)
+  })
+
+  it('fortuneParts splits hits from n and rejects other shapes', () => {
+    expect(fortuneParts('7/11')).toEqual({ hit: 7, n: 11 })
+    expect(fortuneParts('seven')).toBeNull()
+    expect(fortuneParts('7/')).toBeNull()
   })
 })

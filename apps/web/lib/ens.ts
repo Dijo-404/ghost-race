@@ -17,7 +17,7 @@ export type GhostRecord = {
   n: number
   brier: number | null
   fortuneHit: string
-  updated: string
+  updated?: string
 }
 
 export type GhostIdentity = {
@@ -42,6 +42,8 @@ const KEYS = {
 } as const
 
 const HEDERA_ID = /^0\.0\.\d+$/
+const FORTUNE_HIT = /^(\d+)\/(\d+)$/
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
 
 // Short TTL: the ghost record is rewritten after every round, so a long-lived cache would freeze it.
 const CACHE_TTL_MS = 60_000
@@ -139,6 +141,27 @@ function isBrier(v: unknown): v is number | null {
   return v === null || (typeof v === 'number' && v >= 0 && v <= 1)
 }
 
+function isIsoTime(v: string): boolean {
+  return ISO_TIME.test(v) && !Number.isNaN(Date.parse(v))
+}
+
+export function fortuneParts(hit: string): { hit: number; n: number } | null {
+  const m = FORTUNE_HIT.exec(hit)
+  return m ? { hit: Number(m[1]), n: Number(m[2]) } : null
+}
+
+// The one set of record rules: the profile applies it to ENS and API records alike.
+export function validRecord(r: GhostRecord): boolean {
+  const fortune = fortuneParts(r.fortuneHit)
+  return (
+    isCount(r.w) && isCount(r.l) && isCount(r.t) && isCount(r.n) &&
+    r.n === r.w + r.l + r.t &&
+    isBrier(r.brier) &&
+    fortune !== null && fortune.hit <= fortune.n &&
+    (r.updated === undefined || isIsoTime(r.updated))
+  )
+}
+
 function parseTopics(raw: string | null): GhostTopics | null {
   const v = parseJson(raw)
   if (!isObject(v)) return null
@@ -152,8 +175,10 @@ function parseRecord(raw: string | null): GhostRecord | null {
   if (!isObject(v)) return null
   const { w, l, t, n, brier, fortuneHit, updated } = v
   if (!isCount(w) || !isCount(l) || !isCount(t) || !isCount(n)) return null
-  if (!isBrier(brier) || typeof fortuneHit !== 'string' || typeof updated !== 'string') return null
-  return { w, l, t, n, brier, fortuneHit, updated }
+  if (!isBrier(brier) || typeof fortuneHit !== 'string') return null
+  if (updated !== undefined && typeof updated !== 'string') return null
+  const record: GhostRecord = { w, l, t, n, brier, fortuneHit, updated }
+  return validRecord(record) ? record : null
 }
 
 function parseEndpoint(raw: string | null): string | null {
