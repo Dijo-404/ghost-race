@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { ENTRY_WINDOW_SECONDS } from '@ghost/protocol/constants';
-import { payerSigner, type Signer } from '@ghost/pay';
+import { isRawHexKey, payerSigner, type Signer } from '@ghost/pay';
 import { insertPick, PaymentReplayedError } from '@ghost/store/picks';
 import { ctxOf, type Ctx } from '../ctx.js';
 import { ApiError } from '../errors.js';
@@ -150,7 +150,7 @@ export function demopayRouter(opts: { pay?: Pay; clock?: () => Date } = {}): Rou
       next();
       return;
     }
-    if (ctx.config.PAYER_ACCOUNT_ID === '' || ctx.config.PAYER_PRIVATE_KEY === '') {
+    if (ctx.config.PAYER_ACCOUNT_ID === '' || ctx.config.PAYER_PRIVATE_KEY === '' || isRawHexKey(ctx.config.PAYER_PRIVATE_KEY)) {
       throw new ApiError(
         503,
         'UPSTREAM_UNAVAILABLE',

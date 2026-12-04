@@ -396,7 +396,10 @@ describe('POST /api/demo/pick through the live pay path', () => {
     const res = await post(app, { choice: 'UP' });
     expect(res.status).toBe(503);
     expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+    expect(res.body.error.message).toBe('The demo payer is not configured.');
+    expect(fac.fetch).not.toHaveBeenCalled();
     expect(fac.bodies).toEqual([]);
+    expect(db.query).not.toHaveBeenCalled();
     expect(db.inserts).toEqual([]);
   });
 });
