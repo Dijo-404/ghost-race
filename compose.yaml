@@ -1,0 +1,91 @@
+# Local stack only. The Postgres password below is a throwaway for this laptop file; never reuse it for a hosted environment.
+x-service-env: &service-env
+  GHOST_URL: http://ghost:8001
+  SETTLEMENT_URL: http://settlement:8002
+  DATABASE_URL: postgres://postgres:postgres@postgres:5432/ghost_race
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./deploy/docker/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ghost_race"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  ghost:
+    image: gr-ghost
+    build:
+      context: .
+      dockerfile: deploy/docker/ghost.Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SETTLEMENT_URL: http://settlement:8002
+      GHOST_DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/ghost_vault
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,sys,urllib.request as u; r=u.urlopen('http://127.0.0.1:8001/health', timeout=3); sys.exit(0 if r.status == 200 and json.load(r).get('ok') is True else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  settlement:
+    image: gr-settlement
+    build:
+      context: .
+      dockerfile: deploy/docker/settlement.Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *service-env
+      SETTLEMENT_PORT: 8002
+    ports:
+      - "127.0.0.1:8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8002/health').then(async (r) => process.exit(r.ok && (await r.json()).ok === true ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  api:
+    image: gr-api
+    build:
+      context: .
+      dockerfile: deploy/docker/api.Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *service-env
+      API_PORT: 8003
+    ports:
+      - "127.0.0.1:8003:8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8003/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  pgdata:
