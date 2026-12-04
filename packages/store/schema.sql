@@ -57,6 +57,22 @@ create table if not exists fortunes (
   outcome        text
 );
 
+create table if not exists pending_refunds (
+  id               bigserial primary key,
+  payment_tx       text not null unique,
+  payer            text,
+  amount_tinybar   numeric not null,
+  ref              text not null,
+  reason           text not null check (reason in ('fortune_seal_failed')),
+  status           text not null default 'pending' check (status in ('pending', 'done')),
+  attempts         integer not null default 0,
+  last_error       text,
+  next_attempt_at  timestamptz not null default now(),
+  created_at       timestamptz not null default now(),
+  done_at          timestamptz
+);
+create index if not exists pending_refunds_due on pending_refunds (next_attempt_at) where status = 'pending';
+
 create table if not exists ledger (
   seq               bigint primary key,
   consensus_ts      text not null,
@@ -89,4 +105,5 @@ create table if not exists kv (
 --   picks: hcs_seq..ledger_seq .... settlement (update)
 --   fortunes: id, buyer_account, payment_tx, commit_seq, commit_ts, deadline ... api (insert on paid purchase)
 --   fortunes: status, claim_json, reveal_seq, close_quote, outcome ............. indexer
+--   pending_refunds: all columns .. api (insert, failed attempt); settlement (retry, done)
 -- The ghost vault (salts, plans) is NOT here; it lives in the ghost service's own database.
