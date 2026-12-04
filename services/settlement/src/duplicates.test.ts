@@ -62,10 +62,10 @@ function harness(opts: { commits?: MirrorMessage[]; rounds?: MirrorMessage[]; pi
       kv.set(key, value)
     },
     picks: async (roundId) => picks.get(roundId) ?? [],
-    setRefund: async (pickId, refundTx) => {
+    setOutcome: async (pickId, outcome, refundTx) => {
       for (const list of picks.values()) {
         const row = list.find((p) => p.id === pickId)
-        if (row) row.refund_tx = refundTx
+        if (row) Object.assign(row, { outcome, refund_tx: refundTx })
       }
     },
   }
@@ -274,5 +274,46 @@ describe('duplicate commit detector', () => {
     for (let i = 0; i < SETTLED_POLLS; i++) await h.poll()
     expect(h.refund).toHaveBeenCalledTimes(2)
     expect(h.voids()).toHaveLength(1)
+  })
+
+  it('writes scored after the close even when every refund keeps failing', async () => {
+    const h = harness({ commits: [commit(1), commit(2)] })
+    h.refund.mockRejectedValue(new Error('ghost down'))
+    for (let i = 0; i < 25; i++) await h.poll()
+    expect(h.kv.get(`scored:${ROUND}`)).toBe(true)
+    expect(h.voids()).toHaveLength(1)
+    expect(h.kv.get('void-pending')).toEqual([ROUND])
+  })
+
+  it('refunds the other picks when one pick refund fails', async () => {
+    const picks = [
+      pick({ id: 'p1', player_account: '0.0.1', payment_tx: '0.0.1@1764929000.000000001' }),
+      pick({ id: 'p2', player_account: '0.0.2', payment_tx: '0.0.2@1764929000.000000002' }),
+    ]
+    const h = harness({ commits: [commit(1), commit(2)], picks })
+    h.refund.mockImplementation(async ({ account }) => {
+      if (account === '0.0.1') throw new Error('ghost refused')
+      return { tx: 'refund-ok' }
+    })
+    await h.poll()
+    expect(h.refund).toHaveBeenCalledWith(expect.objectContaining({ account: '0.0.2' }))
+    const [first, second] = h.picks.get(ROUND)!
+    expect(first!.refund_tx).toBeNull()
+    expect(second!.refund_tx).toBe('refund-ok')
+    expect(h.kv.get('void-pending')).toEqual([ROUND])
+  })
+
+  it('publishes a void settle with the refund tx and marks the pick void', async () => {
+    const h = harness({ commits: [commit(1), commit(2)] })
+    await h.poll()
+    expect(h.hcs.messages('rounds')).toContainEqual({
+      v: 1,
+      type: 'settle',
+      id: ROUND,
+      player: '0.0.123',
+      outcome: 'void',
+      refundTx: expect.stringMatching(/^refund-/),
+    })
+    expect(h.picks.get(ROUND)![0]).toMatchObject({ outcome: 'void', refund_tx: expect.stringMatching(/^refund-/) })
   })
 })

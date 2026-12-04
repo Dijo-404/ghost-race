@@ -2,7 +2,7 @@ import type { Pool } from 'pg'
 import { fetchTopicMessages, type MirrorMessage } from '@ghost/protocol/mirror'
 import type { RaceId, ResultMessage } from '@ghost/protocol/types'
 import { getKv, setKv } from '@ghost/store/kv'
-import { listPicksForRound } from '@ghost/store/picks'
+import { listPicksForRound, setPickOutcome } from '@ghost/store/picks'
 import type { PicksRow } from '@ghost/store'
 import type { Config } from '../config.js'
 import type { Job } from '../ctx.js'
@@ -10,6 +10,7 @@ import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher } from '../hcs.js'
 import type { Logger } from '../log.js'
 import { runScheduler, scheduleFor, type Lease } from '../rounds.js'
+import { settleMessage } from '../scoring.js'
 
 const POLL_MS = 15_000
 const CURSOR_KEY = 'duplicates-cursor'
@@ -24,7 +25,7 @@ export interface DuplicateStore {
   getKv<T = unknown>(key: string): Promise<T | null>
   setKv(key: string, value: unknown): Promise<void>
   picks(roundId: string): Promise<PicksRow[]>
-  setRefund(pickId: string, refundTx: string): Promise<void>
+  setOutcome(pickId: string, outcome: 'void', refundTx: string): Promise<void>
 }
 
 export type DuplicateDeps = {
@@ -88,7 +89,7 @@ export function createDuplicates(deps: DuplicateDeps) {
     await store.setKv(key, { status: 'sent', sequence: receipt.sequence })
   }
 
-  // Each refund is recorded on its pick, so a retry never pays twice. Returns false while a pick may still get its pick message.
+  // Each pick is refunded, settled and marked on its own, so one failing pick never blocks the others. Returns false while any pick still needs work.
   async function refundPicks(roundId: string): Promise<boolean> {
     let settled = true
     for (const pick of await store.picks(roundId)) {
@@ -98,13 +99,23 @@ export function createDuplicates(deps: DuplicateDeps) {
         settled = false
         continue
       }
-      const { tx } = await ghost.refund({
-        roundId,
-        account: pick.player_account,
-        amountTinybar: config.ENTRY_FEE_TINYBAR,
-        reason: 'void_round',
-      })
-      await store.setRefund(pick.id, tx)
+      try {
+        const { tx } = await ghost.refund({
+          roundId,
+          account: pick.player_account,
+          amountTinybar: config.ENTRY_FEE_TINYBAR,
+          reason: 'void_round',
+        })
+        await hcs.publish(
+          'rounds',
+          settleMessage({ v: 1, type: 'settle', id: roundId as RaceId, player: pick.player_account, outcome: 'void', refundTx: tx }),
+        )
+        // shortcut: a crash between the settle publish and this write repeats that one settle, as results.ts does
+        await store.setOutcome(pick.id, 'void', tx)
+      } catch (err) {
+        settled = false
+        log.error('void refund failed', { round: roundId, pick: pick.id, error: errorText(err) })
+      }
     }
     return settled
   }
@@ -188,9 +199,7 @@ function poolStore(pool: Pool): DuplicateStore {
     getKv: (key) => getKv(pool, key),
     setKv: (key, value) => setKv(pool, key, value),
     picks: (roundId) => listPicksForRound(pool, roundId),
-    setRefund: async (pickId, refundTx) => {
-      await pool.query('update picks set refund_tx = $2 where id = $1', [pickId, refundTx])
-    },
+    setOutcome: (pickId, outcome, refundTx) => setPickOutcome(pool, pickId, outcome, refundTx),
   }
 }
 
