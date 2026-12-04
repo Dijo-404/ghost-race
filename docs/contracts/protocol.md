@@ -105,7 +105,7 @@ Run in the browser from Mirror Node data. Each rule returns `{ok, reason, eviden
 3. `commitment` equals the hash recomputed from the revealed `plan` and `salt`.
 4. The reveal's consensus timestamp is after `closesAt`. No reveal within `REVEAL_GRACE_SECONDS` of close is a ghost loss.
 5. The `rounds` quotes reproduce `move_bps` and the result shown.
-6. Race only, evidence not scoring: `swapTx` exists on the testnet explorer and matches `dir` and `sizeUsd` within `maxSlipBps`. When `swapTx` is null the rule returns `ok: true` with reason `swap_skipped` and shows the `swapError`; the round still scores.
+6. Race only, evidence not scoring: `swapTx` exists on the testnet explorer, its direction matches `dir`, and its observed USD size is within `maxSlipBps` of `plan.sizeUsd`. Slippage bps = `|plan.sizeUsd - observed.sizeUsd| / plan.sizeUsd * 10000`, rounded to 1e-6 bps; the rule passes when it is `<= maxSlipBps`. The tolerance is symmetric, so a favourable overshoot counts the same as a shortfall. A plan size that is not above 0 or not finite fails closed. When `swapTx` is null the rule returns `ok: true` with reason `swap_skipped` and shows the `swapError`; the round still scores.
 
 Verify has no clock. A missing reveal returns `ok: false` with reason `reveal_missing`; callers show "waiting" until `closesAt + REVEAL_GRACE_SECONDS` has passed on their own clock.
 
