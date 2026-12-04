@@ -159,15 +159,19 @@ export function VerifyPanel({ id }: { id: string }) {
         </div>
       )}
       <p className="text-xs text-muted">Rule 6 is evidence, not scoring: the round still scores.</p>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={tamper}
-        onClick={toggleTamper}
-        className="self-start rounded-md border border-line px-3 py-2 text-sm text-paper"
-      >
-        Tamper test: {tamper ? 'on' : 'off'}
-      </button>
+      {round.input.reveal ? (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={tamper}
+          onClick={toggleTamper}
+          className="self-start rounded-md border border-line px-3 py-2 text-sm text-paper"
+        >
+          Tamper test: {tamper ? 'on' : 'off'}
+        </button>
+      ) : (
+        <p className="text-sm text-muted">Nothing revealed to tamper with.</p>
+      )}
     </section>
   )
 }

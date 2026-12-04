@@ -47,6 +47,15 @@ describe('buildSwapObservation', () => {
     expect(obs.sizeUsd).toBe(2.5)
   })
 
+  it('reports the USDC actually received on a DOWN swap, not the planned size', async () => {
+    const receipt = {
+      status: 'success',
+      logs: [log(WETH, GHOST, POOL, 1n), log(USDC, POOL, GHOST, 2_497_317n)],
+    }
+    const obs = await buildSwapObservation(HASH, GHOST, clientFor(receipt))
+    expect(obs).toEqual({ hash: HASH, found: true, direction: 'DOWN', sizeUsd: 2.497317, slippageBps: null })
+  })
+
   it('reports a reverted receipt as not found with no direction', async () => {
     const obs = await buildSwapObservation(HASH, GHOST, clientFor({ ...RECEIPT, status: 'reverted' }))
     expect(obs.found).toBe(false)
