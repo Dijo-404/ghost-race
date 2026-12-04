@@ -17,7 +17,7 @@ export type GhostRecord = {
   n: number
   brier: number | null
   fortuneHit: string
-  updated?: string
+  updated?: string | null
 }
 
 export type GhostIdentity = {
@@ -158,7 +158,7 @@ export function validRecord(r: GhostRecord): boolean {
     r.n === r.w + r.l + r.t &&
     isBrier(r.brier) &&
     fortune !== null && fortune.hit <= fortune.n &&
-    (r.updated === undefined || isIsoTime(r.updated))
+    (r.updated == null || isIsoTime(r.updated))
   )
 }
 
@@ -176,7 +176,7 @@ function parseRecord(raw: string | null): GhostRecord | null {
   const { w, l, t, n, brier, fortuneHit, updated } = v
   if (!isCount(w) || !isCount(l) || !isCount(t) || !isCount(n)) return null
   if (!isBrier(brier) || typeof fortuneHit !== 'string') return null
-  if (updated !== undefined && typeof updated !== 'string') return null
+  if (updated != null && typeof updated !== 'string') return null
   const record: GhostRecord = { w, l, t, n, brier, fortuneHit, updated }
   return validRecord(record) ? record : null
 }

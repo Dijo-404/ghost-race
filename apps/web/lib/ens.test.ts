@@ -231,6 +231,16 @@ describe('ghost record rules', () => {
     expect(validRecord({ ...ok, fortuneHit: '12/3' })).toBe(false)
   })
 
+  it('validRecord accepts updated null, the API shape before any ok round', () => {
+    expect(validRecord({ w: 0, l: 0, t: 0, n: 0, brier: null, fortuneHit: '0/0', updated: null })).toBe(true)
+    expect(validRecord({ w: 2, l: 2, t: 1, n: 5, brier: 0.2, fortuneHit: '7/11', updated: null })).toBe(true)
+    expect(validRecord({ w: 2, l: 2, t: 1, n: 5, brier: 0.2, fortuneHit: '7/11', updated: 5 as unknown as string })).toBe(false)
+  })
+
+  it('keeps a record whose updated is null', async () => {
+    expect(await recordFor(VALID.replace('"2026-12-05T10:45:00Z"', 'null'))).toMatchObject({ n: 5, updated: null })
+  })
+
   it('fortuneParts splits hits from n and rejects other shapes', () => {
     expect(fortuneParts('7/11')).toEqual({ hit: 7, n: 11 })
     expect(fortuneParts('seven')).toBeNull()
