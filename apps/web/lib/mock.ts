@@ -295,11 +295,21 @@ const FORTUNE_PLAN = {
   text: 'ETH/USD closes below 3400 at the deadline',
 }
 
+// Fixed far from today so the stage does not change with the clock: sealed is 2099, cracking is 2000.
 const FORTUNE_SEALED: Fortune = {
   id: 'f-1a2b3c4d',
   state: 'sealed',
-  deadline: '2026-12-06T10:07:31Z',
+  deadline: '2099-12-31T23:59:59Z',
   commit: hcs(TOPICS.commits, 3001, '2026-12-05T10:07:30Z'),
+  reveal: null,
+  outcome: null,
+}
+
+const FORTUNE_CRACKING: Fortune = {
+  id: 'f-5e6f7a8b',
+  state: 'sealed',
+  deadline: '2000-01-01T00:00:00Z',
+  commit: hcs(TOPICS.commits, 3011, '1999-12-31T23:00:00Z'),
   reveal: null,
   outcome: null,
 }
@@ -349,7 +359,7 @@ const FORTUNE_VOID: Fortune = {
   outcome: null,
 }
 
-const FORTUNES: Fortune[] = [FORTUNE_SEALED, FORTUNE_HIT, FORTUNE_MISS, FORTUNE_VOID]
+const FORTUNES: Fortune[] = [FORTUNE_SEALED, FORTUNE_CRACKING, FORTUNE_HIT, FORTUNE_MISS, FORTUNE_VOID]
 
 const LEDGER_ENTRIES: LedgerEntry[] = [
   {
