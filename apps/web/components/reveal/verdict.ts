@@ -48,6 +48,7 @@ export function ogText(round: Round): string {
 }
 
 export function waitingText(round: Round, nowMs: number | null): string {
+  if (round.reveal) return 'Scoring the round.'
   const overdueAt = Date.parse(round.closesAt) + REVEAL_GRACE_SECONDS * 1000
   if (nowMs !== null && nowMs >= overdueAt) return 'Ghost reveal is overdue.'
   return 'Ghost reveal pending.'
@@ -61,5 +62,6 @@ export function refundView(round: Round, pick: RoundPick | null): RefundView {
 }
 
 export function needsPoll(round: Round, account: string | null): boolean {
-  return round.result === null || refundView(round, myPick(round, account)).state === 'settling'
+  const pick = myPick(round, account)
+  return round.result === null || (pick !== null && pick.outcome === null) || refundView(round, pick).state === 'settling'
 }

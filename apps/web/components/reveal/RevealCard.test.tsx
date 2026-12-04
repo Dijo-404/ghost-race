@@ -80,6 +80,15 @@ describe('RevealCard', () => {
     expect(html).not.toContain('Execution skipped')
   })
 
+  it('says scoring, not overdue, when the reveal landed but the result is late', () => {
+    const html = renderToString(
+      <RevealCard round={round({ result: null })} accountId={ME} nowMs={Date.parse('2026-12-05T10:30:00Z')} />,
+    )
+    expect(html).toContain('Scoring the round.')
+    expect(html).not.toContain('overdue')
+    expect(html).not.toContain('pending')
+  })
+
   it('shows no swap line before the reveal exists', () => {
     const html = render(round({ reveal: null, result: null, swap: null }))
     expect(html).toContain('Ghost reveal pending.')

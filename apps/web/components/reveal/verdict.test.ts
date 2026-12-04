@@ -85,6 +85,11 @@ describe('pick and waiting state', () => {
     expect(waitingText(r, closes + 600_000)).toBe('Ghost reveal is overdue.')
     expect(waitingText(r, null)).toBe('Ghost reveal pending.')
   })
+
+  it('says the round is being scored once the reveal exists, however late the result is', () => {
+    const late = round({ result: null })
+    expect(waitingText(late, Date.parse('2026-12-05T10:30:00Z'))).toBe('Scoring the round.')
+  })
 })
 
 describe('refund status', () => {
@@ -118,7 +123,16 @@ describe('polling and shared image text', () => {
   it('polls until the result exists and no refund is settling', () => {
     expect(needsPoll(round({ result: null }), ME)).toBe(true)
     expect(needsPoll(round({ picks: [pick({ outcome: 'player_beats_ghost' })] }), ME)).toBe(true)
-    expect(needsPoll(round(), ME)).toBe(false)
+    expect(needsPoll(round(), ME)).toBe(true)
+  })
+
+  it('stops polling once the matched pick has a settled loss', () => {
+    expect(needsPoll(round({ picks: [pick({ outcome: 'ghost_wins' })] }), ME)).toBe(false)
+    expect(needsPoll(round({ picks: [pick({ outcome: 'both_lose' })] }), ME)).toBe(false)
+  })
+
+  it('keeps polling while the matched pick is unsettled after the result lands', () => {
+    expect(needsPoll(round({ picks: [pick({ outcome: null })] }), ME)).toBe(true)
   })
 
   it('uses only the ghost side in the shared image, never a viewer pick', () => {
