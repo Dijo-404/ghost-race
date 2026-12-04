@@ -90,6 +90,14 @@ describe('buyFortune', () => {
     })
   })
 
+  it('shows the not-settled message when the retry is answered 402 after signing', async () => {
+    const api = fakeApi([apiError(402, 'UNKNOWN', 'msg', 'hint', REQUIREMENTS), apiError(402, 'PAYMENT_NOT_SETTLED')])
+    expect(await api.pay()).toEqual({
+      ok: false,
+      message: "Payment didn't settle, your entry wasn't taken. Try again.",
+    })
+  })
+
   it('does not claim a refund for a 503 before any payment', async () => {
     const api = fakeApi([apiError(503, 'UPSTREAM_UNAVAILABLE', 'down', 'retry')])
     expect(await api.pay()).toEqual({ ok: false, message: 'down retry' })

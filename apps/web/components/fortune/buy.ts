@@ -10,16 +10,25 @@ export async function buyFortune(
   onState?: (s: PayState) => void,
 ): Promise<BuyResult> {
   let paid = false
+  let notTaken = false
   let failure: string | null = null
   try {
     const created = await pay(buildFortuneRequest(speed)?.horizon, (s) => {
       if (s.step === 'settling') paid = true
-      if (s.step === 'failed') failure = s.message
+      if (s.step === 'failed') {
+        failure = s.message
+        notTaken = s.notTaken === true
+      }
       onState?.(s)
     })
     return { ok: true, id: created.id }
   } catch (err) {
-    const message = err instanceof ApiError ? buyError(err, paid) : (failure ?? 'Could not buy a fortune. Try again.')
+    const message =
+      notTaken && failure
+        ? failure
+        : err instanceof ApiError
+          ? buyError(err, paid)
+          : (failure ?? 'Could not buy a fortune. Try again.')
     return { ok: false, message }
   }
 }

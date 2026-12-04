@@ -231,6 +231,21 @@ describe('createPicker', () => {
     expect(payEntry).toHaveBeenCalledTimes(1)
   })
 
+  it('unlocks the round when the retry is answered not settled after signing', async () => {
+    const payEntry = vi.fn(async (_id: string, _body: unknown, onState: (s: PayState) => void): Promise<PickResponse> => {
+      onState({ step: 'signing', message: null })
+      onState({ step: 'settling', message: null })
+      onState({ step: 'failed', message: "Payment didn't settle, your entry wasn't taken. Try again.", notTaken: true })
+      throw new Error('not settled')
+    })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(seen.at(-1)).toEqual(
+      expect.objectContaining({ status: 'failed', paid: false, message: "Payment didn't settle, your entry wasn't taken. Try again." }),
+    )
+  })
+
   it('does not mark a failure before the payment as paid', async () => {
     const payEntry = vi.fn(async (_id: string, _body: unknown, onState: (s: PayState) => void): Promise<PickResponse> => {
       onState({ step: 'failed', message: 'You cancelled the payment in HashPack. Nothing was charged.' })

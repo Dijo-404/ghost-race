@@ -98,9 +98,10 @@ export function createPicker(deps: PickDeps) {
         return
       }
       await deps.payEntry(round.id, { choice, player }, (s) => {
-        // 'settling' starts only after HBAR has left the wallet, so a later failure must not allow a second payment.
+        // 'settling' follows the signed payment, so a failure that may have moved HBAR must not allow a second payment.
         if (s.step === 'settling') paid = true
         if (s.step === 'failed') {
+          if (s.notTaken) paid = false
           failed = true
           report({ status: 'failed', message: s.message ?? 'Could not send your pick.', paid })
         } else if (STEP_MESSAGE[s.step]) {
