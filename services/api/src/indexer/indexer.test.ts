@@ -192,6 +192,20 @@ describe('indexer apply rules', () => {
     expect(cursor.rows.map((r) => r.topic_id)).toEqual([COMMITS, LEDGER, ROUNDS].sort());
   });
 
+  it('pages of 10 over the same messages give the same cache as one page', async () => {
+    const fixtures = scenario();
+    expect(fixtures.length).toBeGreaterThanOrEqual(30);
+    const mirror = fakeMirror(fixtures);
+    const ctx = ctxFor(db, mirror);
+    await syncOnce(ctx, 10);
+    const paged = await snapshot(db.pool);
+    expect(mirror.requests).toBeGreaterThan(3);
+
+    await resetCache(db.pool);
+    await syncOnce(ctx);
+    expect(await snapshot(db.pool)).toEqual(paged);
+  });
+
   it('keeps the first commit and marks a second as duplicate_commit', async () => {
     const fixtures: Fixture[] = [
       { topic: COMMITS, body: { v: 1, type: 'commit', game: 'race', id: R3, ghost: 'g.eth', commitment: HEX, opensAt: '2026-12-05T10:15:00Z', closesAt: '2026-12-05T10:20:00Z' } },
