@@ -1,0 +1,172 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { EcdsaAccount } from './accounts.js'
+import { parseSeedArgs, runSeed, type SeedDeps } from './seed.js'
+
+const ROUND = 'r-2026-12-05T10:05Z'
+const GHOST = '0.0.900'
+
+let dir: string
+let envFile: string
+
+function fakeCreate() {
+  let n = 0
+  const calls: { initialHbar: number; payerId: string }[] = []
+  const createAccount: SeedDeps['createAccount'] = async (opts) => {
+    calls.push({ initialHbar: opts.initialHbar, payerId: opts.payerId })
+    n++
+    return { accountId: `0.0.${1000 + n}`, privateKey: `302e-${n}`, evmAddress: `0x${n}` } as EcdsaAccount
+  }
+  return { createAccount, calls }
+}
+
+function fakeFetch(): typeof fetch {
+  return (async () => new Response(JSON.stringify({ id: ROUND }), { status: 200 })) as typeof fetch
+}
+
+function deps(over: Partial<SeedDeps> = {}) {
+  const logs: string[] = []
+  const create = fakeCreate()
+  const picks: { player: string; choice: string }[] = []
+  const pick: SeedDeps['pick'] = async (d) => {
+    picks.push({ player: d.player, choice: d.choice })
+    return { id: ROUND, player: d.player, choice: d.choice, paymentTx: `${d.player}@1.000000000` }
+  }
+  const all: SeedDeps = {
+    fetch: fakeFetch(),
+    createAccount: create.createAccount,
+    pick,
+    signFor: () => async () => 'hdr',
+    envFile,
+    log: (line) => logs.push(line),
+    rng: () => 0.9,
+    ...over,
+  }
+  return { d: all, logs, create, picks }
+}
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'seed-'))
+  envFile = join(dir, '.env.seed')
+  vi.stubEnv('HEDERA_NETWORK', 'testnet')
+  vi.stubEnv('PAYER_ACCOUNT_ID', '0.0.123456')
+  vi.stubEnv('PAYER_PRIVATE_KEY', 'payer-key')
+  vi.stubEnv('GHOST_ACCOUNT_ID', GHOST)
+  vi.stubEnv('API_URL', 'http://api.test')
+  vi.stubEnv('TEAM_ACCOUNTS', '0.0.111,0.0.222')
+})
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+})
+
+describe('parseSeedArgs', () => {
+  it('uses the defaults N=5, M=3, X=10', () => {
+    expect(parseSeedArgs([])).toEqual({ accounts: 5, picks: 3, fund: 10, allowLarge: false })
+  })
+
+  it('rejects picks above accounts', () => {
+    expect(() => parseSeedArgs(['--accounts', '2', '--picks', '3'])).toThrow('above --accounts 2')
+  })
+
+  it('refuses more than 50 accounts without --allow-large', () => {
+    expect(() => parseSeedArgs(['--accounts', '51'])).toThrow('pass --allow-large')
+    expect(parseSeedArgs(['--accounts', '51', '--allow-large']).accounts).toBe(51)
+  })
+
+  it('rejects an unknown flag and a malformed round id', () => {
+    expect(() => parseSeedArgs(['--mainnet'])).toThrow('Unknown flag --mainnet')
+    expect(() => parseSeedArgs(['--round', 'bad id'])).toThrow('not a valid round id')
+  })
+})
+
+describe('runSeed', () => {
+  it('creates N accounts, funds each with X HBAR and appends every new ID to TEAM_ACCOUNTS', async () => {
+    const { d, logs, create } = deps()
+    await runSeed(['--accounts', '3', '--picks', '0', '--fund-hbar', '7'], d)
+    expect(create.calls).toEqual([
+      { initialHbar: 7, payerId: '0.0.123456' },
+      { initialHbar: 7, payerId: '0.0.123456' },
+      { initialHbar: 7, payerId: '0.0.123456' },
+    ])
+    const team = 'TEAM_ACCOUNTS=0.0.111,0.0.222,0.0.1001,0.0.1002,0.0.1003'
+    expect(logs).toContain(team)
+    expect(readFileSync(envFile, 'utf8')).toContain(`${team}\n`)
+    expect(logs.join('\n')).toContain('3 accounts')
+  })
+
+  it('labels every seeded account line and never prints private keys', async () => {
+    const { d, logs } = deps()
+    await runSeed(['--accounts', '2', '--picks', '1'], d)
+    const seededLines = logs.filter((line) => line.startsWith('# ') && line.includes('0.0.100'))
+    expect(seededLines.length).toBeGreaterThan(0)
+    for (const line of seededLines) expect(line).toContain('seeded test account (team list)')
+    expect(logs.join('\n')).not.toContain('302e-')
+  })
+
+  it('never has an account pick twice in one round', async () => {
+    const { d, picks } = deps()
+    await runSeed(['--accounts', '5', '--picks', '3'], d)
+    const players = picks.map((p) => p.player)
+    expect(players).toHaveLength(3)
+    expect(new Set(players).size).toBe(3)
+  })
+
+  it('takes the round from GET /api/rounds/current unless --round is given', async () => {
+    const seen: string[] = []
+    const fetchFn = (async (url: string) => {
+      seen.push(url)
+      return new Response(JSON.stringify({ id: ROUND }), { status: 200 })
+    }) as typeof fetch
+    const { d, picks } = deps({ fetch: fetchFn })
+    await runSeed(['--accounts', '1', '--picks', '1'], d)
+    expect(seen).toEqual(['http://api.test/api/rounds/current'])
+    expect(picks).toHaveLength(1)
+  })
+
+  it('refuses mainnet and creates no accounts', async () => {
+    vi.stubEnv('HEDERA_NETWORK', 'mainnet')
+    const { d, create } = deps()
+    await expect(runSeed(['--accounts', '2', '--picks', '0'], d)).rejects.toThrow('only runs on testnet')
+    expect(create.calls).toHaveLength(0)
+  })
+
+  it('refuses an existing .env.seed before creating any account', async () => {
+    writeFileSync(envFile, 'SEED_ACCOUNT_1_PRIVATE_KEY=keep-me\n')
+    const { d, create } = deps()
+    await expect(runSeed(['--accounts', '2', '--picks', '0'], d)).rejects.toThrow('EEXIST')
+    expect(create.calls).toHaveLength(0)
+    expect(readFileSync(envFile, 'utf8')).toBe('SEED_ACCOUNT_1_PRIVATE_KEY=keep-me\n')
+  })
+
+  it('keeps the keys and the team line when a pick fails, then exits with an error', async () => {
+    const pick: SeedDeps['pick'] = async () => {
+      throw new Error('paid pick failed: HTTP 409 ENTRY_CLOSED: The entry window closed.')
+    }
+    const { d, logs } = deps({ pick })
+    await expect(runSeed(['--accounts', '2', '--picks', '2'], d)).rejects.toThrow('2 of 2 seeded picks failed')
+    const file = readFileSync(envFile, 'utf8')
+    expect(file).toContain('SEED_ACCOUNT_1_ID=0.0.1001')
+    expect(file).toContain('TEAM_ACCOUNTS=0.0.111,0.0.222,0.0.1001,0.0.1002')
+    expect(logs.join('\n')).toContain('ENTRY_CLOSED')
+  })
+
+  it('does not sign a payment to an address other than GHOST_ACCOUNT_ID', async () => {
+    const seenPayTo: string[] = []
+    const pick: SeedDeps['pick'] = async (d) => {
+      await d.signPayment({ network: 'n', asset: 'HBAR', payTo: '0.0.777', maxAmountRequired: '1' })
+      return { id: ROUND, player: d.player, choice: d.choice, paymentTx: 'x' }
+    }
+    const signFor: SeedDeps['signFor'] = (ghost) => async (req) => {
+      seenPayTo.push(req.payTo)
+      if (req.payTo !== ghost) throw new Error(`refusing to pay ${req.payTo}: not GHOST_ACCOUNT_ID`)
+      return 'hdr'
+    }
+    const { d } = deps({ pick, signFor })
+    await expect(runSeed(['--accounts', '1', '--picks', '1', '--round', ROUND], d)).rejects.toThrow('1 of 1 seeded picks failed')
+    expect(seenPayTo).toEqual(['0.0.777'])
+  })
+})
