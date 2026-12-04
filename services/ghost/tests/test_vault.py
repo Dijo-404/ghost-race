@@ -129,6 +129,7 @@ def test_reserve_refund_is_idempotent_and_completes(vault: Vault) -> None:
 
     vault.complete_refund("f-9", "0.0.77", "0.0.5@1.2")
     vault.complete_refund("f-9", "0.0.77", "0.0.5@9.9")
+    vault.set_refund_ledger("f-9", "0.0.77", 3)
     done = vault.reserve_refund("f-9", "0.0.77", "50000000", "0.0.G@2.0")
     assert done.tx == "0.0.5@1.2"
     assert done.tx_id == "0.0.G@1.0"
@@ -163,16 +164,50 @@ def test_expired_lease_is_taken_over_with_the_original_tx_id(
     assert row.tx is None
 
 
-def test_completed_refund_is_returned_without_a_lease(timed_vault: Vault) -> None:
+def test_paid_refund_without_ledger_stays_held_until_lease_ends(
+    timed_vault: Vault, clock: Clock
+) -> None:
     timed_vault.reserve_refund("r-6", "0.0.9", "10", "0.0.G@1.0")
     timed_vault.complete_refund("r-6", "0.0.9", "0.0.G@1.0")
+    with pytest.raises(RefundHeld):
+        timed_vault.reserve_refund("r-6", "0.0.9", "10", "0.0.G@2.0")
+
+    clock.now += timedelta(seconds=60)
+    row = timed_vault.reserve_refund("r-6", "0.0.9", "10", "0.0.G@3.0")
+    assert (row.tx, row.ledger_seq) == ("0.0.G@1.0", None)
+
+
+def test_completed_refund_is_returned_once_ledger_is_set(timed_vault: Vault) -> None:
+    timed_vault.reserve_refund("r-6", "0.0.9", "10", "0.0.G@1.0")
+    timed_vault.complete_refund("r-6", "0.0.9", "0.0.G@1.0")
+    timed_vault.set_refund_ledger("r-6", "0.0.9", 4)
     row = timed_vault.reserve_refund("r-6", "0.0.9", "10", "0.0.G@2.0")
-    assert row.tx == "0.0.G@1.0"
+    assert (row.tx, row.ledger_seq) == ("0.0.G@1.0", 4)
+
+
+def test_released_refund_retries_at_once_with_the_stored_tx_id(timed_vault: Vault) -> None:
+    timed_vault.reserve_refund("r-11", "0.0.9", "10", "0.0.G@1.0")
+    timed_vault.release_refund("r-11", "0.0.9", "0.0.G@1.0")
+    row = timed_vault.reserve_refund("r-11", "0.0.9", "10", "0.0.G@2.0")
+    assert (row.tx, row.tx_id) == (None, "0.0.G@1.0")
+
+
+def test_release_refund_ignores_other_tx_ids_and_paid_refunds(timed_vault: Vault) -> None:
+    timed_vault.reserve_refund("r-12", "0.0.9", "10", "0.0.G@1.0")
+    timed_vault.release_refund("r-12", "0.0.9", "0.0.G@9.0")
+    with pytest.raises(RefundHeld):
+        timed_vault.reserve_refund("r-12", "0.0.9", "10", "0.0.G@2.0")
+
+    timed_vault.complete_refund("r-12", "0.0.9", "0.0.G@1.0")
+    timed_vault.release_refund("r-12", "0.0.9", "0.0.G@1.0")
+    with pytest.raises(RefundHeld):
+        timed_vault.reserve_refund("r-12", "0.0.9", "10", "0.0.G@3.0")
 
 
 def test_refund_amount_is_immutable_across_retries(vault: Vault) -> None:
     vault.reserve_refund("r-7", "0.0.9", "50", "0.0.G@1.0")
     vault.complete_refund("r-7", "0.0.9", "0.0.G@1.0")
+    vault.set_refund_ledger("r-7", "0.0.9", 5)
     row = vault.reserve_refund("r-7", "0.0.9", "1", "0.0.G@2.0")
     assert row.amount_tinybar == "50"
 
@@ -220,6 +255,7 @@ def test_replace_tx_id_only_while_unpaid_and_matching(timed_vault: Vault, clock:
 def test_replace_tx_id_refuses_a_paid_refund(vault: Vault) -> None:
     vault.reserve_refund("r-10", "0.0.9", "10", "0.0.G@1.0")
     vault.complete_refund("r-10", "0.0.9", "0.0.G@1.0")
+    vault.set_refund_ledger("r-10", "0.0.9", 6)
     assert vault.replace_refund_tx_id("r-10", "0.0.9", "0.0.G@1.0", "0.0.G@2.0") is False
     assert vault.reserve_refund("r-10", "0.0.9", "10", "0.0.G@3.0").tx == "0.0.G@1.0"
 
@@ -249,8 +285,21 @@ def test_swap_result_for_missing_round_is_false(vault: Vault) -> None:
     assert vault.set_swap_result("nope", "0xabc", None) is False
 
 
-def test_init_schema_upgrades_old_refunds_table(tmp_path) -> None:
-    engine = make_engine(f"sqlite:///{tmp_path / 'old.db'}")
+@pytest.fixture(params=["sqlite", "env"])
+def migration_engine(request: pytest.FixtureRequest, tmp_path) -> Iterator[Engine]:
+    if request.param == "env":
+        url = os.environ.get("GHOST_TEST_DATABASE_URL")
+        if not url:
+            pytest.skip("GHOST_TEST_DATABASE_URL not set")
+    else:
+        url = f"sqlite:///{tmp_path / 'migrate.db'}"
+    engine = make_engine(url)
+    metadata.drop_all(engine)
+    yield engine
+    engine.dispose()
+
+
+def _create_old_refunds(engine: Engine, values: str) -> None:
     with engine.begin() as conn:
         conn.execute(
             text(
@@ -261,42 +310,29 @@ def test_init_schema_upgrades_old_refunds_table(tmp_path) -> None:
         )
         conn.execute(
             text(
-                "INSERT INTO refunds (round_id, account, amount_tinybar, tx) "
-                "VALUES ('r-old', '0.0.9', '10', '0.0.5@1.2')"
+                "INSERT INTO refunds (round_id, account, amount_tinybar, tx, ledger_seq) "
+                f"VALUES ({values})"
             )
         )
 
-    init_schema(engine)
-    columns = {col["name"] for col in inspect(engine).get_columns("refunds")}
+
+def test_init_schema_upgrades_old_refunds_table(migration_engine: Engine) -> None:
+    _create_old_refunds(migration_engine, "'r-old', '0.0.9', '10', '0.0.5@1.2', 7")
+
+    init_schema(migration_engine)
+    columns = {col["name"] for col in inspect(migration_engine).get_columns("refunds")}
     assert {"tx_id", "held_until"} <= columns
 
-    vault = Vault(engine)
-    row = vault.reserve_refund("r-old", "0.0.9", "10", "0.0.G@1.0")
+    row = Vault(migration_engine).reserve_refund("r-old", "0.0.9", "10", "0.0.G@1.0")
     assert row.tx == "0.0.5@1.2"
     assert row.tx_id is None
-    engine.dispose()
 
 
-def test_init_schema_adopts_tx_id_for_unpaid_legacy_row(tmp_path) -> None:
-    engine = make_engine(f"sqlite:///{tmp_path / 'legacy.db'}")
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "CREATE TABLE refunds (round_id TEXT NOT NULL, account TEXT NOT NULL, "
-                "amount_tinybar TEXT NOT NULL, tx TEXT, ledger_seq INTEGER, "
-                "PRIMARY KEY (round_id, account))"
-            )
-        )
-        conn.execute(
-            text(
-                "INSERT INTO refunds (round_id, account, amount_tinybar) "
-                "VALUES ('r-legacy', '0.0.9', '10')"
-            )
-        )
+def test_init_schema_adopts_tx_id_for_unpaid_legacy_row(migration_engine: Engine) -> None:
+    _create_old_refunds(migration_engine, "'r-legacy', '0.0.9', '10', NULL, NULL")
 
-    init_schema(engine)
-    init_schema(engine)
-    row = Vault(engine).reserve_refund("r-legacy", "0.0.9", "10", "0.0.G@1.0")
+    init_schema(migration_engine)
+    init_schema(migration_engine)
+    row = Vault(migration_engine).reserve_refund("r-legacy", "0.0.9", "10", "0.0.G@1.0")
     assert row.tx_id == "0.0.G@1.0"
     assert row.amount_tinybar == "10"
-    engine.dispose()

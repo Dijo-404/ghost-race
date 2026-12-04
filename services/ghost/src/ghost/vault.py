@@ -46,6 +46,11 @@ def _stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime(STAMP)
 
 
+def _unfinished() -> ColumnElement[bool]:
+    # A refund is finished only once both its tx and its ledger entry are recorded.
+    return or_(refunds.c.tx.is_(None), refunds.c.ledger_seq.is_(None))
+
+
 class Vault:
     def __init__(
         self,
@@ -138,35 +143,50 @@ class Vault:
                 .on_conflict_do_nothing(index_elements=["round_id", "account"])
                 .returning(refunds.c.round_id)
             )
-            if conn.execute(stmt).first() is None:
-                # Takes over an unpaid row once its lease ends; stored amount and tx_id stay.
-                taken = (
-                    conn.execute(
-                        update(refunds)
-                        .where(
-                            key,
-                            refunds.c.tx.is_(None),
-                            or_(
-                                refunds.c.held_until.is_(None),
-                                refunds.c.held_until <= _stamp(now),
-                            ),
-                        )
-                        .values(
-                            held_until=_stamp(now + self._lease),
-                            tx_id=func.coalesce(refunds.c.tx_id, tx_id),
-                        )
-                    ).rowcount
-                    == 1
-                )
-                if not taken and self._refund_row(conn, key).tx is None:
-                    raise RefundHeld()
-            return self._refund_row(conn, key)
+            taken = conn.execute(stmt).first() is not None or (
+                conn.execute(
+                    update(refunds)
+                    .where(
+                        key,
+                        _unfinished(),
+                        or_(
+                            refunds.c.held_until.is_(None),
+                            refunds.c.held_until <= _stamp(now),
+                        ),
+                    )
+                    .values(
+                        held_until=_stamp(now + self._lease),
+                        tx_id=func.coalesce(refunds.c.tx_id, tx_id),
+                    )
+                ).rowcount
+                == 1
+            )
+            row = self._refund_row(conn, key)
+            if not taken and (row.tx is None or row.ledger_seq is None):
+                raise RefundHeld()
+            return row
 
     def complete_refund(self, round_id: str, account: str, tx: str) -> None:
-        self._refund_set(round_id, account, refunds.c.tx, tx=tx, held_until=None)
+        self._refund_set(round_id, account, refunds.c.tx, tx=tx)
 
     def set_refund_ledger(self, round_id: str, account: str, ledger_seq: int) -> None:
-        self._refund_set(round_id, account, refunds.c.ledger_seq, ledger_seq=ledger_seq)
+        self._refund_set(
+            round_id, account, refunds.c.ledger_seq, ledger_seq=ledger_seq, held_until=None
+        )
+
+    def release_refund(self, round_id: str, account: str, tx_id: str) -> None:
+        stmt = (
+            update(refunds)
+            .where(
+                refunds.c.round_id == round_id,
+                refunds.c.account == account,
+                refunds.c.tx.is_(None),
+                refunds.c.tx_id == tx_id,
+            )
+            .values(held_until=None)
+        )
+        with self._tx() as conn:
+            conn.execute(stmt)
 
     def replace_refund_tx_id(
         self, round_id: str, account: str, old_tx_id: str, new_tx_id: str
