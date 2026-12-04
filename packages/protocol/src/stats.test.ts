@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { FLAT_BAND_BPS } from './constants.js'
+import { outcomeUp } from './score.js'
 import { calibrationBins, computeFortuneRecord, computeRecord, type RoundStat } from './stats.js'
-
-// Local copy of the score.ts rule (move_bps > FLAT_BAND_BPS) until outcomeUp lands in score.ts (#3).
-const outcomeUp = (move: number) => move > FLAT_BAND_BPS
 
 const ok = (ghostDir: 'UP' | 'DOWN' | 'FLAT', ghostCorrect: boolean, brier = 0.25): RoundStat => ({
   status: 'ok',
@@ -67,7 +64,7 @@ describe('calibrationBins', () => {
   })
 
   it('computes upRate as the share of outcomeUp per bin', () => {
-    const samples = [0.42, 0.45, 0.48].map((pUp, i) => ({ pUp, outcomeUp: outcomeUp(i === 0 ? 4 : 0) }))
+    const samples = [0.42, 0.45, 0.48].map((pUp, i) => ({ pUp, outcomeUp: outcomeUp(i === 0 ? 4 : 0) === 1 }))
     const bins = calibrationBins(samples)
     expect(bins[4]).toEqual({ bin: '0.40-0.50', n: 3, upRate: 1 / 3 })
   })
@@ -75,8 +72,8 @@ describe('calibrationBins', () => {
 
 describe('outcomeUp rule', () => {
   it('treats a 2 bps move as not UP and a 4 bps move as UP', () => {
-    expect(outcomeUp(2)).toBe(false)
-    expect(outcomeUp(4)).toBe(true)
+    expect(outcomeUp(2)).toBe(0)
+    expect(outcomeUp(4)).toBe(1)
   })
 })
 
