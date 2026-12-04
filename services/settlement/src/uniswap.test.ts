@@ -179,6 +179,15 @@ describe('quote', () => {
     expect(bodies[1].slippageTolerance).toBe(0.5)
   })
 
+  it('sends permitAmount EXACT only when asked, so the Permit2 permit is limited to the swap', async () => {
+    const { client, calls, t } = build([json(200, quoteOk), json(200, quoteOk)])
+    await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' }))
+    await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH, permitAmount: 'EXACT' }, { priority: 'score' }))
+    const bodies = calls.map((c) => JSON.parse(String((c as { init: RequestInit }).init.body)))
+    expect(bodies[0]).not.toHaveProperty('permitAmount')
+    expect(bodies[1].permitAmount).toBe('EXACT')
+  })
+
   it('returns a quote after two 429s and exactly 3 attempts', async () => {
     const { client, calls, t } = build([json(429), json(429), json(200, quoteOk)])
     const quote = await t.settle(client.quote({ chainId: 1, amountIn: ONE_WETH }, { priority: 'score' }))

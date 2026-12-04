@@ -39,7 +39,7 @@ export type Json = Record<string, unknown>
 
 const QUOTE_SWAPPER = '0x000000000000000000000000000000000000dEaD'
 
-export type QuoteRequest = { chainId: number; amountIn: string; slippageTolerance?: number }
+export type QuoteRequest = { chainId: number; amountIn: string; slippageTolerance?: number; permitAmount?: 'EXACT' }
 
 export type Quote = {
   quoteId: string
@@ -143,7 +143,7 @@ export function createUniswapClient(opts: ClientOptions): UniswapClient {
     })
   }
 
-  async function quote({ chainId, amountIn, slippageTolerance }: QuoteRequest, { priority }: { priority: Priority }): Promise<Quote> {
+  async function quote({ chainId, amountIn, slippageTolerance, permitAmount }: QuoteRequest, { priority }: { priority: Priority }): Promise<Quote> {
     const tokens = tokensFor(chainId)
     if (!AMOUNT.test(amountIn)) throw new Error('amountIn must be a positive integer string')
     const body = {
@@ -158,6 +158,7 @@ export function createUniswapClient(opts: ClientOptions): UniswapClient {
       protocols: ['V2', 'V3', 'V4'],
       routingPreference: 'BEST_PRICE',
       ...(slippageTolerance === undefined ? {} : { slippageTolerance }),
+      ...(permitAmount === undefined ? {} : { permitAmount }),
     }
     const requestedAt = clock().toISOString()
     for (let attempt = 1; ; attempt++) {

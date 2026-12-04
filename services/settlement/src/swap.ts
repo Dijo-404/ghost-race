@@ -246,7 +246,7 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     let quote: Quote
     try {
       quote = await deps.uniswap.quote(
-        { chainId: deps.chainId, amountIn: amountIn.toString(), slippageTolerance: slippageBps / 100 },
+        { chainId: deps.chainId, amountIn: amountIn.toString(), slippageTolerance: slippageBps / 100, permitAmount: 'EXACT' },
         { priority: 'score' },
       )
     } catch (err) {
