@@ -117,12 +117,26 @@ if (child.error || child.status === 2) {
   console.error(child.error ? `ghost.seal not available: ${reason}` : reason)
   process.exit(2)
 }
-for (const line of child.stdout.split('\n').filter((l) => l.startsWith('mismatch '))) failures.push(line)
+const pyLines = child.stdout.split('\n')
+const pyMismatches = pyLines.filter((l) => l.startsWith('mismatch '))
+if (child.status !== 0 && pyMismatches.length === 0) {
+  console.error(child.stderr.trim() || `python checker exited ${child.status}`)
+  process.exit(1)
+}
+const checkedLine = /^checked: (\d+)$/m.exec(child.stdout)
+const checked = checkedLine ? Number(checkedLine[1]) : -1
+if (checked !== jobs.length) {
+  console.error(`python checked ${checked} of ${jobs.length} cases`)
+  process.exit(1)
+}
+failures.push(...pyMismatches)
 
+const pyPassed = new Set(pyLines.filter((l) => l.startsWith('pass ')).map((l) => l.slice(5)))
 const failedNames = new Set(failures.map((f) => /^mismatch (\S+):/.exec(f)?.[1] ?? ''))
+const confirmed = (j: Job) => pyPassed.has(j.name) && !failedNames.has(j.name)
 const vectorCount = doc.vectors.length + doc.negative.length
-const vectorOk = jobs.slice(0, vectorCount).filter((j) => !failedNames.has(j.name)).length
-const genOk = genJobs.filter((j) => !failedNames.has(j.name)).length
+const vectorOk = jobs.slice(0, vectorCount).filter(confirmed).length
+const genOk = genJobs.filter(confirmed).length
 
 for (const f of failures) console.log(f)
 console.log(`seed: ${seed}`)

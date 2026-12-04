@@ -29,14 +29,20 @@ def main() -> int:
 
     tamper = os.environ.get("XLANG_TAMPER") == "1"
     failed = False
+    checked = 0
     for case in json.load(sys.stdin)["cases"]:
         plan = json.loads(case["planJson"])
         salt = case["salt"]
         if tamper:
             salt = ("1" if salt[0] == "0" else "0") + salt[1:]
-        for problem in problems(case, plan, salt):
+        found = problems(case, plan, salt)
+        for problem in found:
             print(f"mismatch {case['name']}: {problem}")
             failed = True
+        if not found:
+            print(f"pass {case['name']}")
+        checked += 1
+    print(f"checked: {checked}")
     return 1 if failed else 0
 
 
