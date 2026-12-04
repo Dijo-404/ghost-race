@@ -96,15 +96,44 @@ describe('checkSwap', () => {
   })
 })
 
+describe('checkSwap with invalid limits or totals', () => {
+  it.each([NaN, -1e6, 'abc' as unknown as number, 1.5, Infinity])('vetoes stored daily total %s', (dailySpentCents) => {
+    expect(checkSwap({ ...BASE, dailySpentCents, sizeUsd: 5 })).toEqual({ allow: false, reason: 'over_daily_cap' })
+  })
+
+  it.each([NaN, -1, Infinity])('vetoes maxDailyUsd %s', (maxDailyUsd) => {
+    expect(checkSwap({ ...BASE, maxDailyUsd, sizeUsd: 5 })).toEqual({ allow: false, reason: 'over_daily_cap' })
+  })
+
+  it.each([NaN, -1, Infinity])('vetoes maxSwapUsd %s', (maxSwapUsd) => {
+    expect(checkSwap({ ...BASE, maxSwapUsd, sizeUsd: 1e6 })).toEqual({ allow: false, reason: 'over_swap_cap' })
+  })
+})
+
 describe('enforceSwap', () => {
-  it('calls onVeto once with the veto and never on allow', () => {
+  it('calls onVeto once with the veto and never on allow', async () => {
     const onVeto = vi.fn()
-    expect(enforceSwap({ ...BASE, roundId: 'r1' }, { onVeto })).toEqual({ allow: true })
+    expect(await enforceSwap({ ...BASE, roundId: 'r1' }, { onVeto })).toEqual({ allow: true })
     expect(onVeto).not.toHaveBeenCalled()
 
-    const result = enforceSwap({ ...BASE, sizeUsd: 6, roundId: 'r2' }, { onVeto })
+    const result = await enforceSwap({ ...BASE, sizeUsd: 6, roundId: 'r2' }, { onVeto })
     expect(result).toEqual({ allow: false, reason: 'over_swap_cap' })
     expect(onVeto).toHaveBeenCalledExactlyOnceWith({ reason: 'over_swap_cap', sizeUsd: 6, roundId: 'r2' })
+  })
+
+  it('resolves only after an async onVeto has finished', async () => {
+    let written = false
+    const onVeto = async () => {
+      await new Promise((done) => setTimeout(done, 10))
+      written = true
+    }
+    await enforceSwap({ ...BASE, sizeUsd: 6, roundId: 'r3' }, { onVeto })
+    expect(written).toBe(true)
+  })
+
+  it('rejects when onVeto rejects', async () => {
+    const onVeto = vi.fn().mockRejectedValue(new Error('hcs down'))
+    await expect(enforceSwap({ ...BASE, sizeUsd: 6, roundId: 'r4' }, { onVeto })).rejects.toThrow('hcs down')
   })
 })
 
@@ -126,6 +155,13 @@ describe('daily spend', () => {
     await addDailySpend(POOL, NOON, 2)
     await expect(addDailySpend(POOL, NOON, sizeUsd)).rejects.toThrow(RangeError)
     expect(await readDailySpend(POOL, NOON)).toBe(200)
+  })
+
+  it.each([NaN, -1e6, 'abc', '100', 1.5])('throws on stored total %s', async (stored) => {
+    kv.set('spend:2026-12-04', stored)
+    await expect(readDailySpend(POOL, NOON)).rejects.toThrow(TypeError)
+    await expect(addDailySpend(POOL, NOON, 1)).rejects.toThrow(TypeError)
+    expect(kv.get('spend:2026-12-04')).toBe(stored)
   })
 })
 

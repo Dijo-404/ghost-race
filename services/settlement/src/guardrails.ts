@@ -32,8 +32,15 @@ export function checkSwap(input: SwapInput): Check {
   if (paused) return veto('paused')
   if (!Number.isFinite(sizeUsd) || sizeUsd <= 0) return veto('invalid_size')
   if (!pair) return veto('token_not_allowed')
-  if (sizeUsd > maxSwapUsd) return veto('over_swap_cap')
-  if (dailySpentCents + sizeCents > Math.round(maxDailyUsd * 100)) return veto('over_daily_cap')
+  // Bad limits or totals fail closed: NaN makes every `>` comparison false.
+  if (!isLimit(maxSwapUsd) || sizeUsd > maxSwapUsd) return veto('over_swap_cap')
+  if (
+    !isCents(dailySpentCents) ||
+    !isLimit(maxDailyUsd) ||
+    dailySpentCents + sizeCents > Math.round(maxDailyUsd * 100)
+  ) {
+    return veto('over_daily_cap')
+  }
   if (!Number.isInteger(maxSlipBps) || maxSlipBps < 0 || maxSlipBps > MAX_SLIP_BPS_CAP) {
     return veto('slippage_too_high')
   }
@@ -44,15 +51,23 @@ function veto(reason: Veto): Check {
   return { allow: false, reason }
 }
 
+function isLimit(value: number): boolean {
+  return Number.isFinite(value) && value >= 0
+}
+
+function isCents(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+}
+
 export type VetoEvent = { reason: Veto; sizeUsd: number; roundId: string }
 
-export function enforceSwap(
+export async function enforceSwap(
   input: SwapInput & { roundId: string },
-  hooks: { onVeto: (event: VetoEvent) => void },
-): Check {
+  hooks: { onVeto: (event: VetoEvent) => void | Promise<void> },
+): Promise<Check> {
   const { roundId, ...swap } = input
   const result = checkSwap(swap)
-  if (!result.allow) hooks.onVeto({ reason: result.reason, sizeUsd: swap.sizeUsd, roundId })
+  if (!result.allow) await hooks.onVeto({ reason: result.reason, sizeUsd: swap.sizeUsd, roundId })
   return result
 }
 
@@ -65,7 +80,10 @@ function gasKey(now: Date): string {
 }
 
 export async function readDailySpend(pool: Pool, now: Date): Promise<number> {
-  return (await getKv<number>(pool, dailyKey(now))) ?? 0
+  const stored = await getKv<unknown>(pool, dailyKey(now))
+  if (stored === null || stored === undefined) return 0
+  if (!isCents(stored)) throw new TypeError(`stored daily spend is not a cent count: ${String(stored)}`)
+  return stored
 }
 
 export async function addDailySpend(pool: Pool, now: Date, sizeUsd: number): Promise<void> {
