@@ -91,6 +91,8 @@ export async function tryLock(pool: Pool): Promise<Lease | null> {
 export function createRounds(deps: RoundDeps) {
   const { kv, ghost, uniswap, hcs, clock, log, chainId } = deps
   const revealing = new Set<RaceId>()
+  // One advance per round at a time; a slow step (commit, quote) must not hold the tick for other rounds.
+  const busy = new Set<RaceId>()
 
   async function patch(id: RaceId, fields: RoundState): Promise<void> {
     const current = (await kv.get<RoundState>(key(id))) ?? {}
@@ -203,20 +205,23 @@ export function createRounds(deps: RoundDeps) {
   }
 
   return {
-    async tick(): Promise<void> {
+    tick(): Promise<void> {
       const now = clock().getTime()
       const ids = new Set<RaceId>()
       // A round stays in scope until its reveal grace ends, so a failing reveal is retried until the results job voids it.
       for (let at = Math.floor((now - ROUND_MS - GRACE_MS) / ROUND_MS) * ROUND_MS; at <= now + SEAL_LEAD_SECONDS * 1000; at += ROUND_MS) {
         if (at + ROUND_MS + GRACE_MS > now) ids.add(roundIdAt(new Date(at)))
       }
-      await Promise.all(
-        [...ids].map((id) =>
-          advance(id).catch((err: unknown) => {
+      for (const id of ids) {
+        if (busy.has(id)) continue
+        busy.add(id)
+        void advance(id)
+          .catch((err: unknown) => {
             log.warn('round step failed', { id, error: errorText(err) })
-          }),
-        ),
-      )
+          })
+          .finally(() => busy.delete(id))
+      }
+      return Promise.resolve()
     },
   }
 }

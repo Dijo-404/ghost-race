@@ -16,6 +16,8 @@ const CLOSE = at('10:10:00')
 
 type Input = { id: string }
 
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
 function harness(
   opts: {
     commit?: (input: Input) => Promise<unknown>
@@ -75,10 +77,11 @@ function harness(
     chainId: 1,
   }
   const rounds = createRounds(deps)
-  // Tick at a wall-clock time; other rounds in the tick window share the loop.
+  // Tick at a wall-clock time; other rounds in the tick window share the loop. Round advances run detached, so flush them.
   const tickAt = async (hms: string) => {
     now = at(hms)
     await rounds.tick()
+    await flush()
   }
   const own = (m: Message) => 'id' in m && m.id === ID
   return {
@@ -351,6 +354,20 @@ describe('failure paths', () => {
     expect(h.results()).toHaveLength(0)
   })
 
+  it('a slow commit for the next round does not delay the current round close quote', async () => {
+    const h = harness({ commit: (input) => (input.id === NEXT ? new Promise(() => {}) : Promise.resolve({})) })
+    await h.tickAt('10:04:00')
+    await h.tickAt('10:05:00')
+    await h.tickAt('10:09:00')
+    await h.tickAt('10:10:00')
+    expect(h.commitCalls(NEXT)).toHaveLength(1)
+    expect(h.quotesFor(ID)).toMatchObject([
+      { phase: 'open' },
+      { phase: 'close', requestedAt: '2026-12-05T10:10:00Z' },
+    ])
+    expect(h.results()).toHaveLength(0)
+  })
+
   it('a slow reveal does not delay the next round open quote, and is not called twice', async () => {
     const h = harness({ reveal: () => new Promise(() => {}) })
     await h.tickAt('10:04:00')
@@ -366,17 +383,13 @@ describe('failure paths', () => {
 })
 
 describe('reveal retries and quote replays', () => {
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
-
   it('keeps retrying a reveal that fails past closeAt plus 5 min, and reveals once it succeeds', async () => {
     let ok = false
     const h = harness({ reveal: async () => (ok ? {} : Promise.reject(new Error('swap down'))) })
     await h.tickAt('10:04:00')
     await h.tickAt('10:05:00')
     await h.tickAt('10:10:00')
-    await settle()
     await h.tickAt('10:15:00')
-    await settle()
     expect(h.revealCalls()).toHaveLength(2)
     ok = true
     await h.tickAt('10:16:00')
