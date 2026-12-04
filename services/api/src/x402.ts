@@ -1,3 +1,4 @@
+import { decodePayment, type Decoded } from '@ghost/pay';
 import type { Config } from './config.js';
 import { ApiError } from './errors.js';
 
@@ -15,7 +16,7 @@ export interface Requirements {
 
 export interface Settled {
   txId: string;
-  payer: string | null;
+  payer: string;
   amountTinybar: string;
 }
 
@@ -133,12 +134,23 @@ export async function settle(
   timeoutMs = 5000,
 ): Promise<Settled> {
   let paymentPayload: unknown;
+  let decoded: Decoded;
   try {
     paymentPayload = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
+    decoded = decodePayment(header);
   } catch {
     throw notSettled();
   }
   if (typeof paymentPayload !== 'object' || paymentPayload === null) throw notSettled();
+  // The facilitator settles whatever the signed transfer says, so it must pay the account and amount we asked for, on our network and fee payer.
+  if (
+    decoded.payee !== requirements.payTo ||
+    decoded.amountTinybar !== requirements.amount ||
+    decoded.network !== requirements.network ||
+    decoded.feePayer !== requirements.extra.feePayer
+  ) {
+    throw notSettled();
+  }
 
   const body = (await call(
     fetchFn,
@@ -148,7 +160,7 @@ export async function settle(
       body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements: requirements }),
     },
     timeoutMs,
-  )) as { success?: unknown; transaction?: unknown; transactionId?: unknown; payer?: unknown; network?: unknown };
+  )) as { success?: unknown; transaction?: unknown; transactionId?: unknown; network?: unknown };
   if (body?.success !== true) throw notSettled();
   // The facilitator has taken the money from here on, so no branch may answer with a retry hint.
   const txId = body.transaction ?? body.transactionId;
@@ -161,7 +173,6 @@ export async function settle(
       'Do not retry: the payer was charged. The operator must match the settled_unreadable log entry.',
     );
   }
-  // The facilitator reports the fee payer as payer, which is never the account that paid.
-  const payer = typeof body.payer === 'string' && ACCOUNT.test(body.payer) && body.payer !== requirements.extra.feePayer ? body.payer : null;
-  return { txId, payer, amountTinybar: requirements.amount };
+  // The reply's payer is the fee payer under the scheme spec, so the player is the debit in the signed transfer.
+  return { txId, payer: decoded.payer, amountTinybar: requirements.amount };
 }

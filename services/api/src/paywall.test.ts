@@ -1,16 +1,24 @@
 import express from 'express';
 import request from 'supertest';
+import { PrivateKey } from '@hashgraph/sdk';
+import { payerSigner } from '@ghost/pay';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config.js';
 import type { Ctx } from './ctx.js';
 import { errorHandler, ApiError } from './errors.js';
 import { paywall } from './paywall.js';
-import { encodeHeader, NETWORK, parseX402Enabled, paymentRequirements, settle } from './x402.js';
+import { NETWORK, parseX402Enabled, paymentRequirements, settle } from './x402.js';
 
 const config = loadConfig({});
 const ID_RE = /^free-[0-9a-f-]{36}$/;
 const FEE = '0.0.7162784';
-const PAY = encodeHeader({ x402Version: 2, accepted: {}, payload: { transaction: 'AAAA' } });
+const PAYER = '0.0.123456';
+// The payer's signed transfer for the entry requirements, as a client sends it in PAYMENT-SIGNATURE.
+const PAY = await payerSigner({ payer: PAYER, key: PrivateKey.generateECDSA().toStringDer() })({
+  ...paymentRequirements('entry', config, FEE),
+  x402Version: 2,
+  resource: { url: 'http://api.test/api/route' },
+});
 const SUPPORTED = { kinds: [{ x402Version: 2, scheme: 'exact', network: NETWORK, extra: { feePayer: FEE } }] };
 const TX = (n: number) => `0.0.5@1764929110.${String(n).padStart(9, '0')}`;
 
@@ -162,7 +170,7 @@ describe('paywall x402 mode', () => {
     const body = JSON.parse(String(init.body));
     expect(body).toEqual({
       x402Version: 2,
-      paymentPayload: { x402Version: 2, accepted: {}, payload: { transaction: 'AAAA' } },
+      paymentPayload: JSON.parse(Buffer.from(PAY, 'base64').toString()),
       paymentRequirements: expect.objectContaining({ amount: config.ENTRY_FEE_TINYBAR, asset: '0.0.0', extra: { feePayer: FEE } }),
     });
   });
@@ -255,7 +263,7 @@ describe('paywall x402 mode', () => {
     expect(res.body.payment).toBeUndefined();
   });
 
-  it('records the payer as null when the facilitator names the fee payer', async () => {
+  it('attributes the payment to the signed debit account when the facilitator names the fee payer', async () => {
     vi.stubEnv('X402_ENABLED', 'true');
     const tx = nextTx();
     const app = appWith(
@@ -264,7 +272,24 @@ describe('paywall x402 mode', () => {
     );
     const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(res.status).toBe(200);
-    expect(res.body.payment).toEqual({ id: tx, payer: null, amountTinybar: config.ENTRY_FEE_TINYBAR, mode: 'x402' });
+    expect(res.body.payment).toEqual({ id: tx, payer: PAYER, amountTinybar: config.ENTRY_FEE_TINYBAR, mode: 'x402' });
+  });
+
+  it('answers 402 and never reaches settle for a payment that pays another account', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const fetchFn = facilitator(settledReply(nextTx()));
+    const otherPayee = await payerSigner({ payer: PAYER, key: PrivateKey.generateECDSA().toStringDer() })({
+      ...paymentRequirements('entry', config, FEE),
+      payTo: '0.0.777',
+      x402Version: 2,
+      resource: { url: 'http://api.test/api/route' },
+    });
+    const app = appWith('entry', fetchFn as unknown as typeof fetch);
+    const res = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', otherPayee);
+    expect(res.status).toBe(402);
+    expect(res.body.error.code).toBe('PAYMENT_NOT_SETTLED');
+    expect(res.body.payment).toBeUndefined();
+    expect(settleCalls(fetchFn)).toHaveLength(0);
   });
 
   it('gives up after 5 s when the facilitator is silent', async () => {

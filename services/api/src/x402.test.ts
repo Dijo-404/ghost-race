@@ -1,3 +1,5 @@
+import { AccountId, Hbar, PrivateKey, TransactionId, TransferTransaction } from '@hashgraph/sdk';
+import { payerSigner, type PaymentRequirements } from '@ghost/pay';
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config.js';
 import { ApiError } from './errors.js';
@@ -5,11 +7,32 @@ import { encodeHeader, feePayer, NETWORK, paymentRequirements, settle } from './
 
 const config = loadConfig({});
 const FEE = '0.0.7162784';
+const PAYER = '0.0.123456';
 const TX = '0.0.5@1764929110.000000001';
-const PAY = encodeHeader({ x402Version: 2, accepted: {}, payload: { transaction: 'AAAA' } });
+const KEY = PrivateKey.generateECDSA();
+const RESOURCE = { url: 'http://api.test/api/route' };
 
 const json = (body: unknown, status = 200) => vi.fn(async () => Response.json(body, { status }));
 const reqs = () => paymentRequirements('entry', config, FEE);
+
+// The header a client sends: the payer signs a transfer for the requirements, the fee payer has not signed yet.
+const signedPay = (over: Partial<PaymentRequirements> = {}) =>
+  payerSigner({ payer: PAYER, key: KEY.toStringDer() })({ ...reqs(), x402Version: 2, resource: RESOURCE, ...over } as PaymentRequirements);
+
+// A transfer where the fee payer itself is the debited account. The signer refuses to build one, so it is built by hand.
+async function feePayerPaid(): Promise<string> {
+  const tx = new TransferTransaction()
+    .setTransactionId(TransactionId.generate(AccountId.fromString(FEE)))
+    .addHbarTransfer(FEE, Hbar.fromTinybars(-Number(config.ENTRY_FEE_TINYBAR)))
+    .addHbarTransfer(config.GHOST_ACCOUNT_ID, Hbar.fromTinybars(Number(config.ENTRY_FEE_TINYBAR)))
+    .setNodeAccountIds([AccountId.fromString('0.0.3')])
+    .freeze();
+  await tx.sign(KEY);
+  const transaction = Buffer.from(tx.toBytes()).toString('base64');
+  return encodeHeader({ x402Version: 2, accepted: { network: NETWORK }, payload: { transaction } });
+}
+
+const PAY = await signedPay();
 
 describe('feePayer', () => {
   it('reads the hedera:testnet fee payer from GET /supported', async () => {
@@ -36,15 +59,15 @@ describe('feePayer', () => {
 });
 
 describe('settle', () => {
-  it('posts the v2 body with the decoded payload and requirements', async () => {
-    const fetchFn = json({ success: true, transaction: TX, network: NETWORK, payer: '0.0.123456' });
+  it('posts the v2 body with the signed payload and requirements', async () => {
+    const fetchFn = json({ success: true, transaction: TX, network: NETWORK, payer: FEE });
     const paid = await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs());
-    expect(paid).toEqual({ txId: TX, payer: '0.0.123456', amountTinybar: config.ENTRY_FEE_TINYBAR });
+    expect(paid).toEqual({ txId: TX, payer: PAYER, amountTinybar: config.ENTRY_FEE_TINYBAR });
     const [url, init] = fetchFn.mock.calls[0] as unknown as [URL, RequestInit];
     expect(String(url)).toBe('https://fac.test/settle');
     expect(JSON.parse(String(init.body))).toEqual({
       x402Version: 2,
-      paymentPayload: { x402Version: 2, accepted: {}, payload: { transaction: 'AAAA' } },
+      paymentPayload: JSON.parse(Buffer.from(PAY, 'base64').toString()),
       paymentRequirements: reqs(),
     });
   });
@@ -52,9 +75,35 @@ describe('settle', () => {
   it.each([
     ['not base64 JSON', 'not json!'],
     ['a JSON scalar', encodeHeader(5)],
+    ['a payload with no transaction', encodeHeader({ x402Version: 2, accepted: { network: NETWORK }, payload: {} })],
+    ['a payload with bytes that are not a transaction', encodeHeader({ x402Version: 2, accepted: { network: NETWORK }, payload: { transaction: 'AAAA' } })],
   ])('refuses %s with 402 and never calls the facilitator', async (_label, header) => {
     const fetchFn = json({ success: true, transaction: TX });
     await expect(settle(fetchFn as unknown as typeof fetch, 'https://fac.test', header, reqs())).rejects.toMatchObject({
+      status: 402,
+      code: 'PAYMENT_NOT_SETTLED',
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a different payee', { payTo: '0.0.777' }],
+    ['a different amount', { amount: '1' }],
+    ['a different network', { network: 'eip155:80002' }],
+    ['a different fee payer', { extra: { feePayer: '0.0.9' } }],
+  ])('refuses a payment with %s with 402 and never calls the facilitator', async (_label, over) => {
+    const fetchFn = json({ success: true, transaction: TX, network: NETWORK });
+    const header = await signedPay(over);
+    await expect(settle(fetchFn as unknown as typeof fetch, 'https://fac.test', header, reqs())).rejects.toMatchObject({
+      status: 402,
+      code: 'PAYMENT_NOT_SETTLED',
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('never attributes a payment to the fee payer, and refuses one that debits it', async () => {
+    const fetchFn = json({ success: true, transaction: TX, network: NETWORK });
+    await expect(settle(fetchFn as unknown as typeof fetch, 'https://fac.test', await feePayerPaid(), reqs())).rejects.toMatchObject({
       status: 402,
       code: 'PAYMENT_NOT_SETTLED',
     });
@@ -66,17 +115,13 @@ describe('settle', () => {
     expect(await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).toMatchObject({ txId: TX });
   });
 
-  it('records no payer when the facilitator reports the fee payer, which is not the account that paid', async () => {
-    const fetchFn = json({ success: true, transaction: TX, network: NETWORK, payer: FEE });
-    expect(await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).toMatchObject({ payer: null });
-  });
-
   it.each([
+    ['the fee payer', FEE],
     ['a payer that is not an account id', 'facilitator'],
     ['a missing payer', undefined],
-  ])('records no payer for %s', async (_label, payer) => {
+  ])('attributes the debit in the signed transfer when the facilitator reports %s', async (_label, payer) => {
     const fetchFn = json({ success: true, transaction: TX, network: NETWORK, payer });
-    expect(await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).toMatchObject({ payer: null });
+    expect(await settle(fetchFn as unknown as typeof fetch, 'https://fac.test', PAY, reqs())).toMatchObject({ payer: PAYER });
   });
 
   it('answers 500 with a do-not-retry hint when settled reply names another network', async () => {

@@ -1,11 +1,14 @@
 import express from 'express';
 import request from 'supertest';
+import { PrivateKey } from '@hashgraph/sdk';
+import { payerSigner, type PaymentRequirements } from '@ghost/pay';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from './app.js';
-import { loadConfig } from './config.js';
+import { loadConfig, type Config } from './config.js';
 import type { Ctx } from './ctx.js';
 import { ApiError, errorHandler } from './errors.js';
-import { demopayRouter, type Pay } from './routes/demopay.js';
+import { demopayRouter, livePay, type Pay } from './routes/demopay.js';
+import { NETWORK } from './x402.js';
 
 const PAYER = '0.0.777';
 const TX = '0.0.9@1764929110.000000000';
@@ -44,13 +47,21 @@ function fakeDb(round: typeof ROUND | null = ROUND) {
 }
 
 function appWith(
-  opts: { env?: Record<string, string>; pay?: Pay; now?: Date; clock?: () => Date; round?: typeof ROUND | null } = {},
+  opts: {
+    env?: Record<string, string>;
+    config?: Config;
+    pay?: Pay;
+    now?: Date;
+    clock?: () => Date;
+    round?: typeof ROUND | null;
+    fetch?: typeof fetch;
+  } = {},
 ) {
   const db = fakeDb(opts.round === undefined ? ROUND : opts.round);
   const ctx: Ctx = {
-    config: loadConfig(opts.env ?? enabledEnv),
+    config: opts.config ?? loadConfig(opts.env ?? enabledEnv),
     pool: db.pool,
-    fetch: (() => Promise.reject(new Error('no network'))) as typeof fetch,
+    fetch: opts.fetch ?? ((() => Promise.reject(new Error('no network'))) as typeof fetch),
   };
   const pay: Pay = opts.pay ?? vi.fn(async () => ({ settled: true, paymentTx: TX }));
   const now = opts.now ?? new Date(ROUND.opens_at.getTime() + 10_000);
@@ -215,7 +226,7 @@ describe('POST /api/demo/pick', () => {
     const res = await post(app, { choice: 'DOWN' });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ pick: { id: ROUND.id, player: PAYER, choice: 'DOWN', paymentTx: TX } });
-    expect(pay).toHaveBeenCalledWith(expect.anything(), '50000000', PAYER);
+    expect(pay).toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/\/api\/demo\/pick$/));
     expect(db.inserts).toHaveLength(1);
     const [roundId, player, choice, tx, paidAt] = db.inserts[0] as string[];
     expect(roundId).toBe(ROUND.id);
@@ -310,5 +321,82 @@ describe('loadConfig demo payer', () => {
 
   it('accepts a complete enabled payer', () => {
     expect(loadConfig(base).PAYER_ACCOUNT_ID).toBe(PAYER);
+  });
+});
+
+const FEE = '0.0.7162784';
+const SIGNER_KEY = PrivateKey.generateECDSA().toStringDer();
+
+// Answers /supported with the fee payer and /settle with a settled reply. Records each settle body.
+function facilitatorFake() {
+  const bodies: { paymentRequirements: Record<string, unknown>; paymentPayload: unknown }[] = [];
+  const fetchFn = vi.fn(async (input: URL | string, init?: RequestInit) => {
+    if (String(input).endsWith('/supported')) {
+      return Response.json({ kinds: [{ scheme: 'exact', network: NETWORK, extra: { feePayer: FEE } }] });
+    }
+    bodies.push(JSON.parse(String(init?.body)));
+    return Response.json({ success: true, transaction: TX, network: NETWORK, payer: FEE });
+  });
+  return { fetch: fetchFn as unknown as typeof fetch, bodies };
+}
+
+// Stands in for the server payer: signs the requirements it is given, with a throwaway key.
+function fakeSigner(over: Partial<PaymentRequirements> = {}) {
+  const sign = payerSigner({ payer: '0.0.555', key: SIGNER_KEY });
+  return vi.fn(async (req: PaymentRequirements) => sign({ ...req, ...over }));
+}
+
+describe('POST /api/demo/pick through the live pay path', () => {
+  it('signs for the entry fee, settles through the facilitator and records the pick for the payer', async () => {
+    const fac = facilitatorFake();
+    const signer = fakeSigner();
+    const { app, db } = appWith({ pay: livePay(() => signer), fetch: fac.fetch });
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ pick: { id: ROUND.id, player: PAYER, choice: 'UP', paymentTx: TX } });
+    expect(signer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payTo: loadConfig(enabledEnv).GHOST_ACCOUNT_ID,
+        amount: loadConfig(enabledEnv).ENTRY_FEE_TINYBAR,
+        x402Version: 2,
+        resource: { url: expect.stringMatching(/\/api\/demo\/pick$/) },
+      }),
+    );
+    expect(fac.bodies).toHaveLength(1);
+    expect(fac.bodies[0]?.paymentRequirements).toMatchObject({ payTo: loadConfig(enabledEnv).GHOST_ACCOUNT_ID, extra: { feePayer: FEE } });
+    expect(db.inserts).toHaveLength(1);
+  });
+
+  it('answers 402 PAYMENT_NOT_SETTLED without calling settle when the signed transfer pays another account', async () => {
+    const fac = facilitatorFake();
+    const { app, db } = appWith({ pay: livePay(() => fakeSigner({ payTo: '0.0.777' })), fetch: fac.fetch });
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(402);
+    expect(res.body.error.code).toBe('PAYMENT_NOT_SETTLED');
+    expect(fac.bodies).toEqual([]);
+    expect(db.inserts).toEqual([]);
+  });
+
+  it('answers 503 and takes no payment when the payer key is not configured', async () => {
+    const config = { ...loadConfig(enabledEnv), PAYER_PRIVATE_KEY: '' };
+    const pay = vi.fn(async () => ({ settled: true, paymentTx: TX }));
+    const { app, db } = appWith({ config, pay });
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+    expect(pay).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 and records nothing when the payer key is raw hex, which the signer refuses', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fac = facilitatorFake();
+    const config = loadConfig({ ...enabledEnv, PAYER_PRIVATE_KEY: 'ab'.repeat(32) });
+    const { app, db } = appWith({ config, pay: livePay(), fetch: fac.fetch });
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+    expect(fac.bodies).toEqual([]);
+    expect(db.inserts).toEqual([]);
   });
 });

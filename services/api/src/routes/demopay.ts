@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { ENTRY_WINDOW_SECONDS } from '@ghost/protocol/constants';
+import { payerSigner, type Signer } from '@ghost/pay';
 import { insertPick, PaymentReplayedError } from '@ghost/store/picks';
 import { ctxOf, type Ctx } from '../ctx.js';
 import { ApiError } from '../errors.js';
+import { feePayer, paymentRequirements, settle } from '../x402.js';
 import { isVoid, voidError } from './pick.js';
 
 export interface PayResult {
@@ -10,15 +12,24 @@ export interface PayResult {
   paymentTx: string | null;
 }
 
-export type Pay = (ctx: Ctx, amountTinybar: string, payer: string) => Promise<PayResult>;
+export type Pay = (ctx: Ctx, resourceUrl: string) => Promise<PayResult>;
 
 const TX_ID = /^0\.0\.\d+@\d+\.\d{9}$/;
 const WINDOW_MS = ENTRY_WINDOW_SECONDS * 1000;
 
-// shortcut: payEntry from #31 is not in x402.ts yet, so the demo route refuses to pay until it is wired
-const unwired: Pay = async () => {
-  throw new Error('payEntry is not wired: #31 has not landed');
-};
+const signerFor = (ctx: Ctx): Signer =>
+  payerSigner({ payer: ctx.config.PAYER_ACCOUNT_ID, key: ctx.config.PAYER_PRIVATE_KEY });
+
+// Signs the server payer's transfer for the entry fee and settles it through the facilitator, as a player's payment is.
+export function livePay(signer: (ctx: Ctx) => Signer = signerFor): Pay {
+  return async (ctx, resourceUrl) => {
+    const cfg = ctx.config;
+    const requirements = paymentRequirements('entry', cfg, await feePayer(ctx.fetch, cfg.FACILITATOR_URL));
+    const header = await signer(ctx)({ ...requirements, x402Version: 2, resource: { url: resourceUrl } });
+    const settled = await settle(ctx.fetch, cfg.FACILITATOR_URL, header, requirements);
+    return { settled: true, paymentTx: settled.txId };
+  };
+}
 
 // shortcut: serialises demo entries within one API process, so the one-pick check and the payment cannot interleave; a second API instance needs a unique index on picks (round_id, player_account)
 let queue: Promise<unknown> = Promise.resolve();
@@ -49,7 +60,13 @@ interface Deps {
   clock: () => Date;
 }
 
-async function enter(ctx: Ctx, deps: Deps, choice: 'UP' | 'DOWN', payer: string): Promise<{ roundId: string; paymentTx: string }> {
+async function enter(
+  ctx: Ctx,
+  deps: Deps,
+  choice: 'UP' | 'DOWN',
+  payer: string,
+  resourceUrl: string,
+): Promise<{ roundId: string; paymentTx: string }> {
   const now = deps.clock();
   const { rows } = await ctx.pool().query<{ id: string; opens_at: Date | string; void_reason: string | null }>(
     'select id, opens_at, void_reason from rounds where opens_at <= $1 order by opens_at desc limit 1',
@@ -76,7 +93,7 @@ async function enter(ctx: Ctx, deps: Deps, choice: 'UP' | 'DOWN', payer: string)
 
   let paid: PayResult;
   try {
-    paid = await deps.pay(ctx, ctx.config.ENTRY_FEE_TINYBAR, payer);
+    paid = await deps.pay(ctx, resourceUrl);
   } catch (err) {
     if (err instanceof ApiError) throw err;
     console.error(JSON.stringify({ event: 'demo_pay_failed', error: err instanceof Error ? err.message : String(err) }));
@@ -124,7 +141,7 @@ async function enter(ctx: Ctx, deps: Deps, choice: 'UP' | 'DOWN', payer: string)
 }
 
 export function demopayRouter(opts: { pay?: Pay; clock?: () => Date } = {}): Router {
-  const deps: Deps = { pay: opts.pay ?? unwired, clock: opts.clock ?? (() => new Date()) };
+  const deps: Deps = { pay: opts.pay ?? livePay(), clock: opts.clock ?? (() => new Date()) };
   const router = Router();
 
   router.post('/demo/pick', async (req, res, next) => {
@@ -132,6 +149,14 @@ export function demopayRouter(opts: { pay?: Pay; clock?: () => Date } = {}): Rou
     if (!ctx.config.DEMO_PAYER_ENABLED) {
       next();
       return;
+    }
+    if (ctx.config.PAYER_ACCOUNT_ID === '' || ctx.config.PAYER_PRIVATE_KEY === '') {
+      throw new ApiError(
+        503,
+        'UPSTREAM_UNAVAILABLE',
+        'The demo payer is not configured.',
+        'Set PAYER_ACCOUNT_ID and PAYER_PRIVATE_KEY on the API, then restart it.',
+      );
     }
 
     const body = (req.body ?? {}) as { choice?: unknown; player?: unknown };
@@ -149,7 +174,9 @@ export function demopayRouter(opts: { pay?: Pay; clock?: () => Date } = {}): Rou
     }
 
     const choice = body.choice;
-    const { roundId, paymentTx } = await serial(() => enter(ctx, deps, choice, payer));
+    const url = new URL(req.originalUrl, `${req.protocol}://${req.get('host')}`);
+    url.search = '';
+    const { roundId, paymentTx } = await serial(() => enter(ctx, deps, choice, payer, url.href));
     res.json({ pick: { id: roundId, player: payer, choice, paymentTx } });
   });
 
