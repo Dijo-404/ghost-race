@@ -1,0 +1,148 @@
+import express, { type RequestHandler } from 'express';
+import request from 'supertest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { upsertRound } from '@ghost/store/rounds';
+import { startTestDb, type TestDb } from '@ghost/store/testing';
+import { loadConfig } from './config.js';
+import type { Ctx } from './ctx.js';
+import { errorHandler } from './errors.js';
+import { pickRouter } from './routes/pick.js';
+
+const ID = 'r-2026-12-05T10:05Z';
+const OPEN = new Date('2026-12-05T10:05:00Z');
+const PAYMENT = '0.0.1@1764929110.000000000';
+
+let db: TestDb;
+let now: Date;
+let calls: number;
+let paywall: RequestHandler;
+
+beforeAll(async () => {
+  db = await startTestDb();
+});
+
+afterAll(async () => {
+  await db.close();
+});
+
+beforeEach(async () => {
+  await db.pool.query('truncate rounds, picks');
+  await upsertRound(db.pool, { id: ID, opens_at: OPEN, closes_at: new Date(OPEN.getTime() + 300_000) });
+  now = new Date(OPEN.getTime() + 10_000);
+  calls = 0;
+  paywall = (_req, res, next) => {
+    calls += 1;
+    res.locals.payment = { id: PAYMENT, payer: '0.0.123456', amountTinybar: '50000000', mode: 'x402' };
+    next();
+  };
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+function appWith(pay: RequestHandler = paywall) {
+  const ctx: Ctx = { config: loadConfig({}), pool: () => db.pool, fetch: (() => Promise.reject(new Error('no network'))) as typeof fetch };
+  const app = express();
+  app.use(express.json());
+  app.locals.ctx = ctx;
+  app.use('/api', pickRouter(pay, { clock: () => now }));
+  app.use(errorHandler);
+  return app;
+}
+
+const post = (round: string, body: Record<string, unknown>) => request(appWith()).post(`/api/rounds/${round}/pick`).send(body);
+
+async function rows() {
+  const { rows } = await db.pool.query<{ payment_tx: string; hcs_seq: string | null; outcome: string | null }>(
+    'select payment_tx, hcs_seq, outcome from picks order by id',
+  );
+  return rows;
+}
+
+describe('POST /rounds/:id/pick', () => {
+  it('rejects a choice other than UP or DOWN before the paywall', async () => {
+    const res = await post(ID, { choice: 'left', player: '0.0.123456' });
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('INVALID_CHOICE');
+    expect(calls).toBe(0);
+  });
+
+  it('rejects a malformed player before the paywall', async () => {
+    const res = await post(ID, { choice: 'UP', player: 'alice' });
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('INVALID_PLAYER');
+    expect(calls).toBe(0);
+  });
+
+  it('returns 404 for an unknown round before the paywall', async () => {
+    const res = await post('r-2026-12-05T11:00Z', { choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(404);
+    expect(res.body.error.code).toBe('ROUND_NOT_FOUND');
+    expect(calls).toBe(0);
+  });
+
+  it('closes 61 s after opening without taking payment', async () => {
+    now = new Date(OPEN.getTime() + 61_000);
+    const res = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(res.body.error.message).toBe('The entry window closed 1 s ago.');
+    expect(calls).toBe(0);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('refuses before the round opens without taking payment', async () => {
+    now = new Date(OPEN.getTime() - 5_000);
+    const res = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(res.body.error.message).toBe('The entry window opens in 5 s.');
+    expect(calls).toBe(0);
+  });
+
+  it('saves a late payment as one row for settlement and logs it', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const late: RequestHandler = (req, res, next) => {
+      now = new Date(OPEN.getTime() + 62_000);
+      paywall(req, res, next);
+    };
+    const res = await request(appWith(late)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(res.body.error.hint).toBe('Payment received after the window closed. A refund is requested.');
+    expect(await rows()).toEqual([{ payment_tx: PAYMENT, hcs_seq: null, outcome: null }]);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'late_payment', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456' }),
+    );
+  });
+
+  it('returns 409 PAYMENT_REPLAYED for a late payment already used', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await post(ID, { choice: 'UP', player: '0.0.123456' });
+    const late: RequestHandler = (req, res, next) => {
+      now = new Date(OPEN.getTime() + 62_000);
+      paywall(req, res, next);
+    };
+    const res = await request(appWith(late)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('PAYMENT_REPLAYED');
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it('saves a pending pick inside the window', async () => {
+    const res = await post(ID, { choice: 'DOWN', player: '0.0.123456' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ pick: { id: ID, player: '0.0.123456', choice: 'DOWN', paymentTx: PAYMENT } });
+    expect(await rows()).toEqual([{ payment_tx: PAYMENT, hcs_seq: null, outcome: null }]);
+  });
+
+  it('returns 409 PAYMENT_REPLAYED when the same payment is sent twice', async () => {
+    const first = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(first.status).toBe(200);
+    const second = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('PAYMENT_REPLAYED');
+    expect(await rows()).toHaveLength(1);
+  });
+});
