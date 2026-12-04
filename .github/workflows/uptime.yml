@@ -16,8 +16,6 @@ jobs:
   watch:
     runs-on: ubuntu-latest
     env:
-      GHOST_URL: ${{ vars.GHOST_URL }}
-      SETTLEMENT_URL: ${{ vars.SETTLEMENT_URL }}
       API_URL: ${{ vars.API_URL }}
       TOPIC_COMMITS: ${{ vars.TOPIC_COMMITS }}
       MIRROR_NODE_URL: ${{ vars.MIRROR_NODE_URL }}

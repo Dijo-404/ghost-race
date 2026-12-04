@@ -50,8 +50,8 @@ async function health(
     } catch {
       return { name, ok: false, detail: `not JSON: ${shown}` }
     }
-    if (!isObject(body) || body.ok !== true) return { name, ok: false, detail: `ok is not true: ${shown}` }
-    const why = problem(body)
+    if (!isObject(body)) return { name, ok: false, detail: `not an object: ${shown}` }
+    const why = problem(body) ?? (body.ok !== true ? 'ok is not true' : undefined)
     return why === undefined ? { name, ok: true, detail: `HTTP 200 ${shown}` } : { name, ok: false, detail: `${why}: ${shown}` }
   } catch (err) {
     return { name, ok: false, detail: `${url} failed: ${String(err)}` }
@@ -98,11 +98,9 @@ export async function runWatch(over: Partial<WatchDeps> = {}): Promise<number> {
     return 0
   }
 
-  let cfg: { ghost: string; settlement: string; api: string; topic: string; mirror: string }
+  let cfg: { api: string; topic: string; mirror: string }
   try {
     cfg = {
-      ghost: required(deps.env, 'GHOST_URL'),
-      settlement: required(deps.env, 'SETTLEMENT_URL'),
       api: deps.env.API_URL || 'http://localhost:8003',
       topic: required(deps.env, 'TOPIC_COMMITS'),
       mirror: required(deps.env, 'MIRROR_NODE_URL'),
@@ -113,13 +111,10 @@ export async function runWatch(over: Partial<WatchDeps> = {}): Promise<number> {
   }
 
   const results: Result[] = [
-    await health(deps, 'ghost', `${cfg.ghost}/health`, (b) => {
-      if (b.paused === true) return 'ghost paused'
-      if (b.paused !== false) return 'paused is not a boolean'
-      return undefined
+    await health(deps, 'api', `${cfg.api}/api/health`, (b) => {
+      const down = (['ghost', 'settlement'] as const).filter((k) => b[k] !== true)
+      return down.length === 0 ? undefined : `${down.join(' and ')} not up`
     }),
-    await health(deps, 'settlement', `${cfg.settlement}/health`),
-    await health(deps, 'api', `${cfg.api}/api/health`),
     await freshness(deps, cfg.mirror, cfg.topic),
   ]
 
