@@ -1,22 +1,24 @@
+import threading
 from collections.abc import Iterator
-from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from hiero_sdk_python import PrivateKey, ResponseCode, TransferTransaction
+from sqlalchemy import select
 
 from ghost.app import create_app
 from ghost.config import Settings, get_settings
-from ghost.db import init_schema, make_engine
+from ghost.db import init_schema, make_engine, refunds
 from ghost.hcs import FakeHcs, get_publisher
 from ghost.refunds import (
     HederaTransferer,
-    RefundHeld,
-    RefundRow,
+    get_clock,
     get_transferer,
     refund_cap,
+    tx_expired,
     tx_id_dashed,
 )
 from ghost.routes.refunds import get_mirror_http
@@ -31,47 +33,43 @@ ENTRY_FEE = "50000000"
 FORTUNE_FEE = "100000000"
 LEDGER_TOPIC = "0.0.7"
 MIRROR = "https://mirror.test"
-FIRST_TX = "0.0.G@1764929501.000000000"
+START = 1764929501
+FIRST_TX = f"0.0.G@{START}.000000000"
+HELD_TX = "0.0.G@1764929400.000000000"
 
 
-class FakeVault:
-    # Stand-in for the refund reservation of #10: stores tx_id and raises while a row is held.
+def tx_at(seconds: int, nanos: int) -> str:
+    return f"0.0.G@{seconds}.{nanos:09d}"
+
+
+class Clock:
     def __init__(self) -> None:
-        self.rows: dict[tuple[str, str], RefundRow] = {}
-        self.hold = False
+        self.seconds = START
 
-    def reserve_refund(self, round_id: str, account: str, amount: str, tx_id: str) -> RefundRow:
-        if self.hold:
-            raise RefundHeld()
-        return self.rows.setdefault(
-            (round_id, account), RefundRow(round_id, account, amount, tx_id)
-        )
-
-    def complete_refund(self, round_id: str, account: str, tx: str) -> None:
-        row = self.rows[(round_id, account)]
-        if row.tx is None:
-            self.rows[(round_id, account)] = replace(row, tx=tx)
-
-    def set_refund_ledger(self, round_id: str, account: str, ledger_seq: int) -> None:
-        row = self.rows[(round_id, account)]
-        if row.ledger_seq is None:
-            self.rows[(round_id, account)] = replace(row, ledger_seq=ledger_seq)
+    def __call__(self) -> datetime:
+        return datetime.fromtimestamp(self.seconds, UTC)
 
 
 class FakeTransferer:
-    def __init__(self) -> None:
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
         self.attempts: list[tuple[str, int, str]] = []
         self.sends: list[tuple[str, int, str]] = []
         self.minted = 0
         self.fail_next = False
         self.fail_status: str | None = None
+        self.gate: threading.Event | None = None
+        self.entered = threading.Event()
 
     def new_tx_id(self) -> str:
         self.minted += 1
-        return f"0.0.G@{1764929500 + self.minted}.000000000"
+        return tx_at(self.clock.seconds, self.minted - 1)
 
     def send_hbar(self, to_account: str, tinybar: int, tx_id: str) -> str:
         self.attempts.append((to_account, tinybar, tx_id))
+        self.entered.set()
+        if self.gate is not None:
+            assert self.gate.wait(5)
         if self.fail_next:
             self.fail_next = False
             raise RuntimeError("network timeout")
@@ -126,9 +124,14 @@ def settings() -> Settings:
 
 @pytest.fixture
 def harness(settings: Settings) -> Iterator[dict]:
-    vault, transferer, mirror, hcs = FakeVault(), FakeTransferer(), FakeMirror(), FlakyHcs()
+    engine = make_engine("sqlite:///:memory:")
+    init_schema(engine)
+    clock = Clock()
+    vault = Vault(engine, clock=clock)
+    transferer, mirror, hcs = FakeTransferer(clock), FakeMirror(), FlakyHcs()
     app = create_app()
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_clock] = lambda: clock
     app.dependency_overrides[get_vault] = lambda: vault
     app.dependency_overrides[get_transferer] = lambda: transferer
     app.dependency_overrides[get_publisher] = lambda: hcs
@@ -137,6 +140,8 @@ def harness(settings: Settings) -> Iterator[dict]:
     )
     yield {
         "client": TestClient(app),
+        "engine": engine,
+        "clock": clock,
         "vault": vault,
         "transferer": transferer,
         "mirror": mirror,
@@ -164,6 +169,14 @@ def ledger_bodies(hcs: FakeHcs) -> list[dict]:
     return [m.body for m in hcs.messages(LEDGER_TOPIC)]
 
 
+def stored(harness: dict) -> dict:
+    with harness["engine"].connect() as conn:
+        row = conn.execute(
+            select(refunds).where(refunds.c.round_id == ROUND, refunds.c.account == ACCOUNT)
+        ).one()
+    return dict(row._mapping)
+
+
 def test_missing_or_wrong_token_is_rejected_without_transfer(harness: dict) -> None:
     assert post(harness, body(), headers={}).status_code == 401
     assert post(harness, body(), headers={"x-internal-token": "nope"}).status_code == 401
@@ -178,6 +191,7 @@ def test_empty_entry_fee_config_is_unavailable_without_transfer(
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
     assert harness["transferer"].attempts == []
+    assert ledger_bodies(harness["hcs"]) == []
 
 
 def test_race_amount_one_above_entry_fee_is_rejected(harness: dict) -> None:
@@ -234,8 +248,8 @@ def test_same_round_and_account_is_paid_once(harness: dict) -> None:
     assert len(ledger_bodies(harness["hcs"])) == 1
 
 
-def test_concurrent_call_on_held_row_is_pending_without_transfer(harness: dict) -> None:
-    harness["vault"].hold = True
+def test_held_row_is_pending_without_transfer_or_ledger(harness: dict) -> None:
+    harness["vault"].reserve_refund(ROUND, ACCOUNT, ENTRY_FEE, HELD_TX)
     response = post(harness, body())
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "REFUND_PENDING"
@@ -243,9 +257,29 @@ def test_concurrent_call_on_held_row_is_pending_without_transfer(harness: dict) 
     assert ledger_bodies(harness["hcs"]) == []
 
 
+def test_concurrent_retry_while_send_in_flight_is_pending_and_sends_once(harness: dict) -> None:
+    transferer = harness["transferer"]
+    transferer.gate = threading.Event()
+    first: dict[str, httpx.Response] = {}
+    worker = threading.Thread(target=lambda: first.update(r=post(harness, body())))
+    worker.start()
+    assert transferer.entered.wait(5)
+
+    second = post(harness, body())
+    transferer.gate.set()
+    worker.join(5)
+
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "REFUND_PENDING"
+    assert first["r"].status_code == 200
+    assert len(transferer.attempts) == 1 and len(transferer.sends) == 1
+    assert len(ledger_bodies(harness["hcs"])) == 1
+
+
 def test_transfer_raising_once_is_retried_with_the_same_tx_id(harness: dict) -> None:
     harness["transferer"].fail_next = True
     assert post(harness, body()).status_code == 503
+    assert stored(harness)["tx"] is None
 
     response = post(harness, body())
     assert response.status_code == 200
@@ -255,36 +289,86 @@ def test_transfer_raising_once_is_retried_with_the_same_tx_id(harness: dict) -> 
     assert response.json() == {"tx": FIRST_TX}
 
 
-def test_landed_transfer_is_not_sent_again(harness: dict) -> None:
+@pytest.mark.parametrize("age", [0, 200])
+def test_landed_transfer_is_never_sent_again(harness: dict, age: int) -> None:
     harness["transferer"].fail_next = True
     assert post(harness, body()).status_code == 503
     harness["mirror"].landed.add(tx_id_dashed(FIRST_TX))
+    harness["clock"].seconds += age
 
     response = post(harness, body())
     assert response.status_code == 200
     assert response.json() == {"tx": FIRST_TX}
     assert len(harness["transferer"].attempts) == 1
     assert harness["mirror"].paths[-1] == "/api/v1/transactions/0.0.G-1764929501-000000000"
+    assert len(ledger_bodies(harness["hcs"])) == 1
 
 
-def test_failed_receipt_is_unavailable_without_completion_or_ledger(harness: dict) -> None:
-    harness["transferer"].fail_status = "INSUFFICIENT_PAYER_BALANCE"
-    assert post(harness, body()).status_code == 503
-    row = harness["vault"].rows[(ROUND, ACCOUNT)]
-    assert row.tx is None and row.ledger_seq is None
-    assert ledger_bodies(harness["hcs"]) == []
-
-
-def test_mirror_non_success_result_is_bad_gateway_without_resend(harness: dict) -> None:
+def test_expired_unseen_id_is_replaced_before_resend(harness: dict) -> None:
     harness["transferer"].fail_next = True
     assert post(harness, body()).status_code == 503
-    harness["mirror"].failed[tx_id_dashed(FIRST_TX)] = "INSUFFICIENT_PAYER_BALANCE"
+    harness["clock"].seconds += 200
 
     response = post(harness, body())
-    assert response.status_code == 502
-    assert len(harness["transferer"].attempts) == 1
-    assert harness["vault"].rows[(ROUND, ACCOUNT)].tx is None
+    assert response.status_code == 200
+    first_attempt, second_attempt = harness["transferer"].attempts
+    assert first_attempt[2] == FIRST_TX
+    assert second_attempt[2] != FIRST_TX
+    assert response.json() == {"tx": second_attempt[2]}
+    assert stored(harness)["tx_id"] == second_attempt[2]
+    assert ledger_bodies(harness["hcs"])[0]["tx"] == second_attempt[2]
+
+
+def test_unseen_id_inside_validity_window_is_resent_with_same_id(harness: dict) -> None:
+    harness["transferer"].fail_next = True
+    assert post(harness, body()).status_code == 503
+    harness["clock"].seconds += 100
+
+    assert post(harness, body()).status_code == 200
+    assert [a[2] for a in harness["transferer"].attempts] == [FIRST_TX, FIRST_TX]
+
+
+def test_failed_consensus_id_is_replaced_and_ledger_stays_empty_until_paid(harness: dict) -> None:
+    harness["transferer"].fail_status = "INSUFFICIENT_PAYER_BALANCE"
+    assert post(harness, body()).status_code == 503
+    assert stored(harness)["tx"] is None
     assert ledger_bodies(harness["hcs"]) == []
+
+    harness["mirror"].failed[tx_id_dashed(FIRST_TX)] = "INSUFFICIENT_PAYER_BALANCE"
+    harness["transferer"].fail_status = None
+    response = post(harness, body())
+
+    assert response.status_code == 200
+    first_attempt, second_attempt = harness["transferer"].attempts
+    assert first_attempt[2] == FIRST_TX
+    assert second_attempt[2] != FIRST_TX
+    assert len(harness["transferer"].sends) == 1
+    assert response.json() == {"tx": second_attempt[2]}
+    assert stored(harness)["tx_id"] == second_attempt[2]
+
+
+def test_mirror_non_success_result_inside_window_still_replaces_the_id(harness: dict) -> None:
+    harness["transferer"].fail_next = True
+    assert post(harness, body()).status_code == 503
+    harness["mirror"].failed[tx_id_dashed(FIRST_TX)] = "INVALID_ACCOUNT_ID"
+
+    assert post(harness, body()).status_code == 200
+    assert harness["transferer"].attempts[-1][2] != FIRST_TX
+    assert len(harness["transferer"].sends) == 1
+
+
+def test_mirror_failure_releases_row_and_sends_nothing(harness: dict) -> None:
+    harness["mirror"].fail = True
+    assert post(harness, body()).status_code == 502
+    assert harness["transferer"].attempts == []
+    assert stored(harness)["tx"] is None
+    assert ledger_bodies(harness["hcs"]) == []
+
+    harness["mirror"].fail = False
+    response = post(harness, body())
+    assert response.status_code == 200
+    assert response.json() == {"tx": FIRST_TX}
+    assert len(harness["transferer"].sends) == 1
 
 
 @pytest.mark.parametrize(
@@ -311,17 +395,19 @@ def test_leading_zeros_share_one_key_and_canonical_ledger_amount(harness: dict) 
     assert ledger_bodies(harness["hcs"])[0]["payee"] == ACCOUNT
 
 
-def test_mirror_failure_keeps_row_and_returns_bad_gateway(harness: dict) -> None:
-    harness["mirror"].fail = True
-    assert post(harness, body()).status_code == 502
-    assert harness["transferer"].attempts == []
-
-
-def test_publish_failure_after_transfer_publishes_once_without_transfer(harness: dict) -> None:
+def test_publish_failure_after_transfer_publishes_once_without_second_transfer(
+    harness: dict,
+) -> None:
     harness["hcs"].fail_next = True
     assert post(harness, body()).status_code == 502
     assert len(harness["transferer"].sends) == 1
+    assert ledger_bodies(harness["hcs"]) == []
+    assert stored(harness)["tx"] == FIRST_TX
 
+    assert post(harness, body()).status_code == 409
+    assert len(harness["transferer"].attempts) == 1
+
+    harness["clock"].seconds += 181
     response = post(harness, body())
     assert response.status_code == 200
     assert response.json() == {"tx": FIRST_TX}
@@ -346,36 +432,6 @@ def test_published_ledger_matches_cost_entry_shape(harness: dict) -> None:
     ]
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="#10: no path replaces an expired stored tx_id"
-)
-def test_expired_tx_id_is_replaced_before_retry(harness: dict) -> None:
-    harness["transferer"].fail_status = "TRANSACTION_EXPIRED"
-    assert post(harness, body()).status_code == 503
-    harness["transferer"].fail_status = None
-    assert post(harness, body()).status_code == 200
-    first_attempt, second_attempt = harness["transferer"].attempts
-    assert first_attempt[2] != second_attempt[2]
-
-
-@pytest.mark.xfail(
-    strict=True, raises=TypeError, reason="#10: vault.py has no tx_id-based reserve_refund"
-)
-def test_refund_route_runs_against_real_vault(settings: Settings) -> None:
-    engine = make_engine("sqlite:///:memory:")
-    init_schema(engine)
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: settings
-    app.dependency_overrides[get_vault] = lambda: Vault(engine)
-    app.dependency_overrides[get_transferer] = lambda: FakeTransferer()
-    app.dependency_overrides[get_publisher] = lambda: FakeHcs()
-    app.dependency_overrides[get_mirror_http] = lambda: httpx.Client(
-        transport=httpx.MockTransport(FakeMirror().handler)
-    )
-    response = TestClient(app).post("/refunds", json=body(), headers=AUTH)
-    assert response.status_code == 200
-
-
 def test_refund_cap_picks_fee_by_round_prefix(settings: Settings) -> None:
     assert refund_cap(ROUND, settings) == int(ENTRY_FEE)
     assert refund_cap(FORTUNE, settings) == int(FORTUNE_FEE)
@@ -383,6 +439,15 @@ def test_refund_cap_picks_fee_by_round_prefix(settings: Settings) -> None:
 
 def test_tx_id_dashed_matches_mirror_path_form() -> None:
     assert tx_id_dashed("0.0.G@1764929500.000000000") == "0.0.G-1764929500-000000000"
+
+
+def test_tx_expiry_uses_valid_start_with_grace() -> None:
+    def at(seconds: int) -> datetime:
+        return datetime.fromtimestamp(seconds, UTC)
+
+    assert not tx_expired(FIRST_TX, at(START + 180))
+    assert tx_expired(FIRST_TX, at(START + 181))
+    assert not tx_expired(FIRST_TX, at(START - 5))
 
 
 def test_hedera_transferer_raises_when_receipt_status_is_not_success(

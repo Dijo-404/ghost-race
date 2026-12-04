@@ -1,4 +1,6 @@
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Annotated, Protocol
 
@@ -16,6 +18,9 @@ from hiero_sdk_python import (
 
 from ghost.config import Settings, get_settings
 from ghost.errors import ApiError
+
+TX_VALID_SECONDS = 120
+MIRROR_GRACE_SECONDS = 60
 
 
 class RefundHeld(Exception):
@@ -51,6 +56,16 @@ def tx_id_dashed(tx_id: str) -> str:
     account, stamp = tx_id.split("@")
     seconds, nanos = stamp.split(".")
     return f"{account}-{seconds}-{nanos}"
+
+
+def tx_expired(tx_id: str, now: datetime) -> bool:
+    # The grace covers mirror lag, so a late consensus is not paid again under a new ID.
+    valid_start = int(tx_id.split("@")[1].split(".")[0])
+    return now.timestamp() > valid_start + TX_VALID_SECONDS + MIRROR_GRACE_SECONDS
+
+
+def get_clock() -> Callable[[], datetime]:
+    return lambda: datetime.now(UTC)
 
 
 class HederaTransferer:

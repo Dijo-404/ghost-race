@@ -1,4 +1,6 @@
 import re
+from collections.abc import Callable
+from datetime import datetime
 from functools import lru_cache
 from typing import Annotated
 
@@ -13,8 +15,10 @@ from ghost.refunds import (
     RefundHeld,
     RefundRow,
     Transferer,
+    get_clock,
     get_transferer,
     refund_cap,
+    tx_expired,
     tx_id_dashed,
 )
 from ghost.vault import Vault, get_vault
@@ -57,14 +61,14 @@ def _check(body: RefundBody, cap: int) -> tuple[str, str]:
     return f"0.0.{int(account.group(1))}", str(tinybar)
 
 
-def _landed(http: httpx.Client, mirror_url: str, tx_id: str) -> bool:
+def _mirror_state(http: httpx.Client, mirror_url: str, tx_id: str) -> str:
     url = f"{mirror_url.rstrip('/')}/api/v1/transactions/{tx_id_dashed(tx_id)}"
     try:
         response = http.get(url)
     except httpx.HTTPError as exc:
         raise ApiError(502, "UPSTREAM_UNAVAILABLE", "could not read the mirror node") from exc
     if response.status_code == 404:
-        return False
+        return "absent"
     if response.status_code != 200:
         raise ApiError(502, "UPSTREAM_UNAVAILABLE", "could not read the mirror node")
     try:
@@ -72,17 +76,44 @@ def _landed(http: httpx.Client, mirror_url: str, tx_id: str) -> bool:
     except (ValueError, KeyError, TypeError) as exc:
         raise ApiError(502, "UPSTREAM_UNAVAILABLE", "unreadable mirror node response") from exc
     if "SUCCESS" in results:
-        return True
-    if results:
-        raise ApiError(502, "UPSTREAM_UNAVAILABLE", "refund transaction did not succeed")
-    return False
+        return "landed"
+    return "failed" if results else "absent"
 
 
-def _send(transferer: Transferer, row: RefundRow) -> None:
+def _send(vault: Vault, transferer: Transferer, row: RefundRow, tx_id: str) -> None:
     try:
-        transferer.send_hbar(row.account, int(row.amount_tinybar), row.tx_id)
+        transferer.send_hbar(row.account, int(row.amount_tinybar), tx_id)
     except Exception as exc:
+        # Hedera rejects a repeated ID that already reached consensus, so a retry cannot pay twice.
+        vault.release_refund(row.round_id, row.account, tx_id)
         raise ApiError(503, "UPSTREAM_UNAVAILABLE", "refund transfer failed") from exc
+
+
+def _pay(
+    vault: Vault,
+    transferer: Transferer,
+    http: httpx.Client,
+    mirror_url: str,
+    clock: Callable[[], datetime],
+    row: RefundRow,
+) -> str:
+    try:
+        state = _mirror_state(http, mirror_url, row.tx_id)
+    except ApiError:
+        vault.release_refund(row.round_id, row.account, row.tx_id)
+        raise
+    if state == "landed":
+        return row.tx_id
+    tx_id = row.tx_id
+    # A failed consensus burns its ID; an unseen ID past its validity cannot land any more.
+    if state == "failed" or tx_expired(tx_id, clock()):
+        tx_id = transferer.new_tx_id()
+        if not vault.replace_refund_tx_id(row.round_id, row.account, row.tx_id, tx_id):
+            raise ApiError(
+                409, "REFUND_PENDING", "a refund for this round and account is in flight"
+            )
+    _send(vault, transferer, row, tx_id)
+    return tx_id
 
 
 def _publish_ledger(publisher: HcsPublisher, topic: str, row: RefundRow, tx: str) -> int:
@@ -111,6 +142,7 @@ def refund(
     publisher: Annotated[HcsPublisher, Depends(get_publisher)],
     settings: Annotated[Settings, Depends(get_settings)],
     http: Annotated[httpx.Client, Depends(get_mirror_http)],
+    clock: Annotated[Callable[[], datetime], Depends(get_clock)],
 ) -> dict[str, str]:
     account, amount = _check(body, refund_cap(body.roundId, settings))
     try:
@@ -122,12 +154,7 @@ def refund(
 
     tx = row.tx
     if tx is None:
-        # A landed send with no recorded tx must not be sent again: Hedera rejects the reused ID.
-        if _landed(http, settings.mirror_node_url, row.tx_id):
-            tx = row.tx_id
-        else:
-            _send(transferer, row)
-            tx = row.tx_id
+        tx = _pay(vault, transferer, http, settings.mirror_node_url, clock, row)
         vault.complete_refund(row.round_id, row.account, tx)
 
     if row.ledger_seq is None:
