@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import { startTestDb, type TestDb } from '@ghost/store/testing';
 import { loadConfig } from '../config.js';
 import type { Ctx } from '../ctx.js';
-import { priceOf } from './apply.js';
+import { priceOf, type ApplyEnv } from './apply.js';
 import { nextDelay, runLoop } from './index.js';
 import { resetCache } from './reset.js';
 import { applyPage, syncOnce } from './sync.js';
@@ -67,28 +67,36 @@ interface FakeMirror {
   requests: number;
 }
 
+// Sequence numbers count per topic, like Hedera. Consensus timestamps count across all topics so picks stay unique.
 function fakeMirror(fixtures: Fixture[]): FakeMirror {
+  const served = fixtures.map((f, i) => ({
+    topic: f.topic,
+    seq: fixtures.slice(0, i + 1).filter((g) => g.topic === f.topic).length,
+    consensusTimestamp: `1764929${String(i + 1).padStart(3, '0')}.000000000`,
+    message: Buffer.from(typeof f.body === 'string' ? f.body : JSON.stringify(f.body)).toString('base64'),
+  }));
   const mirror: FakeMirror = {
     down: new Set(),
     requests: 0,
     fetch: (async (input: string | URL | Request) => {
       mirror.requests++;
       const url = new URL(String(input));
-      const topic = url.pathname.split('/')[4] ?? '';
+      const parts = url.pathname.split('/');
+      const topic = parts[4] ?? '';
       if (mirror.down.has(topic)) return new Response('busy', { status: 500 });
+      const own = served.filter((s) => s.topic === topic);
+      if (parts[6] !== undefined) {
+        const one = own.find((s) => s.seq === Number(parts[6]));
+        if (!one) return new Response('missing', { status: 404 });
+        return Response.json({ sequence_number: one.seq, consensus_timestamp: one.consensusTimestamp, message: one.message });
+      }
       const after = Number(url.searchParams.get('sequencenumber')?.replace('gt:', '') ?? 0);
-      const all = fixtures
-        .map((f, i) => ({ f, seq: i + 1 }))
-        .filter((x) => x.f.topic === topic && x.seq > after);
+      const all = own.filter((s) => s.seq > after);
       const page = all.slice(0, 10);
       const last = page.at(-1)?.seq;
       const next = all.length > 10 && last !== undefined ? `${MIRROR}/api/v1/topics/${topic}/messages?order=asc&sequencenumber=gt:${last}&limit=100` : null;
       return Response.json({
-        messages: page.map(({ f, seq }) => ({
-          sequence_number: seq,
-          consensus_timestamp: `1764929${String(seq).padStart(3, '0')}.000000000`,
-          message: Buffer.from(JSON.stringify(f.body)).toString('base64'),
-        })),
+        messages: page.map((s) => ({ sequence_number: s.seq, consensus_timestamp: s.consensusTimestamp, message: s.message })),
         links: { next },
       });
     }) as typeof fetch,
@@ -98,7 +106,7 @@ function fakeMirror(fixtures: Fixture[]): FakeMirror {
 
 function ctxFor(db: TestDb, mirror: FakeMirror): Ctx {
   const config = loadConfig({ MIRROR_NODE_URL: MIRROR, TOPIC_COMMITS: COMMITS, TOPIC_ROUNDS: ROUNDS, TOPIC_LEDGER: LEDGER });
-  return { config, pool: () => db.pool, fetch: mirror.fetch };
+  return { config, pool: () => db.pool, fetch: (input, init) => mirror.fetch(input, init) };
 }
 
 async function snapshot(pool: Pool) {
@@ -126,6 +134,9 @@ async function seedApiRows(pool: Pool) {
   );
 }
 
+const ENV: ApplyEnv = { teamAccounts: [], network: 'testnet' };
+const LEDGER_ENTRY = { v: 1, type: 'ledger', kind: 'revenue', source: 'entry', amount: '50000000', unit: 'tinybar', payer: PLAYER, tx: PAY1, ref: R1 };
+
 let db: TestDb;
 
 beforeEach(async () => {
@@ -145,9 +156,15 @@ describe('indexer apply rules', () => {
 
     const rounds = await db.pool.query('select id, move_bps, ghost_dir, result, result_seq, open_quote, close_quote, plan, swap_tx, reveal_seq, ghost_pup, commit_seq, commit_ts from rounds order by id');
     expect(rounds.rows.map((r) => r.id)).toEqual([R1, R2, R3]);
-    expect(rounds.rows[0]).toMatchObject({ move_bps: 12, ghost_dir: 'UP', result: 'ok', commit_seq: '1', commit_ts: '1764929001.000000000', reveal_seq: '2', ghost_pup: '0.55', swap_tx: TX, result_seq: '6' });
-    expect(rounds.rows[0].open_quote).toMatchObject({ price: '3412.550001' });
-    expect(rounds.rows[0].close_quote).toMatchObject({ price: '3413' });
+    expect(rounds.rows[0]).toMatchObject({ move_bps: 12, ghost_dir: 'UP', result: 'ok', commit_seq: '1', commit_ts: '1764929001.000000000', reveal_seq: '2', ghost_pup: '0.55', swap_tx: TX, result_seq: '4' });
+    const ref = (topicId: string, sequence: number, consensusTimestamp: string) => ({
+      topicId,
+      sequence,
+      consensusTimestamp,
+      url: `https://hashscan.io/testnet/topic/${topicId}?s=${sequence}`,
+    });
+    expect(rounds.rows[0].open_quote).toEqual({ price: '3412.550001', quoteId: 'q-o-1', ref: ref(ROUNDS, 1, '1764929003.000000000') });
+    expect(rounds.rows[0].close_quote).toEqual({ price: '3413', quoteId: 'q-c-1', ref: ref(ROUNDS, 2, '1764929004.000000000') });
 
     const ledger = await db.pool.query('select seq, kind, source, amount_tinybar, unit, counterparty, payee, is_team from ledger order by seq');
     expect(ledger.rows).toHaveLength(5);
@@ -161,8 +178,9 @@ describe('indexer apply rules', () => {
     ]);
 
     const fortune = await db.pool.query('select status, claim_json, reveal_seq, close_quote, outcome, result_seq, buyer_account, payment_tx from fortunes where id = $1', [F1]);
-    expect(fortune.rows[0]).toMatchObject({ status: 'revealed', reveal_seq: '20', outcome: 'hit', result_seq: '23', buyer_account: PLAYER, payment_tx: 'pay-f' });
+    expect(fortune.rows[0]).toMatchObject({ status: 'revealed', reveal_seq: '8', outcome: 'hit', result_seq: '14', buyer_account: PLAYER, payment_tx: 'pay-f' });
     expect(fortune.rows[0].claim_json).toMatchObject({ asset: 'ETH' });
+    expect(fortune.rows[0].close_quote).toEqual({ price: '3380.12', quoteId: 'q-f', ref: ref(ROUNDS, 13, '1764929022.000000000') });
 
     const cursor = await db.pool.query('select topic_id, last_seq from cursor order by topic_id');
     expect(cursor.rows.map((r) => r.topic_id)).toEqual([COMMITS, LEDGER, ROUNDS].sort());
@@ -179,6 +197,13 @@ describe('indexer apply rules', () => {
     expect(row).toEqual({ commit_seq: '1', commit_ts: '1764929001.000000000', void_reason: 'duplicate_commit', result: 'void' });
   });
 
+  it('marks a void fortune result as void and keeps its result_seq', async () => {
+    const fixtures: Fixture[] = [{ topic: ROUNDS, body: { v: 1, type: 'result', id: F1, status: 'void', reason: 'quote_unavailable' } }];
+    await syncOnce(ctxFor(db, fakeMirror(fixtures)));
+    const row = (await db.pool.query('select status, outcome, result_seq from fortunes where id = $1', [F1])).rows[0];
+    expect(row).toEqual({ status: 'void', outcome: null, result_seq: '1' });
+  });
+
   it('skips garbage and oversize messages, logs them, and still advances the cursor', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const fixtures: Fixture[] = [
@@ -192,13 +217,42 @@ describe('indexer apply rules', () => {
     expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [LEDGER])).rows[0]?.last_seq).toBe('2');
   });
 
+  it('skips a body that is not JSON, reads past it, and keeps the rest of its topic', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const round = roundMessages(R3, '2026-12-05T10:15:00Z', '2026-12-05T10:20:00Z', 3);
+    const fixtures: Fixture[] = [
+      ...round.slice(0, 1),
+      { topic: COMMITS, body: 'not json at all' },
+      ...round.slice(1, 2),
+      { topic: LEDGER, body: LEDGER_ENTRY },
+    ];
+    await syncOnce(ctxFor(db, fakeMirror(fixtures)));
+    expect((await db.pool.query('select reveal_seq from rounds where id = $1', [R3])).rows[0].reveal_seq).toBe('3');
+    expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [COMMITS])).rows[0].last_seq).toBe('3');
+    expect((await db.pool.query('select count(*)::int as n from ledger')).rows[0].n).toBe(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain(`${COMMITS} #2`);
+  });
+
+  it('skips a row the database rejects and still advances the cursor', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fixtures: Fixture[] = [
+      { topic: ROUNDS, body: { v: 1, type: 'result', id: R1, status: 'ok', moveBps: 3000000000, flat: false, ghostDir: 'UP', ghostCorrect: true, brier: 0.2 } },
+      { topic: LEDGER, body: LEDGER_ENTRY },
+    ];
+    await syncOnce(ctxFor(db, fakeMirror(fixtures)));
+    expect((await db.pool.query('select count(*)::int as n from rounds')).rows[0].n).toBe(0);
+    expect((await db.pool.query('select count(*)::int as n from ledger')).rows[0].n).toBe(1);
+    expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [ROUNDS])).rows[0].last_seq).toBe('1');
+    expect(String(warn.mock.calls[0]?.[0])).toContain('out of range');
+  });
+
   it('applying the same page twice creates no duplicate ledger rows', async () => {
     const page: MirrorMessage[] = [
       { sequence: 1, consensusTimestamp: '1764929001.000000000', topicId: LEDGER, body: { v: 1, type: 'ledger', kind: 'revenue', source: 'entry', amount: '50000000', unit: 'tinybar', payer: PLAYER, tx: PAY1, ref: R1 } },
     ];
-    const env = { teamAccounts: [] };
-    await applyPage(db.pool, env, LEDGER, page);
-    await applyPage(db.pool, env, LEDGER, page);
+    await applyPage(db.pool, ENV, LEDGER, page);
+    await applyPage(db.pool, ENV, LEDGER, page);
     expect((await db.pool.query('select count(*)::int as n from ledger')).rows[0].n).toBe(1);
   });
 
@@ -209,18 +263,17 @@ describe('indexer apply rules', () => {
     expect(priceOf('0')).toBe('0');
     expect(priceOf('5')).toBe('0.000005');
   });
-
 });
 
 describe('indexer restart and rebuild', () => {
-  it('a run that dies mid-way and restarts ends equal to an uninterrupted run', async () => {
+  it('a stuck topic does not block the others, and a restart ends equal to an uninterrupted run', async () => {
     const fixtures = scenario();
     const mirror = fakeMirror(fixtures);
     const ctx = ctxFor(db, mirror);
     mirror.down.add(ROUNDS);
     await expect(syncOnce(ctx)).rejects.toThrow();
     expect((await db.pool.query('select count(*)::int as n from rounds where result is not null')).rows[0].n).toBe(0);
-    expect((await db.pool.query('select count(*)::int as n from ledger')).rows[0].n).toBe(0);
+    expect((await db.pool.query('select count(*)::int as n from ledger')).rows[0].n).toBe(5);
     mirror.down.clear();
     await syncOnce(ctx);
     const restarted = await snapshot(db.pool);
@@ -230,6 +283,30 @@ describe('indexer restart and rebuild', () => {
     expect(restarted.rounds).toHaveLength(3);
     expect(await snapshot(db.pool)).toEqual(restarted);
   }, 20_000);
+
+  it('a crash after the first committed page resumes from the cursor and matches an uninterrupted run', async () => {
+    const fixtures = scenario();
+    const mirror = fakeMirror(fixtures);
+    const ctx = ctxFor(db, mirror);
+    const healthy = mirror.fetch;
+    let pagesLeft = 1;
+    mirror.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (pagesLeft === 0) return new Response('down', { status: 500 });
+      pagesLeft--;
+      return healthy(input, init);
+    }) as typeof fetch;
+    await expect(syncOnce(ctx, 4)).rejects.toThrow();
+    expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [COMMITS])).rows[0].last_seq).toBe('4');
+
+    mirror.fetch = healthy;
+    await syncOnce(ctx, 4);
+    const resumed = await snapshot(db.pool);
+
+    await resetCache(db.pool);
+    await syncOnce(ctx);
+    expect(resumed.rounds).toHaveLength(3);
+    expect(await snapshot(db.pool)).toEqual(resumed);
+  }, 30_000);
 
   it('rebuild from sequence 1 reproduces the cache and keeps API-inserted columns', async () => {
     const mirror = fakeMirror(scenario());

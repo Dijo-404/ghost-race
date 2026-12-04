@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { parseMessage } from '@ghost/protocol/messages';
-import { fetchTopicMessages, type MirrorMessage } from '@ghost/protocol/mirror';
+import { fetchMessageBySequence, fetchTopicMessages, MirrorError, type MirrorMessage } from '@ghost/protocol/mirror';
 import type { Ctx } from '../ctx.js';
 import { applyMessage, type ApplyEnv } from './apply.js';
 
@@ -21,7 +21,23 @@ async function cursorOf(pool: Pool, topicId: string): Promise<number> {
   return Number(rows[0]?.last_seq ?? 0);
 }
 
-export async function applyPage(pool: Pool, env: ApplyEnv, topicId: string, page: MirrorMessage[]): Promise<void> {
+// Data errors (SQLSTATE class 22 and 23) reject one message; connection errors stay fatal and retry.
+function isRowError(err: unknown): boolean {
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && /^(22|23)/.test(code);
+}
+
+function isBadResponse(err: unknown): boolean {
+  return err instanceof MirrorError && err.kind === 'bad_response';
+}
+
+export async function applyPage(
+  pool: Pool,
+  env: ApplyEnv,
+  topicId: string,
+  page: MirrorMessage[],
+  through = Math.max(...page.map((m) => m.sequence)),
+): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query('begin');
@@ -31,13 +47,20 @@ export async function applyPage(pool: Pool, env: ApplyEnv, topicId: string, page
         console.warn(`indexer: skipped ${topicId} #${m.sequence}: ${parsed.reason}`);
         continue;
       }
-      const { note } = await applyMessage(client, env, m, parsed.message);
-      if (note) console.warn(`indexer: ${topicId} #${m.sequence}: ${note}`);
+      await client.query('savepoint m');
+      try {
+        const { note } = await applyMessage(client, env, m, parsed.message);
+        if (note) console.warn(`indexer: ${topicId} #${m.sequence}: ${note}`);
+        await client.query('release savepoint m');
+      } catch (err) {
+        if (!isRowError(err)) throw err;
+        await client.query('rollback to savepoint m');
+        console.warn(`indexer: skipped ${topicId} #${m.sequence}: ${String(err)}`);
+      }
     }
-    const last = Math.max(...page.map((m) => m.sequence));
     await client.query(
       'insert into cursor (topic_id, last_seq) values ($1, $2) on conflict (topic_id) do update set last_seq = greatest(cursor.last_seq, excluded.last_seq)',
-      [topicId, last],
+      [topicId, through],
     );
     await client.query('commit');
   } catch (err) {
@@ -48,23 +71,55 @@ export async function applyPage(pool: Pool, env: ApplyEnv, topicId: string, page
   }
 }
 
-export async function syncTopic(ctx: Ctx, topicId: string): Promise<number> {
+// A page fails whole when one message body is not JSON, so read the message at the cursor alone.
+async function applyOne(ctx: Ctx, env: ApplyEnv, topicId: string, seq: number, cause: unknown): Promise<void> {
+  let one: MirrorMessage | null;
+  try {
+    one = await fetchMessageBySequence(ctx.config.MIRROR_NODE_URL, topicId, seq, { fetch: timedFetch(ctx) });
+  } catch (err) {
+    if (!isBadResponse(err)) throw err;
+    console.warn(`indexer: skipped ${topicId} #${seq}: ${String(err)}`);
+    await applyPage(ctx.pool(), env, topicId, [], seq);
+    return;
+  }
+  if (one === null) throw cause;
+  await applyPage(ctx.pool(), env, topicId, [one]);
+}
+
+export async function syncTopic(ctx: Ctx, topicId: string, pageSize = PAGE_SIZE): Promise<number> {
   const pool = ctx.pool();
-  const env = { teamAccounts: ctx.config.TEAM_ACCOUNTS };
+  const env = { teamAccounts: ctx.config.TEAM_ACCOUNTS, network: ctx.config.HEDERA_NETWORK };
   let total = 0;
   for (;;) {
-    const page = await fetchTopicMessages(ctx.config.MIRROR_NODE_URL, topicId, {
-      afterSequence: await cursorOf(pool, topicId),
-      limit: PAGE_SIZE,
-      fetch: timedFetch(ctx),
-    });
+    const after = await cursorOf(pool, topicId);
+    let page: MirrorMessage[];
+    try {
+      page = await fetchTopicMessages(ctx.config.MIRROR_NODE_URL, topicId, {
+        afterSequence: after,
+        limit: pageSize,
+        fetch: timedFetch(ctx),
+      });
+    } catch (err) {
+      if (!isBadResponse(err)) throw err;
+      await applyOne(ctx, env, topicId, after + 1, err);
+      continue;
+    }
     if (page.length === 0) return total;
     await applyPage(pool, env, topicId, page);
     total += page.length;
-    if (page.length < PAGE_SIZE) return total;
+    if (page.length < pageSize) return total;
   }
 }
 
-export async function syncOnce(ctx: Ctx): Promise<void> {
-  for (const topicId of topicsOf(ctx)) await syncTopic(ctx, topicId);
+export async function syncOnce(ctx: Ctx, pageSize = PAGE_SIZE): Promise<void> {
+  let first: unknown;
+  for (const topicId of topicsOf(ctx)) {
+    try {
+      await syncTopic(ctx, topicId, pageSize);
+    } catch (err) {
+      console.error(`indexer: ${topicId} stalled: ${String(err)}`);
+      first ??= err;
+    }
+  }
+  if (first !== undefined) throw first;
 }
