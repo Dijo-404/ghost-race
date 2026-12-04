@@ -2,44 +2,47 @@
 
 Written as we go. Submitted with the Uniswap Developer Feedback Form.
 
-Status on 2026-12-04: no live Uniswap API call has been made from this project yet. There is no API key and no funded testnet wallet in the repo. Entries below cite code, tests and issue comments only. Anything not observed live is marked "not yet observed".
+Status on 2026-12-04: one live probe with a real API key, quote calls only, no funds moved (issue #18 comment https://github.com/Dijo-404/ghost-race/issues/18#issuecomment-7414205653; same text in issue #51 comment https://github.com/Dijo-404/ghost-race/issues/51#issuecomment-7414206213). No swap, approval check, rate-limit test or key-less call is recorded yet. Entries cite live responses, code, tests and issue comments. Anything not observed live is marked "not yet observed".
 
 ## What worked
 
-- 2026-12-04, client code: `services/settlement/src/uniswap.ts` (commit 8ffa578, fixes in 8b7bb35) maps HTTP 401 and 403 to a typed `ACCESS_DENIED` error, and sends the key in the `x-api-key` header. Covered by `uniswap.test.ts` with fake fetch only. Source: issue #18 comment and commit log.
-- 2026-12-04, swap executor: issue #27 comment (https://github.com/Dijo-404/ghost-race/issues/27#issuecomment-7412432566) reports 24 tests passing against a fake Uniswap client. The route returns 400 on bad input and never 500. This is unit-test evidence only.
-- 2026-12-04, route probe: issue #51 comment (https://github.com/Dijo-404/ghost-race/issues/51#issuecomment-7405846336) reports 8 fake-fetch tests in `scripts/src/route.test.ts` covering a usable quote, a verbatim 4xx body, pacing and exit codes. No live run.
+- 2026-12-04 14:21Z, `POST /quote`, mainnet (chainId 1), 1 WETH to USDC: live quote returned 1583.77 USDC (issue #18 comment 7414205653).
+- 2026-12-04 14:21Z, `POST /quote` with `slippageTolerance` (percent, e.g. 0.5): accepted and echoed back as `quote.slippage` (same comment).
+- 2026-12-04 14:21Z, `POST /quote` on Ethereum Sepolia (11155111) and Unichain Sepolia (1301): both returned a `CLASSIC` quote, 46845.50 and 24253.56 USDC per WETH. The probe notes the Sepolia prices are thin-pool and not meaningful (same comment).
+- 2026-12-04 08:17Z, endpoint names `/quote`, `/check_approval` and `/swap` confirmed on the Uniswap overview page (issue #18 comment https://github.com/Dijo-404/ghost-race/issues/18#issuecomment-7405750066). Names only; request fields were not checked there.
 
 ## What broke
 
-- None observed live. The fake-fetch tests above cannot show live API failures.
-- 2026-12-04: the spec's swap body (`quote` nested, `permitData`, `signature`) is unverified. Issue #27 comment: "Swap body shape ... is unverified against the live API."
-- 2026-12-04: the Uniswap endpoint and token addresses used by the route probe still need checking against current docs. Issue #51 comment.
+- 2026-12-04 14:21Z, `POST /quote` without a swapper: `400 "swapper" is required` (issue #18 comment 7414205653). The settlement client did not send it, so every live scoring quote would have failed. The probe commit added a placeholder swapper for scoring quotes. Change: list `swapper` as a required field in the spec's scoring-quote section; the spec does not name it.
+- 2026-12-04 14:21Z, `routingPreference: "CLASSIC"` rejected with `RequestValidationError`. The probe found `BEST_PRICE` or `FASTEST` accepted (same comment).
+- 2026-12-04 14:21Z, `routingPreference: "BEST_PRICE"` alone returned a UniswapX `DUTCH_V2` quote on mainnet with no `quote.output.amount`; the amount sits at `quote.orderInfo.outputs[0].startAmount`. Adding `protocols: ["V2","V3","V4"]` returned a `CLASSIC` quote with `quote.output.amount` (same comment). A client that reads `quote.output.amount` by default gets no price.
 
 ## Docs gaps
 
-- Base URL `https://trade-api.gateway.uniswap.org/v1`: taken from `docs/spec.md`, marked there as "Confirm the endpoint names below against the current docs". Not yet confirmed.
-- `POST /quote`: spec name. Live name: not yet observed.
-- `POST /check_approval`: spec name. Live name: not yet observed.
-- `POST /swap`: spec name. Live name: not yet observed. Body shape unverified (see What broke).
-- Rate limit of 6 requests per second per key: spec figure. Live behaviour under the shared bucket: not yet observed. The `RATE_LIMITED` code exists in the client, but no live 429 has been seen.
-- Testnet route question (mentor question in `docs/spec.md`): "which testnet has a usable WETH/USDC route through the API right now?" Answer: not yet recorded. Sepolia (chainId 11155111) appears in the token list in `uniswap.ts`, but no route has been checked.
-- Quote stability between open and close: not yet observed. Needs live quotes at T0 and T0+5 min.
+- 2026-12-04 08:17Z, base URL `https://trade-api.gateway.uniswap.org/v1`: spec figure, marked "Confirm the endpoint names below against the current docs" in `docs/spec.md`. The overview-page check covered endpoint names only. Live: the probe comment does not record which base URL it called.
+- 2026-12-04 14:21Z, `POST /quote`: spec name. Live name is `/quote`, which returned quotes and a 400 body. The spec omits the fields the live API requires (`swapper`) and the routing fields it needs (`routingPreference`, `protocols`).
+- 2026-12-04 08:17Z, `POST /check_approval`: spec name. Live name: not yet observed; name confirmed on the overview page only.
+- 2026-12-04 13:08Z, `POST /swap`: spec name. Live name: not yet observed. Body shape (`quote` nested, `permitData`, `signature`) is unverified against the live API (issue #27 comment https://github.com/Dijo-404/ghost-race/issues/27#issuecomment-7412432566).
+- Rate limit of 6 requests per second per key: spec figure. Live behaviour under the shared bucket: not yet observed. No 429 has been recorded. The client sets `RATE_PER_SEC = 6` in `services/settlement/src/uniswap.ts`; that is code, not a live result.
+- `ACCESS_DENIED`: spec says a call without a key returns it. Live: not yet observed; no key-less call is recorded. The client maps HTTP 401 and 403 to `ACCESS_DENIED` (`services/settlement/src/uniswap.ts`), covered by fake-fetch tests only.
+- Testnet route question (mentor question in `docs/spec.md`): the mentor answer is not recorded in this repo. Probe result, 2026-12-04 14:21Z: quotes returned on Sepolia (11155111) and Unichain Sepolia (1301). `SWAP_CHAIN_ID=11155111` was chosen. No swap was executed, so no swap route is confirmed and no swap hash exists.
+- Quote stability between open and close: not yet observed. No T0 and T0+5 min quote pair is recorded.
 
 ## Suggestions
 
-- None yet. Suggestions will follow once live quote and error responses are observed.
-- Once a live run happens, record each quote's `quoteId`, `chainId`, `amountOut` and `requestedAt`, the endpoint name used and the exact error text. Keys and wallet secrets stay out of this file.
+- 2026-12-04 14:21Z: state `swapper`, `routingPreference` (`BEST_PRICE` or `FASTEST`) and `protocols` in the quote docs. The first live call needed a probe to find them (issue #18 comment 7414205653).
+- 2026-12-04 14:21Z: return the amount in the same field for every quote type, or document where each type keeps it. `BEST_PRICE` alone moved it to `quote.orderInfo.outputs[0].startAmount` (same comment).
+- 2026-12-04 13:08Z: publish a swap example with the nested `quote`, `permitData` and `signature` fields. The swap flow depends on them and none has been checked live (issue #27 comment 7412432566).
 
 ## Form text
 
 Summary (under 120 words):
 
-Ghost Race uses the Uniswap Trading API in two places. Read-only quotes price every round, WETH to USDC on Ethereum mainnet. The ghost also runs a small testnet swap through the API. So far the project has built and unit-tested the client, the error mapping and the swap executor with fake responses. No live API call has been made yet, so this feedback reports code and spec observations, not live results. Unconfirmed live: endpoint names, swap body shape, rate-limit behaviour and a usable testnet route. Full log: https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md
+Ghost Race uses the Uniswap Trading API in two places. Read-only quotes price each round, WETH to USDC on Ethereum mainnet. The ghost also plans a small testnet swap through the API. On 2026-12-04 we ran one live probe with a real key, quote calls only, no funds moved. Mainnet and Sepolia quotes returned, but `/quote` needed a `swapper` our spec omitted, and `BEST_PRICE` alone returned a UniswapX quote without `quote.output.amount`. Swap, approval and rate-limit behaviour are not yet observed live. Full dated log: https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md
 
 Short answers:
 
-- What worked: client, error mapping and swap executor pass fake-response tests. No live result yet.
-- What broke: nothing observed live yet.
-- Docs gaps: the spec's endpoint names and swap body shape need confirming against current docs.
-- Overall rating: not yet rated, pending a live run.
+- What worked: mainnet and Sepolia quotes returned live, and `slippageTolerance` was echoed back.
+- What broke: `/quote` returned `400 "swapper" is required` without a swapper; `BEST_PRICE` alone returned a `DUTCH_V2` quote with no `quote.output.amount`.
+- Docs gaps: the endpoint names were checked on the overview page only; `/check_approval`, `/swap` and the 429 response are not yet observed live.
+- Overall rating: usable for quotes once two request fields were known, with swap and error paths not yet tested live.
