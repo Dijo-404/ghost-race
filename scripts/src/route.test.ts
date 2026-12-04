@@ -21,7 +21,7 @@ const happy: Answer = (path, body) => {
 function harness(answer: Answer, overrides: Partial<Deps> = {}) {
   const clock = { t: 0 }
   const calls: { path: string; body: Body; at: number }[] = []
-  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+  const fake = (async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(input)).pathname
     const body = JSON.parse(String(init?.body)) as Body
     calls.push({ path, body, at: clock.t })
@@ -34,7 +34,7 @@ function harness(answer: Answer, overrides: Partial<Deps> = {}) {
   const deps: Deps = {
     apiKey: 'test-key',
     evmKey: EVM_KEY,
-    fetch,
+    fetch: fake,
     now: () => clock.t,
     sleep: async (ms) => {
       clock.t += ms
