@@ -1,0 +1,70 @@
+import { describe, expect, it, vi } from 'vitest'
+import type { Round, RoundState } from '../../lib/api.types'
+import { readRace } from './race'
+
+const SAMPLES = [
+  { ts: '2026-12-05T10:50:15Z', price: '3419.3751' },
+  { ts: '2026-12-05T10:51:00Z', price: '3401.1' },
+]
+
+function round(state: RoundState, picks: Round['picks'] = []): Round {
+  return {
+    id: 'r-2026-12-05T10:50Z',
+    state,
+    opensAt: '2026-12-05T10:50:00Z',
+    closesAt: '2026-12-05T10:55:00Z',
+    commit: null,
+    openQuote: { price: '3412.55', quoteId: 'q', ref: { topicId: '0.0.1', sequence: 1, consensusTimestamp: '1.0', url: '' } },
+    closeQuote: null,
+    picks,
+    reveal: null,
+    result: null,
+    swap: null,
+  }
+}
+
+const PICK = { player: '0.0.123456', choice: 'DOWN' as const, paymentTx: 'tx', ref: null, outcome: null, refundTx: null }
+
+function deps(r: Round) {
+  return {
+    getRound: vi.fn(async () => r),
+    getPrices: vi.fn(async () => ({ pair: 'WETH/USDC', samples: SAMPLES })),
+  }
+}
+
+describe('readRace', () => {
+  it('routes to the reveal for revealed and void rounds', async () => {
+    expect(await readRace('r', null, deps(round('revealed')))).toEqual({ kind: 'reveal' })
+    expect(await readRace('r', null, deps(round('void')))).toEqual({ kind: 'reveal' })
+  })
+
+  it('keeps polling for racing and closed rounds', async () => {
+    for (const state of ['racing', 'closed'] as const) {
+      const step = await readRace('r', null, deps(round(state)))
+      expect(step.kind === 'view' && step.poll).toBe(true)
+    }
+  })
+
+  it('stops polling for a sealed round', async () => {
+    const step = await readRace('r', null, deps(round('sealed')))
+    expect(step.kind === 'view' && step.poll).toBe(false)
+  })
+
+  it('matches the player pick by account and leaves choice null otherwise', async () => {
+    const picked = await readRace('r', '0.0.123456', deps(round('racing', [PICK])))
+    expect(picked.kind === 'view' && picked.view.choice).toBe('DOWN')
+    const other = await readRace('r', '0.0.999', deps(round('racing', [PICK])))
+    expect(other.kind === 'view' && other.view.choice).toBe(null)
+  })
+
+  it('builds the move from the open quote and the samples after the open', async () => {
+    const step = await readRace('r', null, deps(round('racing')))
+    expect(step.kind === 'view' && step.view.move.length).toBe(2)
+    expect(step.kind === 'view' && step.view.price.length).toBe(2)
+  })
+
+  it('surfaces a failed round read instead of inventing a view', async () => {
+    const failing = { getRound: vi.fn(async () => Promise.reject(new Error('down'))), getPrices: vi.fn() }
+    await expect(readRace('r', null, failing)).rejects.toThrow('down')
+  })
+})
