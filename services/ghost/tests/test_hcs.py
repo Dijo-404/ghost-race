@@ -133,6 +133,64 @@ def test_mirror_reader_errors_on_bad_status() -> None:
         reader.messages(TOPIC)
 
 
+def _reader(handler) -> MirrorReader:
+    return MirrorReader(BASE, http=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def _page(seqs: list[int], next_link: str | None) -> dict:
+    messages = [
+        {"sequence_number": s, "consensus_timestamp": f"{s}.000000000", "message": b64('{"v":1}')}
+        for s in seqs
+    ]
+    return {"messages": messages, "links": {"next": next_link}}
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.test/api/v1/topics/0.0.5001/messages?sequencenumber=gt:1&order=asc",
+        "//evil.test/api/v1/topics/0.0.5001/messages?sequencenumber=gt:1&order=asc",
+        "/api/v1/topics/0.0.9/messages?sequencenumber=gt:1&order=asc",
+    ],
+)
+def test_mirror_reader_rejects_foreign_next_link(link: str) -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, json=_page([1], link))
+
+    with pytest.raises(HcsError, match="bad_response"):
+        _reader(handler).messages(TOPIC)
+    assert len(requested) == 1
+
+
+def test_mirror_reader_rejects_repeated_next_link() -> None:
+    link = f"/api/v1/topics/{TOPIC}/messages?sequencenumber=gt:1&order=asc"
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, json=_page([len(requested)], link))
+
+    with pytest.raises(HcsError, match="bad_response"):
+        _reader(handler).messages(TOPIC)
+    assert len(requested) == 2
+
+
+def test_mirror_reader_rejects_sequence_that_does_not_increase() -> None:
+    pages = {
+        "gt:0": _page([1, 2], f"/api/v1/topics/{TOPIC}/messages?sequencenumber=gt:2&order=asc"),
+        "gt:2": _page([2], None),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=pages[request.url.params["sequencenumber"]])
+
+    with pytest.raises(HcsError, match="bad_response"):
+        _reader(handler).messages(TOPIC)
+
+
 def test_fake_hcs_round_trips_body_and_sequence() -> None:
     fake = FakeHcs()
     body = {"v": 1, "type": "commit", "commitment": "9f2c"}
@@ -150,6 +208,20 @@ def test_fake_hcs_round_trips_body_and_sequence() -> None:
 def test_fake_hcs_rejects_oversized_body() -> None:
     with pytest.raises(HcsError, match="message_too_large"):
         FakeHcs().publish(TOPIC, pad_to(1025))
+
+
+def test_raw_hex_key_is_loaded_as_ecdsa(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = PrivateKey.generate_ecdsa().to_string_ecdsa_raw()
+
+    def no_client(*args, **kwargs):
+        raise AssertionError("construction must not open a client")
+
+    monkeypatch.setattr(hcs, "Client", no_client)
+    pub = HederaPublisher("testnet", "0.0.1234", raw)
+    key = pub._key.public_key()
+    assert key.is_ecdsa()
+    assert key.to_bytes_raw() == PrivateKey.from_string_ecdsa(raw).public_key().to_bytes_raw()
+    assert key.to_bytes_raw() != PrivateKey.from_string_ed25519(raw).public_key().to_bytes_raw()
 
 
 def test_get_publisher_builds_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:

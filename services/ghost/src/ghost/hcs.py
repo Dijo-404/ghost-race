@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Annotated, Any, Protocol
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 from fastapi import Depends
@@ -53,25 +53,30 @@ def encode_body(body: Mapping[str, Any]) -> bytes:
 
 class HederaPublisher:
     def __init__(self, network: str, account_id: str, private_key: str) -> None:
-        self._client = Client(Network(network))
-        self._client.set_operator(
-            AccountId.from_string(account_id), PrivateKey.from_string(private_key)
-        )
+        self._network = network
+        self._account = AccountId.from_string(account_id)
+        self._key = PrivateKey.from_string_ecdsa(private_key)
+        self._client: Client | None = None
 
     def publish(self, topic_id: str, body: Mapping[str, Any]) -> Published:
         data = encode_body(body)
         return self._submit(topic_id, data)
 
+    def _operator_client(self) -> Client:
+        if self._client is None:
+            self._client = Client(Network(self._network))
+            self._client.set_operator(self._account, self._key)
+        return self._client
+
     def _submit(self, topic_id: str, data: bytes) -> Published:
+        client = self._operator_client()
         tx = (
             TopicMessageSubmitTransaction()
             .set_topic_id(TopicId.from_string(topic_id))
             .set_message(data)
         )
-        receipt = tx.execute(self._client)
-        record = (
-            TransactionRecordQuery().set_transaction_id(tx.transaction_id).execute(self._client)
-        )
+        receipt = tx.execute(client)
+        record = TransactionRecordQuery().set_transaction_id(tx.transaction_id).execute(client)
         stamp = record.consensus_timestamp
         return Published(
             sequence=receipt.topic_sequence_number,
@@ -85,22 +90,39 @@ class MirrorReader:
         self._http = http or httpx.Client(timeout=10)
 
     def messages(self, topic_id: str, after_seq: int = 0) -> list[TopicMessage]:
-        url = f"{self._base_url}/api/v1/topics/{topic_id}/messages"
+        url: str | None = f"{self._base_url}/api/v1/topics/{topic_id}/messages"
         params: dict[str, str] | None = {"sequencenumber": f"gt:{after_seq}", "order": "asc"}
         out: list[TopicMessage] = []
+        seen: set[str] = set()
+        last_seq = after_seq
         while url:
             response = self._http.get(url, params=params)
             if response.status_code != 200:
                 raise HcsError("mirror_unavailable")
             page = response.json()
             for item in page.get("messages", []):
+                seq = item.get("sequence_number")
+                if not isinstance(seq, int) or seq <= last_seq:
+                    raise HcsError("bad_response")
+                last_seq = seq
                 message = _parse(item)
                 if message is not None:
                     out.append(message)
             next_link = (page.get("links") or {}).get("next")
-            url = urljoin(self._base_url + "/", next_link) if next_link else None
+            url = self._next_url(topic_id, next_link) if next_link else None
+            if url in seen:
+                raise HcsError("bad_response")
+            seen.add(url)
             params = None
         return out
+
+    def _next_url(self, topic_id: str, link: str) -> str:
+        base = urlsplit(self._base_url)
+        target = urlsplit(urljoin(self._base_url + "/", link))
+        path = f"{base.path.rstrip('/')}/api/v1/topics/{topic_id}/messages"
+        if (target.scheme, target.netloc) != (base.scheme, base.netloc) or target.path != path:
+            raise HcsError("bad_response")
+        return urlunsplit(target)
 
 
 def _parse(item: dict) -> TopicMessage | None:
