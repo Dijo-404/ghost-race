@@ -14,11 +14,13 @@ import type {
   VoidResultMessage,
 } from '@ghost/protocol/types';
 import type { MirrorMessage } from '@ghost/protocol/mirror';
+import { hcsRef, type Network } from '../ref.js';
 
 export type Db = Pick<PoolClient, 'query'>;
 
 export interface ApplyEnv {
   teamAccounts: string[];
+  network: Network;
 }
 
 export interface ApplyResult {
@@ -50,12 +52,11 @@ async function ensureRound(db: Db, id: string): Promise<void> {
   ]);
 }
 
-function quoteValue(m: QuoteMessage): string {
+function quoteValue(m: MirrorMessage, msg: QuoteMessage, network: Network): string {
   return JSON.stringify({
-    quoteId: m.quoteId,
-    requestedAt: m.requestedAt,
-    amountOut: m.amountOut,
-    price: priceOf(m.amountOut),
+    price: priceOf(msg.amountOut),
+    quoteId: msg.quoteId,
+    ref: hcsRef(m.topicId, m.sequence, m.consensusTimestamp, network),
   });
 }
 
@@ -94,22 +95,28 @@ async function applyReveal(db: Db, m: MirrorMessage, msg: RevealMessage): Promis
   return { applied: true };
 }
 
-async function applyQuote(db: Db, msg: QuoteMessage): Promise<ApplyResult> {
+async function applyQuote(db: Db, m: MirrorMessage, msg: QuoteMessage, network: Network): Promise<ApplyResult> {
   if (msg.id.startsWith('f-')) {
     const fortune = msg as FortuneQuoteMessage;
-    const { rowCount } = await db.query('update fortunes set close_quote = $2 where id = $1', [fortune.id, quoteValue(msg)]);
+    const { rowCount } = await db.query('update fortunes set close_quote = $2 where id = $1', [fortune.id, quoteValue(m, msg, network)]);
     return rowCount ? { applied: true } : { applied: false, note: `no fortune row for ${fortune.id}` };
   }
   const race = msg as RaceQuoteMessage;
   await ensureRound(db, race.id);
   const column = race.phase === 'open' ? 'open_quote' : 'close_quote';
-  await db.query(`update rounds set ${column} = $2 where id = $1`, [race.id, quoteValue(race)]);
+  await db.query(`update rounds set ${column} = $2 where id = $1`, [race.id, quoteValue(m, race, network)]);
   return { applied: true };
 }
 
 async function applyResult(db: Db, m: MirrorMessage, msg: ResultMessage): Promise<ApplyResult> {
   if (msg.id.startsWith('f-')) {
-    if (msg.status === 'void') return { applied: false, note: `void fortune result for ${msg.id} is not indexed` };
+    if (msg.status === 'void') {
+      const { rowCount } = await db.query(
+        "update fortunes set status = 'void', result_seq = $2 where id = $1 and (result_seq is null or result_seq = $2)",
+        [msg.id, m.sequence],
+      );
+      return rowCount ? { applied: true } : { applied: false, note: `no fortune row for ${msg.id}` };
+    }
     const fortune = msg as FortuneResultMessage;
     const { rowCount } = await db.query(
       'update fortunes set outcome = $2, result_seq = $3 where id = $1 and (result_seq is null or result_seq = $3)',
@@ -170,7 +177,7 @@ export async function applyMessage(db: Db, env: ApplyEnv, m: MirrorMessage, msg:
     case 'reveal':
       return applyReveal(db, m, msg);
     case 'quote':
-      return applyQuote(db, msg);
+      return applyQuote(db, m, msg, env.network);
     case 'result':
       return applyResult(db, m, msg);
     case 'ledger':
