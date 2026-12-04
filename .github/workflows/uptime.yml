@@ -21,6 +21,7 @@ jobs:
       API_URL: ${{ vars.API_URL }}
       TOPIC_COMMITS: ${{ vars.TOPIC_COMMITS }}
       MIRROR_NODE_URL: ${{ vars.MIRROR_NODE_URL }}
+      WATCH_UNTIL: ${{ vars.WATCH_UNTIL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
