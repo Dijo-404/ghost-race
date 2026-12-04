@@ -28,6 +28,8 @@ export type SwapDeps = {
   chainId: number
   weth: Address
   now: () => number
+  // Mainnet ring price, USDC per WETH as priceOf writes it; null when no fresh sample exists.
+  referencePrice: () => string | null
   enforce: (req: { roundId: string; sizeUsd: number; maxSlipBps: number }) => Promise<Check>
   addDailySpend: (sizeUsd: number) => Promise<void>
   recordVeto: (event: { reason: string; sizeUsd: number; roundId: string }) => Promise<unknown>
@@ -88,8 +90,8 @@ function toTx(raw: unknown, to: Address, from: Address, stop: string, chainId: n
   return { to, data: tx.data as Hex, value }
 }
 
-// An approval the executor will broadcast: approve(spender, amount) on WETH, spender Permit2 or the router, amount covering the swap.
-function toApproval(raw: unknown, weth: Address, from: Address, chainId: number, router: Address, amountIn: bigint): TxRequest {
+// An approval the executor will broadcast: approve(spender, amount) on WETH, spender Permit2 or the router, amount covering the swap and no more than the cap.
+function toApproval(raw: unknown, weth: Address, from: Address, chainId: number, router: Address, amountIn: bigint, cap: bigint): TxRequest {
   const tx = toTx(raw, weth, from, 'approval_failed', chainId)
   let call
   try {
@@ -99,7 +101,7 @@ function toApproval(raw: unknown, weth: Address, from: Address, chainId: number,
   }
   const [spender, amount] = call.args as readonly [Address, bigint]
   const spenders = [PERMIT2, router].map((a) => a.toLowerCase())
-  if (call.functionName !== 'approve' || !spenders.includes(spender.toLowerCase()) || amount < amountIn) {
+  if (call.functionName !== 'approve' || !spenders.includes(spender.toLowerCase()) || amount < amountIn || amount > cap) {
     throw new Stop('approval_failed')
   }
   return tx
@@ -144,6 +146,19 @@ function slippageFor(out: bigint, planUnits: bigint, maxSlipBps: number): number
   return Math.min(maxSlipBps, Number(BPS - keep))
 }
 
+// USDC per WETH as 12-decimal integer units, from the ring's priceOf string.
+function scaledPrice(price: string | null): bigint | null {
+  const m = /^(\d+)(?:\.(\d{1,12}))?$/.exec(price ?? '')
+  if (!m) return null
+  const scaled = BigInt(m[1]! + (m[2] ?? '').padEnd(12, '0'))
+  return scaled > 0n ? scaled : null
+}
+
+// WETH wei worth sizeUsd at the reference price, plus maxSlipBps, rounded down. Input above this is a price below the reference.
+function wethCap(planUnits: bigint, refScaled: bigint, maxSlipBps: number): bigint {
+  return (planUnits * 10n ** 24n * (BPS + BigInt(maxSlipBps))) / (refScaled * BPS)
+}
+
 export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<SwapResult> {
   if (req.dir === 'FLAT') return { swapTx: null, error: 'flat_no_trade', vetoed: false }
   const { roundId, sizeUsd, maxSlipBps } = req
@@ -161,6 +176,11 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     } catch (err) {
       deps.log.error('ledger write failed', { roundId, label, error: errorSummary(err) })
     }
+  }
+
+  const veto = async (reason: string): Promise<SwapResult> => {
+    await ledger('veto', () => deps.recordVeto({ reason, sizeUsd, roundId }))
+    return { swapTx: null, error: reason, vetoed: true }
   }
 
   const quoteAt = async (amountIn: bigint, slippageBps: number): Promise<Quote> => {
@@ -208,21 +228,23 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
 
   try {
     const check = await deps.enforce({ roundId, sizeUsd, maxSlipBps })
-    if (!check.allow) {
-      await ledger('veto', () => deps.recordVeto({ reason: check.reason, sizeUsd, roundId }))
-      return { swapTx: null, error: check.reason, vetoed: true }
-    }
+    if (!check.allow) return veto(check.reason)
 
     // shortcut: #18's client quotes WETH->USDC only, so UP (USDC->WETH) cannot be quoted; upgrade when #18 adds a tokenIn or direction field.
     if (req.dir === 'UP') throw new Stop('direction_unsupported')
     const router = ROUTERS[deps.chainId]
     if (!router) throw new Stop('chain_mismatch')
 
-    // Sized from the swap chain's own pool: the mainnet ring price does not describe the testnet pool.
+    // The pool sizes its own WETH input, so the cap comes from the mainnet reference, which the pool cannot move.
+    const ref = scaledPrice(deps.referencePrice())
+    if (ref === null) return veto('no_reference_price')
+
     // shortcut: linear in the probe price, so price impact at large sizes is left to the band veto; upgrade if sizes grow.
     const probe = await quoteAt(PROBE_WETH, maxSlipBps)
     const amountIn = (planUnits * PROBE_WETH) / BigInt(probe.amountOut)
     if (amountIn <= 0n) throw new Stop('quote_failed')
+    const cap = wethCap(planUnits, ref, maxSlipBps)
+    if (amountIn > cap) return veto('price_below_reference')
 
     let approval: unknown
     try {
@@ -239,27 +261,26 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
       throw new Stop('approval_failed')
     }
     if (approval) {
-      const approve = toApproval(approval, deps.weth, deps.wallet.address, deps.chainId, router, amountIn)
+      const approve = toApproval(approval, deps.weth, deps.wallet.address, deps.chainId, router, amountIn, cap)
       const { receipt } = await broadcast(approve, 'approval_failed', null)
       if (receipt.status === 'reverted') return { swapTx: null, error: 'approval_failed', vetoed: false }
     }
 
-    const slipVeto = async (): Promise<SwapResult> => {
-      await ledger('veto', () => deps.recordVeto({ reason: 'slippage_too_high', sizeUsd, roundId }))
-      return { swapTx: null, error: 'slippage_too_high', vetoed: true }
-    }
-
     let quote = await quoteAt(amountIn, maxSlipBps)
-    if (!inBand(BigInt(quote.amountOut), planUnits, maxSlipBps)) return slipVeto()
+    if (!inBand(BigInt(quote.amountOut), planUnits, maxSlipBps)) return veto('slippage_too_high')
     // The first quote's floor can sit below the plan floor, so the on-chain tolerance is tightened and quoted again.
     const tol = slippageFor(BigInt(quote.amountOut), planUnits, maxSlipBps)
     if (tol < maxSlipBps) quote = await quoteAt(amountIn, tol)
+
+    // The final quote can differ from the probe, so its input is capped again before anything is signed.
+    if (!/^\d+$/.test(quote.amountIn)) throw new Stop('quote_failed')
+    if (BigInt(quote.amountIn) > cap) return veto('price_below_reference')
 
     const out = BigInt(quote.amountOut)
     const slippage = slippageJson.safeParse(quote.raw)
     const floorHolds = out * (BPS - BigInt(tol)) >= planUnits * (BPS - BigInt(maxSlipBps))
     if (!slippage.success || slippage.data.quote.slippage > tol / 100 || !inBand(out, planUnits, maxSlipBps) || !floorHolds) {
-      return slipVeto()
+      return veto('slippage_too_high')
     }
 
     let signature: Hex | undefined

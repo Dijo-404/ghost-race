@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import type { Context } from './ctx.js'
 import { createFakeHcs } from './hcs.js'
-import { buildWallet, createSwapRouter, executorClient, vetoRecorder } from './internal/swap.js'
+import { buildWallet, createSwapRouter, executorClient, referencePrice, vetoRecorder } from './internal/swap.js'
+import { createRing } from './prices.js'
 import { createServer } from './server.js'
 import { ROUTERS, executeSwap, type Receipt, type SwapDeps } from './swap.js'
 import { UniswapError } from './uniswap.js'
@@ -38,7 +39,15 @@ function quoteFor(chainId = 11155111, raw: Record<string, unknown> = {}) {
 
 const approveData = (spender: Address, amount: bigint) =>
   encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [spender, amount] })
-const approvalTx = { to: WETH, data: approveData(PERMIT2, maxUint256), value: '0' }
+const approvalTx = { to: WETH, data: approveData(PERMIT2, 10n ** 15n), value: '0' }
+
+// Constant-price pool: amountOut in USDC units for the WETH amountIn at `price` whole USDC per WETH.
+const pool = (price: bigint) => async (req: { amountIn: string; slippageTolerance?: number }) => ({
+  ...quoteFor(),
+  amountIn: req.amountIn,
+  amountOut: ((BigInt(req.amountIn) * price * 1_000_000n) / 10n ** 18n).toString(),
+  raw: { quote: { quoteId: 'q-1', slippage: req.slippageTolerance } },
+})
 const swapTx = { to: ROUTER, data: '0xdead', value: '0' }
 
 function makeDeps(over: Partial<SwapDeps> = {}) {
@@ -58,6 +67,7 @@ function makeDeps(over: Partial<SwapDeps> = {}) {
     chainId: 11155111,
     weth: WETH,
     now: () => 0,
+    referencePrice: () => '5000',
     enforce: vi.fn(async () => ({ allow: true as const })),
     addDailySpend: vi.fn(async () => {}),
     recordVeto: vi.fn(async () => {}),
@@ -328,6 +338,84 @@ describe('executeSwap', () => {
     })
   })
 
+  describe('WETH input cap against the mainnet reference', () => {
+    const CAP = 1_005_000_000_000_000n // 5 USDC at 5000 with 50 bps above
+
+    const sized = (price: bigint, over: Partial<SwapDeps> = {}) => {
+      const deps = makeDeps(over)
+      vi.mocked(deps.uniswap.quote).mockImplementation(pool(price))
+      return deps
+    }
+
+    it('vetoes a manipulated pool at 10 USDC per WETH before any approval or signing', async () => {
+      const deps = sized(10n)
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'price_below_reference', vetoed: true })
+      expect(deps.recordVeto).toHaveBeenCalledWith({ reason: 'price_below_reference', sizeUsd: SIZE, roundId: ROUND })
+      expect(deps.uniswap.checkApproval).not.toHaveBeenCalled()
+      expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+      expect(deps.addDailySpend).not.toHaveBeenCalled()
+    })
+
+    it('vetoes a pool 1% cheaper than the reference', async () => {
+      const deps = sized(4950n)
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'price_below_reference', vetoed: true })
+      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+    })
+
+    it('passes a Sepolia pool priced 30x above the mainnet reference, buying less WETH', async () => {
+      const deps = sized(150_000n)
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: HASH, error: null, vetoed: false })
+      expect(deps.recordVeto).not.toHaveBeenCalled()
+      expect(deps.uniswap.quote).toHaveBeenNthCalledWith(2, expect.objectContaining({ amountIn: '33333333333333' }), { priority: 'score' })
+    })
+
+    it('accepts an input exactly at the cap and vetoes one unit above it', async () => {
+      expect(await executeSwap(sized(5000n, { referencePrice: () => '5025' }), REQ)).toMatchObject({ swapTx: HASH, vetoed: false })
+      const over = sized(5000n, { referencePrice: () => '5025.000000000001' })
+      expect(await executeSwap(over, REQ)).toEqual({ swapTx: null, error: 'price_below_reference', vetoed: true })
+      expect(over.wallet.sendRawTransaction).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['missing', null],
+      ['zero', '0'],
+      ['malformed', 'n/a'],
+    ])('vetoes with no_reference_price when the reference is %s, before any quote', async (_name, price) => {
+      const deps = makeDeps({ referencePrice: () => price })
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'no_reference_price', vetoed: true })
+      expect(deps.recordVeto).toHaveBeenCalledWith({ reason: 'no_reference_price', sizeUsd: SIZE, roundId: ROUND })
+      expect(deps.uniswap.quote).not.toHaveBeenCalled()
+      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+    })
+
+    it('vetoes when the probe passes but the final quote input is above the cap, before signing', async () => {
+      const deps = makeDeps()
+      const at = pool(5000n)
+      vi.mocked(deps.uniswap.quote)
+        .mockImplementationOnce(at)
+        .mockImplementationOnce(async (req) => ({ ...(await at(req)), amountIn: (CAP + 1n).toString() }))
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'price_below_reference', vetoed: true })
+      expect(deps.wallet.signTransaction).not.toHaveBeenCalled()
+      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+      expect(deps.addDailySpend).not.toHaveBeenCalled()
+    })
+
+    it('refuses an approval above the cap with no send', async () => {
+      const deps = sized(5000n)
+      vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: { ...approvalTx, data: approveData(PERMIT2, CAP + 1n) } })
+      expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: 'approval_failed', vetoed: false })
+      expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
+    })
+
+    it('accepts an approval exactly at the cap', async () => {
+      const deps = sized(5000n)
+      vi.mocked(deps.uniswap.checkApproval).mockResolvedValueOnce({ approval: { ...approvalTx, data: approveData(PERMIT2, CAP) } })
+      expect(await executeSwap(deps, REQ)).toMatchObject({ swapTx: HASH, vetoed: false })
+      expect(deps.wallet.sendRawTransaction).toHaveBeenCalledTimes(2)
+    })
+  })
+
   it('does not send the swap when the budget ran out during the approval', async () => {
     let t = 0
     const deps = makeDeps({
@@ -577,6 +665,27 @@ describe('vetoRecorder', () => {
     expect(hcs.messages('ledger')).toEqual([
       expect.objectContaining({ type: 'ledger', kind: 'veto', source: 'guardrail', amount: '0', unit: 'tinybar', ref: ROUND }),
     ])
+  })
+})
+
+describe('referencePrice', () => {
+  const at = (iso: string) => Date.parse(iso)
+  const source = () => {
+    const ring = createRing(10)
+    ring.push({ ts: '2026-12-05T10:00:00Z', price: '3000.5', quoteId: 'q-1' })
+    return ring
+  }
+
+  it('returns the latest sample within the last 60 s', () => {
+    expect(referencePrice(at('2026-12-05T10:00:59Z'), source())).toBe('3000.5')
+  })
+
+  it('returns null once the newest sample is older than 60 s, so the swap vetoes', () => {
+    expect(referencePrice(at('2026-12-05T10:01:01Z'), source())).toBeNull()
+  })
+
+  it('returns null when the ring holds no sample', () => {
+    expect(referencePrice(at('2026-12-05T10:00:01Z'), createRing(10))).toBeNull()
   })
 })
 
