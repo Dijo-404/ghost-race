@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { commitmentOf } from '@ghost/protocol/hash'
-import { parseArgs, runE2e } from './e2e.js'
+import { interruptHandler, parseArgs, runE2e } from './e2e.js'
 import type { Deps } from './e2e.js'
 import { nextId } from './lib/e2e/round.js'
 import { renderTable } from './lib/e2e/table.js'
@@ -33,14 +33,14 @@ function ids(count: number): string[] {
   return out
 }
 
-// One round's messages: commit at T-60 s, reveal after close, result after the reveal, quotes on the rounds topic.
-// `late` puts the reveal at close+70 s and the result at close+85 s, as settlement does when it polls.
-async function roundMessages(id: string, seq: number, opts: { tamper?: boolean; reveal?: boolean; late?: boolean } = {}) {
+// One round's messages: commit at T-60 s, reveal `revealAfter` seconds after close (default 30), result 15 s after the reveal.
+// Quotes sit on the rounds topic.
+async function roundMessages(id: string, seq: number, opts: { tamper?: boolean; reveal?: boolean; revealAfter?: number } = {}) {
   const opensMs = Date.parse(`${id.slice(2, 18)}:00Z`)
   const opensSec = opensMs / 1000
   const closesSec = opensSec + 300
-  const revealSec = closesSec + (opts.late ? 70 : 30)
-  const resultSec = closesSec + (opts.late ? 85 : 45)
+  const revealSec = closesSec + (opts.revealAfter ?? 30)
+  const resultSec = revealSec + 15
   const commitment = await commitmentOf(PLAN, SALT)
   const commit = {
     v: 1,
@@ -71,7 +71,7 @@ async function fixture(
   opts: {
     tamperAt?: number
     noRevealAt?: number
-    lateAt?: number
+    revealAfter?: { at: number; sec: number }
     junkAt?: number
     paidAt?: number[]
     freeAt?: number[]
@@ -86,7 +86,7 @@ async function fixture(
     const built = await roundMessages(id, seq, {
       tamper: i === opts.tamperAt,
       reveal: i !== opts.noRevealAt,
-      late: i === opts.lateAt,
+      revealAfter: opts.revealAfter?.at === i ? opts.revealAfter.sec : undefined,
     })
     topics[COMMITS]!.push(...built.commits)
     topics[ROUNDS]!.push(...built.rounds)
@@ -100,13 +100,17 @@ async function fixture(
   return { current: list[0]!, picks, topics }
 }
 
+type Clock = { t: number }
+
 // Shows each Mirror message only once the fake clock passes its consensus time, and honors sequencenumber=gt:N.
-function fakeFetch(f: Fixture, now: () => number): typeof fetch {
+// Each call advances the clock by `latencyMs` first, as a slow Mirror Node would.
+function fakeFetch(f: Fixture, clock: Clock, latencyMs: number): typeof fetch {
   const reply = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   type Raw = { consensus_timestamp: string; sequence_number: number }
   const seconds = (m: Raw) => Number(m.consensus_timestamp.split('.')[0]) * 1000
   return (async (input: string | URL | Request) => {
+    clock.t += latencyMs
     const url = new URL(String(input))
     if (url.pathname === '/api/rounds/current') return reply(200, { id: f.current })
     const round = /^\/api\/rounds\/(r-[^/]+)$/.exec(url.pathname)
@@ -118,22 +122,30 @@ function fakeFetch(f: Fixture, now: () => number): typeof fetch {
     const topic = /^\/api\/v1\/topics\/([\d.]+)\/messages$/.exec(url.pathname)
     if (topic) {
       const after = Number(/gt:(\d+)/.exec(url.searchParams.get('sequencenumber') ?? '')?.[1] ?? 0)
-      const messages = ((f.topics[topic[1]!] ?? []) as Raw[]).filter((m) => seconds(m) <= now() && m.sequence_number > after)
+      const messages = ((f.topics[topic[1]!] ?? []) as Raw[]).filter((m) => seconds(m) <= clock.t && m.sequence_number > after)
       return reply(200, { messages, links: { next: null } })
     }
     return reply(404, {})
   }) as typeof fetch
 }
 
-function harness(f: Fixture, startMs = START) {
-  const clock = { t: startMs }
+// Answers requests whose path matches `path` with `reply`, and sends the rest to `inner`.
+function routed(inner: typeof fetch, path: RegExp, reply: () => Response): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    if (path.test(new URL(String(input)).pathname)) return reply()
+    return inner(input)
+  }) as typeof fetch
+}
+
+function harness(f: Fixture, startMs = START, latencyMs = 0) {
+  const clock: Clock = { t: startMs }
   const lines: string[] = []
   const d: Deps = {
     apiUrl: 'https://api.test',
     mirrorUrl: 'https://mirror.test',
     commitsTopic: COMMITS,
     roundsTopic: ROUNDS,
-    fetch: fakeFetch(f, () => clock.t),
+    fetch: fakeFetch(f, clock, latencyMs),
     now: () => clock.t,
     sleep: async (ms: number) => {
       clock.t += ms
@@ -196,6 +208,22 @@ describe('runE2e', () => {
     expect(rows[0]).toMatchObject({ red: true, result: 'red: reveal_missing', reveal: '-' })
   })
 
+  it('rejects a reveal that lands just after the grace, even when Mirror polls are slow', async () => {
+    const f = await fixture(1, { revealAfter: { at: 0, sec: 605 }, paidAt: [0] })
+    const { d } = harness(f, START, 300)
+    const rows: Row[] = []
+    expect(await runE2e(['--rounds', '1', '--min-paid', '0'], d, rows)).toBe(1)
+    expect(rows[0]).toMatchObject({ red: true, result: 'red: reveal_missing', reveal: '-' })
+  })
+
+  it('keeps a reveal that lands just inside the grace green under the same slow polls', async () => {
+    const f = await fixture(1, { revealAfter: { at: 0, sec: 590 }, paidAt: [0] })
+    const { d } = harness(f, START, 300)
+    const rows: Row[] = []
+    expect(await runE2e(['--rounds', '1', '--min-paid', '0'], d, rows)).toBe(0)
+    expect(rows[0]).toMatchObject({ red: false, result: 'green' })
+  })
+
   // Scope says non-JSON messages are skipped. Today the reader throws on one, so this stays a known failure until #72 lands.
   it.fails('skips a non-JSON Mirror message and stays green (#72)', async () => {
     const f = await fixture(1, { junkAt: 0, paidAt: [0] })
@@ -206,7 +234,7 @@ describe('runE2e', () => {
   })
 
   it('keeps a round green when the result lands after the reveal, polling until both exist', async () => {
-    const f = await fixture(1, { lateAt: 0, paidAt: [0] })
+    const f = await fixture(1, { revealAfter: { at: 0, sec: 70 }, paidAt: [0] })
     const { d, lines } = harness(f)
     const rows: Row[] = []
     expect(await runE2e(['--rounds', '1', '--min-paid', '0'], d, rows)).toBe(0)
@@ -242,5 +270,42 @@ describe('runE2e', () => {
     const { d, lines } = harness(f)
     expect(await runE2e(['--rounds', '2', '--min-paid', '0'], d)).toBe(1)
     expect(lines.at(-1)).toContain('red: commitment_mismatch')
+  })
+
+  it('shows red mirror_unavailable after the Mirror retries fail and exits 1', async () => {
+    const f = await fixture(1, { paidAt: [0] })
+    const { d } = harness(f)
+    let attempts = 0
+    d.fetch = routed(d.fetch, /^\/api\/v1\/topics\//, () => {
+      attempts++
+      throw new TypeError('fetch failed')
+    })
+    const rows: Row[] = []
+    expect(await runE2e(['--rounds', '1', '--min-paid', '0'], d, rows)).toBe(1)
+    expect(rows[0]).toMatchObject({ red: true, result: 'red: mirror_unavailable', commit: '-', reveal: '-' })
+    expect(attempts).toBeGreaterThanOrEqual(4)
+  }, 20_000)
+
+  it('shows red api_unavailable when the round API keeps failing and exits 1', async () => {
+    const f = await fixture(1, { paidAt: [0] })
+    const { d } = harness(f)
+    d.fetch = routed(d.fetch, /^\/api\/rounds\/r-/, () => new Response('oops', { status: 500 }))
+    const rows: Row[] = []
+    expect(await runE2e(['--rounds', '1', '--min-paid', '0'], d, rows)).toBe(1)
+    expect(rows[0]).toMatchObject({ red: true, result: 'red: api_unavailable', paid: null, rules: ['ok', 'ok', 'ok', 'ok', 'ok'] })
+  })
+})
+
+describe('interrupt', () => {
+  it('prints the rows finished so far and exits 1', () => {
+    const lines: string[] = []
+    const codes: number[] = []
+    const rows: Row[] = [
+      { id: 'r-2026-12-05T10:05Z', commit: '3', reveal: '4', rules: ['ok', 'ok', 'ok', 'ok', 'ok'], note: '-', paid: 1, result: 'green', red: false },
+    ]
+    interruptHandler(rows, (l) => lines.push(l), (c) => codes.push(c))()
+    expect(lines).toEqual([renderTable(rows)])
+    expect(lines[0]).toContain('| r-2026-12-05T10:05Z | 3 | 4 | ok | ok | ok | ok | ok | - | 1 | green |')
+    expect(codes).toEqual([1])
   })
 })

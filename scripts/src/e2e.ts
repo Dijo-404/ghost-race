@@ -62,6 +62,13 @@ async function loadInput(d: Deps, feed: Feed, id: string): Promise<VerifyInput |
   return buildVerifyInput(feed.commits, feed.rounds, id)
 }
 
+// Mirror consensus timestamps are "seconds.nanos". Unparseable values fail closed as late.
+function inGrace(consensusTimestamp: string, deadlineMs: number): boolean {
+  const [sec, nanos = ''] = consensusTimestamp.split('.')
+  const ms = Number(sec) * 1000 + Number(nanos.padEnd(9, '0').slice(0, 3))
+  return Number.isFinite(ms) && ms <= deadlineMs
+}
+
 async function awaitRound(
   d: Deps,
   feed: Feed,
@@ -69,12 +76,14 @@ async function awaitRound(
   deadlineMs: number,
 ): Promise<{ input: VerifyInput; report: VerifyReport } | null> {
   for (;;) {
-    const input = await loadInput(d, feed, id)
-    if (input === null) return null
+    const loaded = await loadInput(d, feed, id)
+    if (loaded === null) return null
+    const late = loaded.reveal !== null && !inGrace(loaded.reveal.ref.consensusTimestamp, deadlineMs)
+    const input = late ? { ...loaded, reveal: null } : loaded
     const report = await verifyRound(input)
     const complete = input.reveal !== null && input.result !== null
     const limit = input.reveal === null ? deadlineMs : deadlineMs + RESULT_LAG_MS
-    if (complete || d.now() >= limit) return { input, report }
+    if (late || complete || d.now() >= limit) return { input, report }
     d.out(`${id}: ${input.reveal === null ? 'no reveal yet' : 'no result yet'}, polling`)
     await d.sleep(POLL_MS)
   }
@@ -132,12 +141,16 @@ export async function runE2e(argv: string[], d: Deps, rows: Row[] = []): Promise
   return exitCode(rows, minPaid)
 }
 
+export function interruptHandler(rows: Row[], out: (line: string) => void, exit: (code: number) => void): () => void {
+  return () => {
+    out(renderTable(rows))
+    exit(1)
+  }
+}
+
 export default async function (argv: string[]) {
   const rows: Row[] = []
-  process.once('SIGINT', () => {
-    console.log(renderTable(rows))
-    process.exit(1)
-  })
+  process.once('SIGINT', interruptHandler(rows, (line) => console.log(line), (code) => process.exit(code)))
   const code = await runE2e(argv, {
     apiUrl: need('API_URL').replace(/\/+$/, ''),
     mirrorUrl: need('MIRROR_NODE_URL'),
