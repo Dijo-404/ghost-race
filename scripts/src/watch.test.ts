@@ -108,6 +108,16 @@ describe('watch', () => {
     expect(w.lines.some((l) => l.startsWith('FAIL freshness') && l.includes('420 s old'))).toBe(true)
   })
 
+  it('exits 1 for a paused ghost: the api still reports ghost up, so only the stale commit fails', async () => {
+    const w = run(ENV, {
+      [`${MIRROR}/api/v1/topics/${TOPIC}/messages`]: () =>
+        json(200, { messages: [message(1, 3600), message(2, 900)], links: { next: null } }),
+    })
+    expect(await w.code()).toBe(1)
+    expect(w.lines.some((l) => l.startsWith('PASS api'))).toBe(true)
+    expect(w.lines.some((l) => l.startsWith('FAIL freshness'))).toBe(true)
+  })
+
   it('exits 1 when the topic has no messages', async () => {
     const w = run(ENV, {
       [`${MIRROR}/api/v1/topics/${TOPIC}/messages`]: () => json(200, { messages: [], links: { next: null } }),
