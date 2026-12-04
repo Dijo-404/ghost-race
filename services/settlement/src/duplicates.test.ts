@@ -39,6 +39,10 @@ function harness(opts: { commits?: MirrorMessage[]; rounds?: MirrorMessage[]; pi
   const commits = [...(opts.commits ?? [])]
   const rounds = [...(opts.rounds ?? [])]
   const kv = new Map<string, unknown>(opts.scored ? [[`scored:${ROUND}`, true]] : [])
+  const down = new Set<string>()
+  const guard = (key: string) => {
+    if (down.has(key)) throw new Error(`kv down: ${key}`)
+  }
   const picks = new Map<string, PicksRow[]>([[ROUND, opts.picks ?? [pick()]]])
   const hcs = createFakeHcs({ clock: () => now.getTime() })
   const refund = vi.fn<GhostClient['refund']>(async () => ({ tx: `refund-${Math.random().toString(36).slice(2, 8)}` }))
@@ -49,8 +53,12 @@ function harness(opts: { commits?: MirrorMessage[]; rounds?: MirrorMessage[]; pi
     warn(line)
   })
   const store: DuplicateStore = {
-    getKv: async <T>(key: string) => (kv.has(key) ? (kv.get(key) as T) : null),
+    getKv: async <T>(key: string) => {
+      guard(key)
+      return kv.has(key) ? (kv.get(key) as T) : null
+    },
     setKv: async (key, value) => {
+      guard(key)
       kv.set(key, value)
     },
     picks: async (roundId) => picks.get(roundId) ?? [],
@@ -84,13 +92,20 @@ function harness(opts: { commits?: MirrorMessage[]; rounds?: MirrorMessage[]; pi
     warn,
     commits,
     rounds,
+    down,
     poll: async () => {
-      await engine.tick()
-      now = new Date(now.getTime() + POLL_MS)
+      try {
+        await engine.tick()
+      } finally {
+        now = new Date(now.getTime() + POLL_MS)
+      }
     },
     voids: () => hcs.messages('rounds').filter((m) => m.type === 'result' && 'status' in m && m.status === 'void'),
   }
 }
+
+// Settlement stops watching a round once the entry window and its hand-off grace have passed (about 4 polls here).
+const SETTLED_POLLS = 5
 
 describe('duplicate commit detector', () => {
   it('publishes nothing for a single commit', async () => {
@@ -185,5 +200,79 @@ describe('duplicate commit detector', () => {
     expect(h.voids()).toHaveLength(0)
     expect(h.refund).not.toHaveBeenCalled()
     expect(h.logs.some((line) => line.includes('duplicate_after_result'))).toBe(true)
+  })
+
+  it('refunds a pick that enters after the void is sent, and only once', async () => {
+    const h = harness({ commits: [commit(1), commit(2)], picks: [] })
+    await h.poll()
+    expect(h.voids()).toHaveLength(1)
+    h.picks.get(ROUND)!.push(pick({ id: 'late-entry', player_account: '0.0.9', payment_tx: '0.0.9@1764929000.000000009' }))
+    for (let i = 0; i < SETTLED_POLLS; i++) await h.poll()
+    expect(h.refund).toHaveBeenCalledTimes(1)
+    expect(h.refund).toHaveBeenCalledWith({ roundId: ROUND, account: '0.0.9', amountTinybar: '50000000', reason: 'void_round' })
+    expect(h.voids()).toHaveLength(1)
+  })
+
+  it('keeps a pick without a pick message pending until it is published, then refunds it', async () => {
+    const h = harness({ commits: [commit(1), commit(2)], picks: [pick({ hcs_seq: null })] })
+    await h.poll()
+    await h.poll()
+    expect(h.refund).not.toHaveBeenCalled()
+    expect(h.kv.get('void-pending')).toEqual([ROUND])
+    h.picks.get(ROUND)![0]!.hcs_seq = '7'
+    for (let i = 0; i < SETTLED_POLLS; i++) await h.poll()
+    expect(h.refund).toHaveBeenCalledTimes(1)
+    expect(h.kv.get('void-pending')).toEqual([])
+  })
+
+  it('never refunds a pick rejected before its pick message, and lets the round settle', async () => {
+    const h = harness({ commits: [commit(1), commit(2)], picks: [pick({ hcs_seq: null })] })
+    h.kv.set('pick-rejected:p1', { reason: 'bad_amount' })
+    for (let i = 0; i < SETTLED_POLLS; i++) await h.poll()
+    expect(h.refund).not.toHaveBeenCalled()
+    expect(h.kv.get('void-pending')).toEqual([])
+    expect(h.voids()).toHaveLength(1)
+  })
+
+  it('never refunds a free pick', async () => {
+    const h = harness({ commits: [commit(1), commit(2)], picks: [pick({ payment_tx: 'free-abc' })] })
+    for (let i = 0; i < SETTLED_POLLS; i++) await h.poll()
+    expect(h.refund).not.toHaveBeenCalled()
+  })
+
+  it('does not write scored before the entry window has passed', async () => {
+    const h = harness({ commits: [commit(1), commit(2)] })
+    await h.poll()
+    expect(h.kv.get(`scored:${ROUND}`)).toBeUndefined()
+    for (let i = 0; i < SETTLED_POLLS; i++) await h.poll()
+    expect(h.kv.get(`scored:${ROUND}`)).toBe(true)
+    expect(h.voids()).toHaveLength(1)
+  })
+
+  it('does not void for a commit whose ID is not a valid round', async () => {
+    const h = harness({ commits: [commit(1, { id: 'r-garbage' }), commit(2, { id: 'r-garbage' })] })
+    await h.poll()
+    expect(h.voids()).toHaveLength(0)
+    expect(h.logs.some((line) => line.includes('void round failed'))).toBe(false)
+  })
+
+  it('still voids after a crash on the first tick that left the pending list unread', async () => {
+    const h = harness({ commits: [commit(1), commit(2)] })
+    h.down.add('void-pending')
+    await expect(h.poll()).rejects.toThrow('kv down')
+    h.down.clear()
+    for (let i = 0; i < 3; i++) await h.poll()
+    expect(h.voids()).toHaveLength(1)
+  })
+
+  it('keeps the round when the refund call fails, and refunds on the next poll', async () => {
+    const h = harness({ commits: [commit(1), commit(2)] })
+    h.refund.mockRejectedValueOnce(new Error('ghost unreachable'))
+    await h.poll()
+    expect(h.voids()).toHaveLength(1)
+    expect(h.kv.get('void-pending')).toEqual([ROUND])
+    for (let i = 0; i < SETTLED_POLLS; i++) await h.poll()
+    expect(h.refund).toHaveBeenCalledTimes(2)
+    expect(h.voids()).toHaveLength(1)
   })
 })
