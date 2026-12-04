@@ -60,7 +60,8 @@ export function GhostProfile({ name, identity, stats }: Props) {
         <p className="text-sm text-muted">{`API differs; updated ${stats.record.updated}`}</p>
       )}
 
-      {!record && <p>The API did not answer. Try again in a few seconds.</p>}
+      {!record && !stats && <p>The API did not answer. Try again in a few seconds.</p>}
+      {!record && stats && <p>The record is invalid; no record shown.</p>}
 
       {record && record.n === 0 && <p>No rounds yet.</p>}
       {record && record.n > 0 && (

@@ -2,6 +2,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { mockGhostStats } from '../../lib/mock'
 import { GhostProfile } from './GhostProfile'
+import type { GhostStats } from '../../lib/api.types'
 import type { GhostIdentity, GhostRecord } from '../../lib/ens'
 
 const ENV: GhostIdentity = {
@@ -17,6 +18,11 @@ const ENV: GhostIdentity = {
 }
 const ENS_RECORD: GhostRecord = { w: 3, l: 1, t: 0, n: 4, brier: 0.2, fortuneHit: '1/2', updated: '2026-12-05T11:00:00Z' }
 const ENS: GhostIdentity = { ...ENV, name: 'ghost.example.eth', source: 'ens', error: null, record: ENS_RECORD }
+
+// The API sends updated null before any ok round; api.types still types it as a string.
+function apiStats(record: unknown): GhostStats {
+  return { ...mockGhostStats(), record } as GhostStats
+}
 
 describe('GhostProfile', () => {
   it('falls back to API stats with a label and the env error', () => {
@@ -44,13 +50,40 @@ describe('GhostProfile', () => {
     expect(html).not.toContain(stats.ghostAccount)
   })
 
-  it('shows "No rounds yet." in place of metrics when n is 0', () => {
-    const stats = mockGhostStats()
-    stats.record = { ...stats.record, w: 0, l: 0, t: 0, n: 0, brier: null }
-    const html = renderToString(<GhostProfile name="" identity={ENV} stats={stats} />)
+  it('shows "No rounds yet." for the API zero-round record with updated null', () => {
+    const html = renderToString(
+      <GhostProfile name="" identity={ENV} stats={apiStats({ w: 0, l: 0, t: 0, n: 0, brier: null, fortuneHit: '0/0', updated: null })} />,
+    )
 
     expect(html).toContain('No rounds yet.')
+    expect(html).not.toContain('did not answer')
     expect(html).not.toContain('Brier score')
+  })
+
+  it('shows the W/L/T record when n > 0 and the API sends updated null', () => {
+    const html = renderToString(
+      <GhostProfile name="" identity={ENV} stats={apiStats({ w: 2, l: 2, t: 1, n: 5, brier: 0.234, fortuneHit: '7/11', updated: null })} />,
+    )
+
+    expect(html).toContain('2 W · 2 L · 1 T')
+    expect(html).not.toContain('did not answer')
+  })
+
+  it('does not render an API record that breaks the rules and says so', () => {
+    const html = renderToString(
+      <GhostProfile name="" identity={ENV} stats={apiStats({ w: 2, l: 2, t: 1, n: 99, brier: 0.234, fortuneHit: '7/11', updated: null })} />,
+    )
+
+    expect(html).toContain('The record is invalid; no record shown.')
+    expect(html).not.toContain('did not answer')
+    expect(html).not.toContain('99 rounds')
+    expect(html).not.toContain('2 W')
+  })
+
+  it('says the API did not answer only when there are no stats', () => {
+    const html = renderToString(<GhostProfile name="" identity={ENV} stats={null} />)
+
+    expect(html).toContain('The API did not answer.')
   })
 
   it('shows the ENS record and flags when the API differs', () => {
