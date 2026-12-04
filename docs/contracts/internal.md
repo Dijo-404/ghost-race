@@ -48,7 +48,7 @@ All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or w
 `POST /refunds` — pay an entry fee back from the ghost account.
 - Request `{"roundId":"r-… or f-…","account":"0.0.123456","amountTinybar":"50000000","reason":"player_beats_ghost"}`. `reason` is `player_beats_ghost`, `void_round`, `late_entry` or `fortune_seal_failed`.
 - `200 {"tx":"0.0.G@1764929500.000000000"}`. Idempotent per (`roundId`, `account`). Writes a `ledger` cost entry itself.
-- `409 REFUND_PENDING` while another call holds the row; `503 UPSTREAM_UNAVAILABLE` when the transfer fails; `502 UPSTREAM_UNAVAILABLE` when the mirror read or the ledger publish fails. A 409, 502 or 503 writes no ledger entry.
+- `409 REFUND_PENDING` while another call holds the row; `503 UPSTREAM_UNAVAILABLE` when the transfer fails; `502 UPSTREAM_UNAVAILABLE` when the mirror read or the ledger publish fails, or the mirror has not caught up past an expired transfer ID. A 409, 502 or 503 writes no ledger entry.
 
 ## settlement (`SETTLEMENT_URL`, default port 8002)
 
