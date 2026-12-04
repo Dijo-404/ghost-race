@@ -24,6 +24,63 @@ Also: **Ghost's Fortune**, a side mode where the same seal backs a checkable nex
 
 The Hedera topics are the source of truth. The Postgres cache can be rebuilt from the Mirror Node. Each topic's submit key is held by our services, so nobody else can write to it, and anyone can read all three through the Mirror Node. The full diagrams (components, one round, pick hand-off, verify trust boundary) are in [docs/architecture.md](docs/architecture.md).
 
+Components at a glance:
+
+```mermaid
+flowchart LR
+    subgraph CLIENT["Player browser"]
+        WEB["apps/web<br/>Next.js, Verify"]
+        HP["HashPack wallet<br/>(client only)"]
+    end
+
+    subgraph OURS["Our services"]
+        GHOST["ghost<br/>Python, FastAPI"]
+        SETTLE["settlement<br/>TypeScript scheduler"]
+        API["api<br/>Express, x402 routes, indexer"]
+        PROTO["@ghost/protocol<br/>mirror reader, hashing, verify"]
+        PG[("Postgres cache<br/>packages/store")]
+        VAULT[("ghost vault<br/>secrets")]
+    end
+
+    subgraph HEDERA["Hedera network"]
+        HCS["HCS topics<br/>commits, rounds, ledger"]
+        MN["Mirror Node"]
+        HS["HashScan"]
+        HT["Hedera testnet<br/>HBAR accounts"]
+    end
+
+    UNI["Uniswap Trading API"]
+    ENS["ENSv2 on Sepolia<br/>moth.parent.eth"]
+    BLK["Blocky402<br/>x402 facilitator"]
+
+    WEB -->|"pick and fortune calls with x402 payment"| API
+    HP ---|"signs payments"| WEB
+
+    API -->|"verify and settle payment"| BLK
+    BLK -->|"settles HBAR"| HT
+    API -->|"inserts picks and fortunes, indexes rounds and ledger"| PG
+    API -->|"POST /fortunes, POST /refunds"| GHOST
+    API -->|"reads"| PROTO
+
+    SETTLE -->|"POST /commit, /reveal, /refunds"| GHOST
+    GHOST -->|"POST /internal/swap"| SETTLE
+    SETTLE -->|"quotes and testnet swap"| UNI
+    SETTLE -->|"picks, kv, scoring state"| PG
+    SETTLE -->|"reads payment status"| PROTO
+    SETTLE -->|"setText ghostrace.record with hot key"| ENS
+
+    GHOST -->|"salts and plans"| VAULT
+    GHOST -->|"commit, reveal, fortune commit and reveal, refund cost"| HCS
+    SETTLE -->|"quote, pick, result, settle, revenue, veto"| HCS
+
+    PROTO -->|"reads"| MN
+    HCS -->|"replicated to"| MN
+    MN ---|"explorer links"| HS
+
+    WEB -.->|"reads topics and messages"| MN
+    WEB -.->|"resolves ghost name"| ENS
+```
+
 ## Quickstart
 
 Requires Node 22+, npm 10+, Python 3.12+ and [uv](https://docs.astral.sh/uv/). Full local run (Postgres, each service, the web app) and the mock-mode path are in [docs/run.md](docs/run.md).
@@ -36,7 +93,7 @@ npm test
 (cd services/ghost && uv sync && uv run pytest)
 ```
 
-Mock mode needs no keys and no services: set `NEXT_PUBLIC_USE_MOCK=true` in `.env`, then `npm run dev -w @ghost/web` and open http://localhost:3000.
+Mock mode needs no keys and no services: run `NEXT_PUBLIC_USE_MOCK=true npm run dev -w @ghost/web` and open http://localhost:3000. Next.js reads `.env` files only from `apps/web`, so the root `.env` does not reach the web app.
 
 To run the stack, follow [docs/run.md](docs/run.md). The demo script is in [docs/demo.md](docs/demo.md). Each package documents its own commands and extension points in its README: [services/ghost](services/ghost/README.md), [services/settlement](services/settlement/README.md), [services/api](services/api/README.md), [apps/web](apps/web/README.md), [scripts](scripts/README.md), [packages/protocol](packages/protocol/README.md), [packages/store](packages/store/README.md).
 

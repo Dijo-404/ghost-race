@@ -14,10 +14,10 @@ Placeholders: `<roundId>` is the round the take runs on, `<fortuneId>` is a spee
 | 0:15–0:30 | HashScan tab, `commits` topic (`0.0.11729595`) | Show the open `commit` message: a hash, no move. **Pending**: until a round has a commit, use the backup screenshot. | "Bot track records can't be trusted. The move is sealed on the public ledger before the round opens." | Show the saved screenshot |
 | 0:30–1:00 | `/live`, then `/reveal/<roundId>` | Show the race line, then the reveal card: "You beat the ghost!" or "The ghost wins.", and the refund line ("Refund: settling" or "Refunded") | "The ghost is right or wrong, and we say which. If you beat it, your entry fee comes back." | Play the backup reveal clip |
 | 1:00–1:30 | `/verify/<roundId>` | Show the six rules turning green, then tap the tamper control. The copy shows "Tampered copy: salt changed", and rule `commitment_matches` turns red. | "Don't trust us. Your browser checks it, and this copy has one changed character in the salt." | Show the Verify panel from the backup |
-| 1:30–1:50 | `/ledger`, then `/ghost` | On `/ledger`, show Revenue, Costs, Net and the distinct outside payer count, each with its `n`. On `/ghost`, show the ENS name. **Pending**: the failed `setAddr` transaction on Sepolia Etherscan. | "Each sponsor's tech does one job here: Hedera seals and logs, Uniswap prices, ENS names the ghost." | Show the ledger only; skip the Sepolia tab |
-| 1:50–2:10 | `/fortune/<fortuneId>` | Open the speed cookie bought before the take. Show the reveal and the horizon label "speed, 10 min". **Pending**: paid fortune purchase in the browser (see Honest limits). | "Same seal, a faster bet, and you can share the result." | Show the cracked cookie from the backup |
+| 1:30–1:50 | `/ledger`, then `/ghost` | On `/ledger`, show Revenue, Costs, Net and the distinct outside payer count. On `/ghost`, show the ENS name. **Pending**: the failed `setAddr` transaction on Sepolia Etherscan. | "Each sponsor's tech does one job here: Hedera seals and logs, Uniswap prices, ENS names the ghost." | Show the ledger only; skip the Sepolia tab |
+| 1:50–2:10 | `/fortune/<fortuneId>` | Open the speed cookie bought before the take. Show the headline, the deadline countdown and the plan line with its threshold. **Pending**: paid fortune purchase in the browser (see Honest limits). | "Same seal, a faster bet, and you can share the result." | Show the cracked cookie from the backup |
 | 2:10–2:35 | `/verify/<roundId>` | Open rule 6, `swap_matches_plan`. If a swap ran, show its quote ID and transaction. If it did not, the rule reads "Swap skipped." with the reason. | "A skipped swap is shown as skipped. We do not hide it." | Show the rule 6 backup |
-| 2:35–3:00 | Closing slide (no route) | Up to four bullets: testnet only; sample size shown on every metric; verify runs in your browser; next, open ghost registration. | "Next: anyone can register a ghost, and we add more pairs." | Hold the last frame |
+| 2:35–3:00 | Closing slide (no route) | Up to four bullets: testnet only; sample size shown on the ghost stats; verify runs in your browser; next, open ghost registration. | "Next: anyone can register a ghost, and we add more pairs." | Hold the last frame |
 
 Segment lengths add to 180 s: 15 + 15 + 30 + 30 + 20 + 20 + 25 + 25.
 
@@ -36,12 +36,12 @@ The tamper control changes the first character of the salt (`apps/web/components
 
 ## Ledger page
 
-`/ledger` reads `GET /api/ledger`. Revenue and costs are in tinybar. Gas for the Sepolia swap and `setAddr` is shown separately as `gasCostWei` and never added to tinybar. Team accounts from `TEAM_ACCOUNTS` are listed and excluded from revenue. Every metric shows its `n`.
+`/ledger` reads `GET /api/ledger`. Revenue and costs are in tinybar. Gas for the Sepolia swap and `setAddr` is shown separately as `gasCostWei` and never added to tinybar. Team accounts from `TEAM_ACCOUNTS` are listed and excluded from revenue. The ghost stats on `/ghost` show their `n`; the ledger totals do not.
 
 ## Judge questions
 
 1. **Can the ghost pick after seeing the price?** No. The ghost posts `sha256(plan + salt)` to the commits topic before the round opens. Verify rule 2 checks that the commit's consensus time is before `opensAt`. The plan and salt stay hidden until the reveal.
-2. **Is the profit real?** Scoring uses two logged Uniswap quotes, not testnet swap profit or loss. Testnet swap P&L is never shown as performance. Sample sizes are small and shown with each metric.
+2. **Is the profit real?** Scoring uses two logged Uniswap quotes, not testnet swap profit or loss. Testnet swap P&L is never shown as performance. Sample sizes are small; the ghost stats show `n`.
 3. **Why trust the browser?** Verify reads Mirror Node data and recomputes the hash locally. The tamper control shows a failing check on purpose. The ghost's ENS hot key is meant to write `ghostrace.record` only; the `setAddr` refusal is **pending** a live run.
 
 ## Backup plan
@@ -61,7 +61,7 @@ The tamper control changes the first character of the salt (`apps/web/components
 ## Honest limits to say out loud
 
 - Testnet only. No real money changes hands.
-- Small sample sizes. Every metric shows `n`.
+- Small sample sizes. The ghost stats show `n`.
 - Swaps run on Sepolia, whose pools are thin. A swap can fail or be skipped; the UI says so.
 - With `X402_ENABLED=false`, pick and fortune routes accept entries with no payment and give them a `free-` payment ID. Settlement never writes those picks to HCS and books no ledger entry. Such picks are for playtesting only and do not appear on the public record.
 - The browser paid flow (HashPack transfer) does not match the x402 facilitator contract yet; see [docs/x402.md](x402.md).
