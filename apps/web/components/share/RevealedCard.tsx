@@ -14,7 +14,7 @@ export function RevealedCard({ fortune }: Props) {
     <section className="space-y-6">
       <h1 className="text-2xl font-semibold tracking-tight">Fortune</h1>
       {outcome && scored(fortune) ? (
-        <p className={`text-3xl font-semibold ${outcome.hit ? 'text-win' : 'text-fail'}`}>
+        <p className="text-3xl font-semibold text-paper">
           {outcome.hit ? 'Called it' : 'Wrong'}
         </p>
       ) : state === 'void' ? (
