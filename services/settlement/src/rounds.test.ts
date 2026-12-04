@@ -6,7 +6,15 @@ import { GhostError } from './ghostclient.js'
 import type { HcsPublisher } from './hcs.js'
 import { scorePoll, type ResultStore } from './jobs/results.js'
 import { createLogger } from './log.js'
-import { createRounds, roundIdAt, runScheduler, scheduleFor, tryLock, type RoundDeps } from './rounds.js'
+import {
+  createRounds,
+  QUOTE_TOLERANCE_MS,
+  roundIdAt,
+  runScheduler,
+  scheduleFor,
+  tryLock,
+  type RoundDeps,
+} from './rounds.js'
 
 const ID = 'r-2026-12-05T10:05Z' as RaceId
 const NEXT = 'r-2026-12-05T10:10Z' as RaceId
@@ -385,6 +393,55 @@ describe('failure paths', () => {
     expect(h.quotesFor(ID)).toMatchObject([{ phase: 'open' }, { phase: 'close' }])
     await h.tickAt('10:10:01')
     expect(h.revealCalls()).toHaveLength(1)
+  })
+
+  it('a commit hung on one round leaves the next round open quote to land inside the tolerance', async () => {
+    const h = harness({ commit: (input) => (input.id === ID ? new Promise(() => {}) : Promise.resolve({})) })
+    await h.tickNoWait('10:04:00')
+    await h.tickNoWait('10:05:00')
+    await h.tickNoWait('10:09:00')
+    await h.tickNoWait('10:10:14')
+    await vi.waitFor(() => expect(h.quotesFor(NEXT)).toHaveLength(1))
+    expect(h.quotesFor(NEXT)).toMatchObject([{ phase: 'open', requestedAt: '2026-12-05T10:10:14Z' }])
+    expect(at('10:10:14').getTime() - at('10:10:00').getTime()).toBeLessThanOrEqual(QUOTE_TOLERANCE_MS)
+    expect(h.quotesFor(ID)).toHaveLength(0)
+    expect(h.commitCalls(NEXT)).toHaveLength(1)
+    expect(h.results()).toHaveLength(0)
+  })
+
+  it('a kv read that throws for one round does not reject the tick or stall the next round', async () => {
+    const now = at('10:10:00')
+    const store = new Map<string, unknown>()
+    const commit = vi.fn(async () => ({}))
+    const quote = vi.fn(async () => ({
+      quoteId: 'q1',
+      chainId: 1,
+      amountIn: '1000000000000000000',
+      amountOut: '3412550000',
+      requestedAt: '2026-12-05T10:10:00Z',
+      raw: {},
+    }))
+    const rounds = createRounds({
+      kv: {
+        get: async <T>(key: string) => {
+          if (key === `round:${ID}`) throw new Error('kv down')
+          return (store.has(key) ? store.get(key) : null) as T | null
+        },
+        set: async (key, value) => {
+          store.set(key, value)
+        },
+      },
+      ghost: { commit, reveal: vi.fn(async () => ({})) } as unknown as RoundDeps['ghost'],
+      uniswap: { quote } as unknown as RoundDeps['uniswap'],
+      hcs: { publish: vi.fn(async () => ({ sequence: 1, consensusTimestamp: null })) } as unknown as HcsPublisher,
+      clock: () => now,
+      log: createLogger(() => {}),
+      chainId: 1,
+    })
+    await expect(rounds.tick()).resolves.toBeUndefined()
+    await rounds.idle()
+    expect(commit).toHaveBeenCalledWith(expect.objectContaining({ id: NEXT }))
+    expect(quote).toHaveBeenCalledTimes(1)
   })
 })
 
