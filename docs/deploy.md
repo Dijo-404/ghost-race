@@ -38,6 +38,7 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `ENS_NAME` | required | required | required | - | - | ghost, settlement, api hosts |
 | `ENS_OWNER_KEY` | - | empty | - | - | - | never on a host; setup only, kept offline |
 | `ENS_PARENT` | - | - | - | - | - | not read by code; ENS setup input |
+| `ENS_SCOPE_MECHANISM` | - | - | - | - | required | operator shell for ENS setup only; `per-key` or `per-type` |
 | `ENTRY_FEE_TINYBAR` | optional | optional | optional | - | optional | ghost, settlement, api hosts |
 | `ENTRY_WINDOW_SECONDS` | optional | optional | optional | - | - | ghost, settlement, api hosts |
 | `FACILITATOR_URL` | - | - | required | - | - | api host |
@@ -46,6 +47,7 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `FORTUNE_LLM` | optional | - | - | - | - | ghost host |
 | `GHOST_ACCOUNT_ID` | required | required | required | - | required | ghost, settlement, api hosts |
 | `GHOST_DATABASE_URL` | required | - | - | - | - | ghost host secret (`ghost_vault` database) |
+| `GHOST_EVM_ADDRESS` | - | - | - | - | required | operator shell for ENS setup; public address, not a key |
 | `GHOST_EVM_KEY` | - | required | - | - | required | settlement host secret |
 | `GHOST_PAUSED` | optional | optional | - | - | - | ghost and settlement hosts; kill switch |
 | `GHOST_PRIVATE_KEY` | required | - | - | - | required | ghost host secret |
