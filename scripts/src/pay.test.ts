@@ -6,6 +6,8 @@ const PAYER = '0.0.123456'
 const API = 'http://api.test'
 const FEE = '50000000'
 const TERMS: Terms = { ghost: GHOST, network: 'hedera-testnet', maxTinybar: FEE }
+const RESOURCE = 'http://api.test/api/rounds/r-1/pick'
+const REQ = { x402Version: 1, scheme: 'exact', network: 'hedera-testnet', asset: 'HBAR', payTo: GHOST, maxAmountRequired: FEE, resource: RESOURCE, maxTimeoutSeconds: 60 }
 
 type Hit = { path: string; header?: string; body: unknown }
 
@@ -35,6 +37,8 @@ function fakeApi(
             asset: over.asset ?? 'HBAR',
             payTo: over.payTo ?? GHOST,
             maxAmountRequired: over.amount ?? FEE,
+            resource: RESOURCE,
+            maxTimeoutSeconds: 60,
           },
         ],
       })
@@ -59,13 +63,9 @@ afterEach(() => {
 })
 
 describe('parseRequirements', () => {
-  it('reads payTo, asset, amount and network from accepts[0]', () => {
-    expect(parseRequirements({ accepts: [{ network: 'n', asset: 'HBAR', payTo: GHOST, maxAmountRequired: '5' }] })).toEqual({
-      network: 'n',
-      asset: 'HBAR',
-      payTo: GHOST,
-      maxAmountRequired: '5',
-    })
+  it('keeps every accepts[0] field and adds x402Version', () => {
+    const extra = { name: 'Blocky' }
+    expect(parseRequirements({ x402Version: 1, accepts: [{ ...REQ, x402Version: undefined, extra }] })).toEqual({ ...REQ, extra })
   })
 
   it('rejects a 402 body without accepts', () => {
@@ -73,9 +73,17 @@ describe('parseRequirements', () => {
   })
 
   it('rejects a non-numeric amount', () => {
-    expect(() => parseRequirements({ accepts: [{ network: 'n', asset: 'HBAR', payTo: GHOST, maxAmountRequired: '5.5' }] })).toThrow(
-      'no usable accepts[0]',
-    )
+    expect(() => parseRequirements({ x402Version: 1, accepts: [{ ...REQ, maxAmountRequired: '5.5' }] })).toThrow('no usable accepts[0]')
+  })
+
+  it.each(['resource', 'scheme', 'maxTimeoutSeconds'])('rejects accepts[0] without %s', (field) => {
+    const entry: Record<string, unknown> = { ...REQ }
+    delete entry[field]
+    expect(() => parseRequirements({ x402Version: 1, accepts: [entry] })).toThrow('no usable accepts[0]')
+  })
+
+  it('rejects a 402 body without x402Version', () => {
+    expect(() => parseRequirements({ accepts: [REQ] })).toThrow('no usable accepts[0]')
   })
 })
 
@@ -87,7 +95,7 @@ describe('payCheck', () => {
     expect(rows.map((r) => r.pass)).toEqual([true, true, true])
     expect(rows[2]?.detail).toBe('409 PAYMENT_REPLAYED')
     expect(sign).toHaveBeenCalledTimes(1)
-    expect(sign.mock.calls[0]?.[0]).toMatchObject({ payTo: GHOST, asset: 'HBAR' })
+    expect(sign.mock.calls[0]?.[0]).toEqual({ ...REQ, x402Version: 1 })
     expect(api.hits.map((h) => h.header)).toEqual([undefined, 'hdr-1', 'hdr-1'])
     expect(api.hits[0]?.path).toBe('/api/rounds/r-1/pick')
   })
@@ -176,11 +184,21 @@ describe('payPick', () => {
     expect(api.hits).toHaveLength(1)
   })
 
-  it('refuses to pay when no expected terms are given and sends nothing', async () => {
+  it('reads the expected terms from env when none are given', async () => {
+    setTermEnv()
+    const api = fakeApi()
+    const sign = signer()
+    await payPick({ apiUrl: API, fetch: api.fetch, roundId: 'r-1', choice: 'UP', player: PAYER, signPayment: sign })
+    expect(sign).toHaveBeenCalledTimes(1)
+  })
+
+  it('names the missing env var and sends nothing when no terms are given', async () => {
+    setTermEnv()
+    delete process.env.ENTRY_FEE_TINYBAR
     const api = fakeApi()
     const sign = signer()
     await expect(payPick({ apiUrl: API, fetch: api.fetch, roundId: 'r-1', choice: 'UP', player: PAYER, signPayment: sign })).rejects.toThrow(
-      'refusing to pay',
+      'ENTRY_FEE_TINYBAR',
     )
     expect(api.hits).toHaveLength(0)
     expect(sign).not.toHaveBeenCalled()
@@ -217,13 +235,39 @@ describe('payFortune', () => {
     expect(api.hits).toHaveLength(1)
   })
 
-  it('refuses to pay when no expected terms are given and sends nothing', async () => {
+  it('reads the fortune fee from env when no terms are given', async () => {
+    setTermEnv()
     const api = fakeApi()
     const sign = signer()
-    await expect(payFortune({ apiUrl: API, fetch: api.fetch, buyer: PAYER, signPayment: sign })).rejects.toThrow('refusing to pay')
-    expect(api.hits).toHaveLength(0)
-    expect(sign).not.toHaveBeenCalled()
+    await payFortune({ apiUrl: API, fetch: api.fetch, buyer: PAYER, signPayment: sign })
+    expect(sign).toHaveBeenCalledTimes(1)
   })
+
+  it('refuses a fortune 402 above the env fee and sends nothing more', async () => {
+    setTermEnv()
+    const api = fakeApi({ amount: '999999999999999999' })
+    const sign = signer()
+    await expect(payFortune({ apiUrl: API, fetch: api.fetch, buyer: PAYER, signPayment: sign })).rejects.toThrow('exceeds expected fee')
+    expect(sign).not.toHaveBeenCalled()
+    expect(api.hits).toHaveLength(1)
+  })
+})
+
+const TERM_KEYS = ['GHOST_ACCOUNT_ID', 'ENTRY_FEE_TINYBAR', 'FORTUNE_FEE_TINYBAR']
+const savedTermEnv = new Map(TERM_KEYS.map((k) => [k, process.env[k]]))
+
+function setTermEnv() {
+  process.env.GHOST_ACCOUNT_ID = GHOST
+  process.env.ENTRY_FEE_TINYBAR = FEE
+  process.env.FORTUNE_FEE_TINYBAR = FEE
+}
+
+afterEach(() => {
+  for (const k of TERM_KEYS) {
+    const v = savedTermEnv.get(k)
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
 })
 
 describe('runPay', () => {
@@ -315,7 +359,7 @@ describe('liveCtx', () => {
     setEnv()
     const ctx = liveCtx()
     expect(ctx).toMatchObject({ payer: PAYER, ghost: GHOST, network: 'hedera-testnet', entryTinybar: FEE, fortuneTinybar: '100000000' })
-    await expect(ctx.signPayment({ network: 'hedera-testnet', asset: 'HBAR', payTo: GHOST, maxAmountRequired: FEE })).rejects.toThrow('not wired')
+    await expect(ctx.signPayment({ ...REQ, x402Version: 1 })).rejects.toThrow('not wired')
   })
 
   it('names ENTRY_FEE_TINYBAR when it is unset', () => {

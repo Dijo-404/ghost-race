@@ -1,10 +1,15 @@
 import { need, opt } from './env.js'
 
 export type PaymentRequirements = {
+  x402Version: number
+  scheme: string
   network: string
   asset: string
   payTo: string
   maxAmountRequired: string
+  resource: string
+  maxTimeoutSeconds: number
+  extra?: unknown
 }
 export type Signer = (req: PaymentRequirements) => Promise<string>
 export type Choice = 'UP' | 'DOWN'
@@ -66,17 +71,34 @@ async function call(d: Net, path: string, body: unknown, header?: string): Promi
   return { status: res.status, body: parsed }
 }
 
+// Keeps every accepts[0] field, since the signer signs against the whole requirement and the server settles with it.
 export function parseRequirements(body: unknown): PaymentRequirements {
-  const accepts = (body as { accepts?: unknown } | null | undefined)?.accepts
+  const b = body as { x402Version?: unknown; accepts?: unknown } | null | undefined
+  const accepts = b?.accepts
   const a = (Array.isArray(accepts) ? accepts[0] : undefined) as Record<string, unknown> | undefined
+  const scheme = str(a?.scheme)
   const network = str(a?.network)
   const asset = str(a?.asset)
   const payTo = str(a?.payTo)
   const amount = str(a?.maxAmountRequired)
-  if (network === undefined || asset === undefined || payTo === undefined || amount === undefined || !/^\d+$/.test(amount)) {
-    throw new Error('402 response has no usable accepts[0]: need network, asset, payTo and a numeric maxAmountRequired')
+  const resource = str(a?.resource)
+  const timeout = a?.maxTimeoutSeconds
+  if (
+    scheme === undefined ||
+    network === undefined ||
+    asset === undefined ||
+    payTo === undefined ||
+    amount === undefined ||
+    !/^\d+$/.test(amount) ||
+    resource === undefined ||
+    typeof timeout !== 'number' ||
+    typeof b?.x402Version !== 'number'
+  ) {
+    throw new Error(
+      '402 response has no usable accepts[0]: need x402Version, scheme, network, asset, payTo, a numeric maxAmountRequired, resource and maxTimeoutSeconds',
+    )
   }
-  return { network, asset, payTo, maxAmountRequired: amount }
+  return { ...a, x402Version: b.x402Version, scheme, network, asset, payTo, maxAmountRequired: amount, resource, maxTimeoutSeconds: timeout }
 }
 
 function pickOf(body: unknown): Pick | undefined {
@@ -114,8 +136,12 @@ export function termsFor(ctx: Ctx, maxTinybar: string): Terms {
 }
 
 // Pays once. Sends no payment first, expects 402, checks the terms, signs, sends the paid request once. Never retries.
-async function paid(d: Net, path: string, body: unknown, signPayment: Signer, terms: Terms | undefined): Promise<Reply> {
-  if (terms === undefined) throw new Error('refusing to pay: no expected payee, network or fee')
+// Terms come from env when the caller gives none, so seed.ts keeps working without passing them.
+function envTerms(maxName: 'ENTRY_FEE_TINYBAR' | 'FORTUNE_FEE_TINYBAR'): Terms {
+  return { ghost: need('GHOST_ACCOUNT_ID'), network: EXPECTED_NETWORK, maxTinybar: need(maxName) }
+}
+
+async function paid(d: Net, path: string, body: unknown, signPayment: Signer, terms: Terms): Promise<Reply> {
   const first = await call(d, path, body)
   if (first.status !== 402) throw new Error(`expected 402 before payment, got ${failure(first)}`)
   const req = parseRequirements(first.body)
@@ -127,7 +153,8 @@ async function paid(d: Net, path: string, body: unknown, signPayment: Signer, te
 export async function payPick(
   d: Net & { roundId: string; choice: Choice; player: string; signPayment: Signer; terms?: Terms },
 ): Promise<Pick> {
-  const reply = await paid(d, `/api/rounds/${encodeURIComponent(d.roundId)}/pick`, { choice: d.choice, player: d.player }, d.signPayment, d.terms)
+  const terms = d.terms ?? envTerms('ENTRY_FEE_TINYBAR')
+  const reply = await paid(d, `/api/rounds/${encodeURIComponent(d.roundId)}/pick`, { choice: d.choice, player: d.player }, d.signPayment, terms)
   const pick = reply.status === 200 ? pickOf(reply.body) : undefined
   if (pick === undefined) throw new Error(`paid pick failed: ${failure(reply)}`)
   return pick
@@ -135,7 +162,7 @@ export async function payPick(
 
 export async function payFortune(d: Net & { buyer: string; horizon?: string; signPayment: Signer; terms?: Terms }): Promise<Fortune> {
   const body = d.horizon === undefined ? { buyer: d.buyer } : { buyer: d.buyer, horizon: d.horizon }
-  const reply = await paid(d, '/api/fortunes', body, d.signPayment, d.terms)
+  const reply = await paid(d, '/api/fortunes', body, d.signPayment, d.terms ?? envTerms('FORTUNE_FEE_TINYBAR'))
   if (reply.status !== 200) throw new Error(`paid fortune failed: ${failure(reply)}`)
   return fortuneOf(reply.body)
 }
