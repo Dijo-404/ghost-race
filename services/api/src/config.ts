@@ -6,6 +6,7 @@ const accountId = z.string().regex(/^0\.0\.\d+$/, 'must look like 0.0.N');
 const schema = z.object({
   DATABASE_URL: z.string().default('postgres://postgres:postgres@localhost:5432/ghost_race'),
   GHOST_URL: z.url().default('http://localhost:8001'),
+  SETTLEMENT_URL: z.url().default('http://localhost:8002'),
   INTERNAL_TOKEN: z.string().default('dev-internal-token'),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(8003),
   CORS_ORIGIN: z.string().default('http://localhost:3000'),
