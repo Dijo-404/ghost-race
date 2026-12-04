@@ -89,7 +89,7 @@ describe('routes', () => {
     await createFortune()
 
     const headerOf = (i: number) => (fetchMock.mock.calls[i]?.[1]?.headers as Record<string, string>)
-    expect(PAYMENT_HEADER).toBe('X-PAYMENT')
+    expect(PAYMENT_HEADER).toBe('PAYMENT-SIGNATURE')
     expect(headerOf(0)[PAYMENT_HEADER]).toBe('proof')
     expect(headerOf(1)[PAYMENT_HEADER]).toBe('proof')
     expect(headerOf(2)[PAYMENT_HEADER]).toBeUndefined()
@@ -305,18 +305,23 @@ describe('mock mode', () => {
 
     expect(pickErr).toMatchObject({ status: 402, code: 'UNKNOWN' })
     expect((pickErr as ApiError).body).toMatchObject({
-      x402Version: 1,
+      x402Version: 2,
+      resource: { url: `${env.apiUrl}/api/rounds/${encodeURIComponent(ENTRY_ID)}/pick` },
       accepts: [
         {
-          network: 'hedera-testnet',
+          scheme: 'exact',
+          network: 'hedera:testnet',
+          asset: '0.0.0',
           payTo: '0.0.7000',
-          maxAmountRequired: '50000000',
-          resource: `${env.apiUrl}/api/rounds/${encodeURIComponent(ENTRY_ID)}/pick`,
+          amount: '50000000',
+          extra: { feePayer: '0.0.7162784' },
         },
       ],
     })
     expect((fortuneErr as ApiError).body).toMatchObject({
-      accepts: [{ maxAmountRequired: '25000000', resource: `${env.apiUrl}/api/fortunes` }],
+      x402Version: 2,
+      resource: { url: `${env.apiUrl}/api/fortunes` },
+      accepts: [{ amount: '25000000', extra: { feePayer: '0.0.7162784' } }],
     })
     expect(fetchMock).not.toHaveBeenCalled()
   })

@@ -22,12 +22,14 @@ import {
   mockGhostStats,
   mockHealth,
   mockLedger,
-  mockPaymentRequired,
   mockPrices,
   mockRound,
 } from './mock'
 
-export const PAYMENT_HEADER = 'X-PAYMENT'
+const MOCK_PAYEE = '0.0.7000'
+const MOCK_FEE_PAYER = '0.0.7162784'
+
+export const PAYMENT_HEADER = 'PAYMENT-SIGNATURE'
 
 const PAYMENT_HINT = 'Payment is required. Settle the entry fee payment and retry.'
 
@@ -224,6 +226,21 @@ function mockPayment(resource: string, amount: string): ApiError {
     code: 'UNKNOWN',
     message: 'The API returned HTTP 402.',
     hint: PAYMENT_HINT,
-    body: mockPaymentRequired(resource, amount),
+    body: {
+      x402Version: 2,
+      error: 'payment required',
+      resource: { url: resource },
+      accepts: [
+        {
+          scheme: 'exact',
+          network: 'hedera:testnet',
+          asset: '0.0.0',
+          payTo: MOCK_PAYEE,
+          amount,
+          maxTimeoutSeconds: 60,
+          extra: { feePayer: MOCK_FEE_PAYER },
+        },
+      ],
+    },
   })
 }
