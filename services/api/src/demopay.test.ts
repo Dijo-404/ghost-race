@@ -24,10 +24,6 @@ function fakeDb(round: typeof ROUND | null = ROUND) {
   const seen = new Set<string>();
   const query = vi.fn(async (sql: string, params: unknown[] = []) => {
     if (sql.includes('from rounds')) return { rows: state.round ? [state.round] : [] };
-    if (sql.includes('from picks')) {
-      const picked = inserts.some((p) => p[0] === params[0] && p[1] === params[1]);
-      return { rows: picked ? [{ '?column?': 1 }] : [] };
-    }
     if (sql.includes('insert into picks')) {
       const tx = params[3] as string;
       if (seen.has(tx)) throw Object.assign(new Error('duplicate key'), { code: '23505' });
@@ -169,13 +165,38 @@ describe('POST /api/demo/pick', () => {
     expect(db.inserts).toEqual([]);
   });
 
-  it('returns 503 when a settled payment carries no valid transaction ID', async () => {
+  it('logs and returns 500 without a retry hint when a settled payment carries no valid transaction ID', async () => {
     const pay = vi.fn(async () => ({ settled: true, paymentTx: 'not-a-tx' }));
     const { app, db } = appWith({ pay });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = await post(app, { choice: 'UP' });
-    expect(res.status).toBe(503);
-    expect(res.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe('INTERNAL');
+    expect(res.body.error.hint).toMatch(/Do not retry/);
     expect(db.inserts).toEqual([]);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'demo_paid_unrecorded', reason: 'invalid_tx', round_id: ROUND.id, payer: PAYER, payment_tx: 'not-a-tx' }),
+    );
+  });
+
+  it('logs and returns 500 without a retry hint when a settled insert fails', async () => {
+    const { app, db } = appWith();
+    db.query.mockResolvedValueOnce({ rows: [ROUND] }).mockRejectedValueOnce(new Error('connection terminated'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe('INTERNAL');
+    expect(res.body.error.hint).toMatch(/Do not retry/);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'demo_paid_unrecorded',
+        reason: 'insert_failed',
+        round_id: ROUND.id,
+        payer: PAYER,
+        payment_tx: TX,
+        error: 'connection terminated',
+      }),
+    );
   });
 
   it('records the pick for the payer on success', async () => {
@@ -193,25 +214,13 @@ describe('POST /api/demo/pick', () => {
     expect(paidAt).toBe(new Date(ROUND.opens_at.getTime() + 10_000).toISOString());
   });
 
-  it('allows one demo pick per round and does not pay for a second one', async () => {
+  it('returns 409 PAYMENT_REPLAYED when the same payment is used again in the same round', async () => {
     const { app, db, pay } = appWith();
     expect((await post(app, { choice: 'UP' })).status).toBe(200);
     const second = await post(app, { choice: 'UP' });
     expect(second.status).toBe(409);
-    expect(second.body.error.code).toBe('ENTRY_CLOSED');
-    expect(pay).toHaveBeenCalledTimes(1);
-    expect(db.inserts).toHaveLength(1);
-  });
-
-  it('pays once for concurrent requests in the same round', async () => {
-    const pay = vi.fn(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      return { settled: true, paymentTx: TX };
-    });
-    const { app, db } = appWith({ pay });
-    const results = await Promise.all(Array.from({ length: 5 }, () => post(app, { choice: 'UP' })));
-    expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409, 409, 409]);
-    expect(pay).toHaveBeenCalledTimes(1);
+    expect(second.body.error.code).toBe('PAYMENT_REPLAYED');
+    expect(pay).toHaveBeenCalledTimes(2);
     expect(db.inserts).toHaveLength(1);
   });
 

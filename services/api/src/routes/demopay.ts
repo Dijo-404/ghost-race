@@ -19,22 +19,20 @@ const unwired: Pay = async () => {
   throw new Error('payEntry is not wired: #31 has not landed');
 };
 
-// shortcut: in-process lock, one API instance only; use a pg advisory lock per round when the API runs on several instances
-const roundLocks = new Map<string, Promise<unknown>>();
-
-function oneAtATime<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const run = (roundLocks.get(key) ?? Promise.resolve()).then(task);
-  const tail = run.catch(() => {});
-  roundLocks.set(key, tail);
-  void tail.then(() => {
-    if (roundLocks.get(key) === tail) roundLocks.delete(key);
-  });
-  return run;
-}
-
 function secondsPastWindow(opensAt: Date | string, now: Date): number | null {
   const elapsed = now.getTime() - new Date(opensAt).getTime();
   return elapsed >= WINDOW_MS ? Math.ceil((elapsed - WINDOW_MS) / 1000) : null;
+}
+
+// The payer is charged once paid() settles, so the log line is the only record when the pick cannot be saved.
+function paidUnrecorded(fields: Record<string, unknown>): ApiError {
+  console.error(JSON.stringify({ event: 'demo_paid_unrecorded', ...fields }));
+  return new ApiError(
+    500,
+    'INTERNAL',
+    'The payment settled but the pick was not saved.',
+    'Do not retry: the payer was charged. The operator must match the demo_paid_unrecorded log entry.',
+  );
 }
 
 export function demopayRouter(opts: { pay?: Pay; clock?: () => Date } = {}): Router {
@@ -77,61 +75,54 @@ export function demopayRouter(opts: { pay?: Pay; clock?: () => Date } = {}): Rou
       throw new ApiError(409, 'ENTRY_CLOSED', `The entry window closed ${closedFor} s ago.`, 'Wait for the next round.');
     }
 
-    const pick = await oneAtATime(round.id, async () => {
-      const dup = await ctx.pool().query('select 1 from picks where round_id = $1 and player_account = $2 limit 1', [round.id, payer]);
-      if (dup.rows.length > 0) {
-        throw new ApiError(
-          409,
-          'ENTRY_CLOSED',
-          `The demo payer already has a pick in round ${round.id}.`,
-          'Wait for the next round.',
-        );
-      }
+    let paid: PayResult;
+    try {
+      paid = await pay(ctx, ctx.config.ENTRY_FEE_TINYBAR, payer);
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      console.error(JSON.stringify({ event: 'demo_pay_failed', error: err instanceof Error ? err.message : String(err) }));
+      throw new ApiError(503, 'UPSTREAM_UNAVAILABLE', 'The payment facilitator did not answer.', 'Retry in a few seconds.');
+    }
+    if (!paid.settled) {
+      throw new ApiError(402, 'PAYMENT_NOT_SETTLED', 'The facilitator did not settle this payment.', 'Retry the demo entry.');
+    }
+    if (!paid.paymentTx || !TX_ID.test(paid.paymentTx)) {
+      throw paidUnrecorded({ reason: 'invalid_tx', round_id: round.id, payer, payment_tx: paid.paymentTx });
+    }
 
-      let paid: PayResult;
-      try {
-        paid = await pay(ctx, ctx.config.ENTRY_FEE_TINYBAR, payer);
-      } catch (err) {
-        if (err instanceof ApiError) throw err;
-        console.error(JSON.stringify({ event: 'demo_pay_failed', error: err instanceof Error ? err.message : String(err) }));
-        throw new ApiError(503, 'UPSTREAM_UNAVAILABLE', 'The payment facilitator did not answer.', 'Retry in a few seconds.');
+    const paidAt = clock();
+    const lateFor = secondsPastWindow(round.opens_at, paidAt);
+    try {
+      await insertPick(ctx.pool(), {
+        round_id: round.id,
+        player_account: payer,
+        choice: body.choice,
+        payment_tx: paid.paymentTx,
+        paid_at: paidAt.toISOString(),
+      });
+    } catch (err) {
+      if (err instanceof PaymentReplayedError || (err as { code?: unknown } | null)?.code === '23505') {
+        throw new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
       }
-      if (!paid.settled) {
-        throw new ApiError(402, 'PAYMENT_NOT_SETTLED', 'The facilitator did not settle this payment.', 'Retry the demo entry.');
-      }
-      if (!paid.paymentTx || !TX_ID.test(paid.paymentTx)) {
-        throw new ApiError(503, 'UPSTREAM_UNAVAILABLE', 'The payment facilitator returned no valid transaction.', 'Retry in a few seconds.');
-      }
+      throw paidUnrecorded({
+        reason: 'insert_failed',
+        round_id: round.id,
+        payer,
+        payment_tx: paid.paymentTx,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    if (lateFor !== null) {
+      console.error(JSON.stringify({ event: 'late_payment', round_id: round.id, payment_tx: paid.paymentTx, payer }));
+      throw new ApiError(
+        409,
+        'ENTRY_CLOSED',
+        `The entry window closed ${lateFor} s ago.`,
+        'Payment received after the window closed. A refund is requested.',
+      );
+    }
 
-      const paidAt = clock();
-      const lateFor = secondsPastWindow(round.opens_at, paidAt);
-      try {
-        await insertPick(ctx.pool(), {
-          round_id: round.id,
-          player_account: payer,
-          choice: body.choice as 'UP' | 'DOWN',
-          payment_tx: paid.paymentTx,
-          paid_at: paidAt.toISOString(),
-        });
-      } catch (err) {
-        if (err instanceof PaymentReplayedError || (err as { code?: unknown } | null)?.code === '23505') {
-          throw new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
-        }
-        throw err;
-      }
-      if (lateFor !== null) {
-        console.error(JSON.stringify({ event: 'late_payment', round_id: round.id, payment_tx: paid.paymentTx, payer }));
-        throw new ApiError(
-          409,
-          'ENTRY_CLOSED',
-          `The entry window closed ${lateFor} s ago.`,
-          'Payment received after the window closed. A refund is requested.',
-        );
-      }
-      return { id: round.id, player: payer, choice: body.choice, paymentTx: paid.paymentTx };
-    });
-
-    res.json({ pick });
+    res.json({ pick: { id: round.id, player: payer, choice: body.choice, paymentTx: paid.paymentTx } });
   });
 
   return router;
