@@ -17,7 +17,7 @@ The Uniswap client is a single process (`settlement`) so one token bucket covers
 
 ## Auth and errors
 
-Ghost error codes: `401 UNAUTHORIZED`, `404 ROUND_NOT_FOUND`, `404 FORTUNE_NOT_FOUND`, `409 TOO_LATE` (commit requested after `opensAt`), `409 COMMIT_PENDING`, `409 REFUND_PENDING`, `422 invalid_request` (bad round id, stamps or body), `423 GHOST_PAUSED`, `425 TOO_EARLY`, `500 INTERNAL` (ghost misconfigured, e.g. `ENS_NAME` unset), `503 UPSTREAM_UNAVAILABLE`. `reveal.swapError` is one of `ghost_paused`, `not_planned` (FLAT or size 0), `swap_outcome_unknown`, `settlement_unreachable`, or the guardrail and route error string returned by settlement.
+Ghost error codes: `401 UNAUTHORIZED`, `404 ROUND_NOT_FOUND`, `404 FORTUNE_NOT_FOUND`, `409 TOO_LATE` (commit requested after `opensAt`), `409 COMMIT_PENDING`, `409 REFUND_PENDING`, `422 invalid_request` (bad round id, stamps or body), `423 GHOST_PAUSED`, `425 TOO_EARLY`, `500 INTERNAL` (ghost misconfigured, e.g. `ENS_NAME` unset), `502 UPSTREAM_UNAVAILABLE` (ghost, `POST /refunds` mirror or ledger publish), `503 UPSTREAM_UNAVAILABLE`. `reveal.swapError` is one of `ghost_paused`, `not_planned` (FLAT or size 0), `swap_outcome_unknown`, `settlement_unreachable`, or the guardrail and route error string returned by settlement.
 
 
 All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or wrong token returns `401`. Errors use `{"error":{"code":"…","message":"…"}}`. Internal endpoints are not exposed publicly.
@@ -48,6 +48,7 @@ All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or w
 `POST /refunds` — pay an entry fee back from the ghost account.
 - Request `{"roundId":"r-… or f-…","account":"0.0.123456","amountTinybar":"50000000","reason":"player_beats_ghost"}`. `reason` is `player_beats_ghost`, `void_round`, `late_entry` or `fortune_seal_failed`.
 - `200 {"tx":"0.0.G@1764929500.000000000"}`. Idempotent per (`roundId`, `account`). Writes a `ledger` cost entry itself.
+- `409 REFUND_PENDING` while another call holds the row; `503 UPSTREAM_UNAVAILABLE` when the transfer fails; `502 UPSTREAM_UNAVAILABLE` when the mirror read or the ledger publish fails. A 409, 502 or 503 writes no ledger entry.
 
 ## settlement (`SETTLEMENT_URL`, default port 8002)
 
