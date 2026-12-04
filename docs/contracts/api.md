@@ -1,0 +1,110 @@
+# Public API contract
+
+Served by `services/api`, consumed by `apps/web`. The web app mocks these shapes until the service is live. Verify never depends on this API; it reads Hedera directly.
+
+Conventions:
+
+- JSON over HTTP, base path `/api`, CORS limited to `CORS_ORIGIN`.
+- Amounts in tinybar are decimal strings. Times are ISO 8601 UTC. Consensus timestamps are Mirror Node `seconds.nanos` strings.
+- `HcsRef` = `{"topicId":"0.0.T","sequence":123,"consensusTimestamp":"1764929110.123456789","url":"https://hashscan.io/testnet/topic/0.0.T?s=123"}`.
+- Errors: HTTP 4xx/5xx with `{"error":{"code":"ENTRY_CLOSED","message":"The entry window closed 3 s ago.","hint":"Wait for the next round."}}`. Every message says what happened and what to do.
+- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `UPSTREAM_UNAVAILABLE`, `INTERNAL`.
+
+## GET /api/rounds/current
+
+```json
+{
+  "id": "r-2026-12-05T10:05Z",
+  "state": "sealed",
+  "opensAt": "2026-12-05T10:05:00Z",
+  "entryClosesAt": "2026-12-05T10:06:00Z",
+  "closesAt": "2026-12-05T10:10:00Z",
+  "entryFeeTinybar": "50000000",
+  "commit": { "...HcsRef": "or null before the seal" },
+  "openQuote": { "price": "3412.55", "quoteId": "…", "ref": "HcsRef" },
+  "serverTime": "2026-12-05T10:05:12Z"
+}
+```
+
+`state`: `sealed` (committed, before open), `entry` (inside the entry window), `racing`, `closed` (awaiting reveal), `revealed`, `void`.
+
+## GET /api/rounds/:id
+
+```json
+{
+  "id": "r-2026-12-05T10:05Z",
+  "state": "revealed",
+  "opensAt": "…", "closesAt": "…",
+  "commit": "HcsRef",
+  "openQuote": { "price": "3412.55", "quoteId": "…", "ref": "HcsRef" },
+  "closeQuote": { "price": "3408.40", "quoteId": "…", "ref": "HcsRef" },
+  "picks": [{ "player": "0.0.123456", "choice": "UP", "paymentTx": "0.0.123456@1764929110.000000000", "ref": "HcsRef", "outcome": "player_beats_ghost", "refundTx": "0.0.G@…" }],
+  "reveal": { "plan": { "dir": "DOWN", "pUp": 0.38, "sizeUsd": 5, "maxSlipBps": 50 }, "salt": "…", "ref": "HcsRef" },
+  "result": { "status": "ok", "moveBps": -12, "flat": false, "ghostDir": "DOWN", "ghostCorrect": true, "brier": 0.1444, "ref": "HcsRef" },
+  "swap": { "tx": "0x…", "error": null }
+}
+```
+
+`reveal`, `result`, `closeQuote` are `null` until they exist. `plan` and `salt` are never present before the reveal message exists on HCS.
+
+## POST /api/rounds/:id/pick (x402, entry fee)
+
+Request body `{"choice":"UP","player":"0.0.123456"}`, `choice` is `UP` or `DOWN`.
+
+- No payment header: `402` with the x402 payment requirements (Hedera testnet, HBAR, `payTo` = ghost account, amount = `ENTRY_FEE_TINYBAR`).
+- Paid and accepted: `200 {"pick":{"id":"r-…","player":"0.0.123456","choice":"UP","paymentTx":"…"}}`. The pick is saved as pending; settlement logs it to HCS.
+- `409 ENTRY_CLOSED` outside the entry window. `409 PAYMENT_REPLAYED` if `paymentTx` was already used. `422 INVALID_CHOICE`, `422 INVALID_PLAYER`.
+
+## POST /api/fortunes (x402, fortune fee)
+
+No body needed. After payment: `200 {"id":"f-1a2b3c4d","commit":"HcsRef","deadline":"2026-12-06T10:07:31Z","feeTinybar":"…"}`. The claim text is never returned. Optional body `{"buyer":"0.0.123456","horizon":"speed"}`; `speed` selects the 10-minute demo horizon.
+
+## GET /api/fortunes/:id
+
+```json
+{
+  "id": "f-1a2b3c4d",
+  "state": "sealed",
+  "deadline": "…",
+  "commit": "HcsRef",
+  "reveal": null,
+  "outcome": null
+}
+```
+
+After reveal: `state` is `revealed`, `reveal` is `{"plan":{…},"salt":"…","ref":"HcsRef"}`, `outcome` is `{"hit":true,"price":"3380.12","closeQuote":{…},"ref":"HcsRef"}`. `state` can also be `void`.
+
+## GET /api/ghost/stats
+
+```json
+{
+  "name": "moth.<parent>.eth",
+  "ghostAccount": "0.0.G",
+  "topics": { "commits": "0.0.A", "rounds": "0.0.B", "ledger": "0.0.C" },
+  "record": { "w": 12, "l": 9, "t": 3, "n": 24, "brier": 0.231, "fortuneHit": "7/11", "updated": "…" },
+  "calibration": [{ "bin": "0.40-0.50", "n": 6, "upRate": 0.33 }],
+  "fortune": { "hit": 7, "n": 11 }
+}
+```
+
+The record is the ghost against the market, independent of players. `w` counts rounds where the ghost called UP or DOWN and the move matched. `t` counts rounds where the ghost called FLAT and the move was flat. `l` counts every other scored round, plus ghost-loss voids (`duplicate_commit`, `missing_reveal`). Other voids are excluded. `n = w + l + t`. `brier` averages over rounds with a `result.brier`.
+
+## GET /api/ledger
+
+```json
+{
+  "entries": [{
+    "sequence": 41, "consensusTimestamp": "…", "kind": "revenue", "source": "entry",
+    "amountTinybar": "50000000", "counterparty": "0.0.123456", "tx": "…", "ref": "r-…",
+    "isTeam": false, "url": "https://hashscan.io/testnet/transaction/…"
+  }],
+  "totals": { "revenueTinybar": "…", "costTinybar": "…", "netTinybar": "…", "distinctOutsidePayers": 17 },
+  "teamAccounts": ["0.0.111", "0.0.222"]
+}
+```
+
+Revenue counts only entries with `isTeam: false` whose payment is confirmed settled on the Mirror Node.
+
+## GET /api/health
+
+`{"ok":true,"version":"0.1.0","db":true,"mirror":true}`

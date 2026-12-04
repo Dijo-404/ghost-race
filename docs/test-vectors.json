@@ -1,0 +1,104 @@
+{
+  "rule": "commitment = lowercase hex sha256(utf8(JCS(plan)) + \"|\" + salt); salt = 64 lowercase hex chars; JCS = RFC 8785",
+  "vectors": [
+    {
+      "name": "race-down",
+      "plan": {
+        "dir": "DOWN",
+        "pUp": 0.38,
+        "sizeUsd": 5,
+        "maxSlipBps": 50
+      },
+      "salt": "a71e0c5d93b24f68e1d7c3a95b02f84d6e19a7c30b5d82f4e6a1c9d70b3e5f28",
+      "canonical": "{\"dir\":\"DOWN\",\"maxSlipBps\":50,\"pUp\":0.38,\"sizeUsd\":5}",
+      "commitment": "50066ba27bf3920bab3d90ca28616c30900f81543f3b863cc844a45cd635d9be"
+    },
+    {
+      "name": "race-up-key-order",
+      "plan": {
+        "maxSlipBps": 100,
+        "sizeUsd": 2.5,
+        "pUp": 0.7,
+        "dir": "UP"
+      },
+      "salt": "0f3b9d7a1c5e28b4d6f09a3c7e1b5d82a4c6e08f2b4d6a8c0e2f4a6b8d0c2e4f",
+      "canonical": "{\"dir\":\"UP\",\"maxSlipBps\":100,\"pUp\":0.7,\"sizeUsd\":2.5}",
+      "commitment": "ac3517d02ae0dd3e5e0f849a16d464822ead48f52046ef7f8518428c37c77c02"
+    },
+    {
+      "name": "race-flat-integer-floats",
+      "plan": {
+        "dir": "FLAT",
+        "pUp": 0.5,
+        "sizeUsd": 0.0,
+        "maxSlipBps": 50.0
+      },
+      "salt": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "canonical": "{\"dir\":\"FLAT\",\"maxSlipBps\":50,\"pUp\":0.5,\"sizeUsd\":0}",
+      "commitment": "8df871d8dec204a385d7ee4d60b7f3e03316747ed379e9037008389e1902facb"
+    },
+    {
+      "name": "race-small-decimals",
+      "plan": {
+        "dir": "DOWN",
+        "pUp": 0.0125,
+        "sizeUsd": 1.1,
+        "maxSlipBps": 30
+      },
+      "salt": "00000000000000000000000000000000000000000000000000000000000000aa",
+      "canonical": "{\"dir\":\"DOWN\",\"maxSlipBps\":30,\"pUp\":0.0125,\"sizeUsd\":1.1}",
+      "commitment": "7e6605621f80ea9f3aa582dd3712f4525f45f8e191f00e79207abab81594760a"
+    },
+    {
+      "name": "fortune-unicode",
+      "plan": {
+        "asset": "ETH",
+        "cmp": "lt",
+        "threshold": "3400.00",
+        "deadline": "2026-12-06T06:30:00Z",
+        "text": "ETH will be lower than your ex’s standards: below $3,400 by 12:00 IST — “called it” 🍪\nline \"two\" \\ end"
+      },
+      "salt": "5c1d8e3f7a2b94c6d0e1f3a5b7c9d2e4f6081a3c5e7f9b1d3f5a7c9e1b3d5f70",
+      "canonical": "{\"asset\":\"ETH\",\"cmp\":\"lt\",\"deadline\":\"2026-12-06T06:30:00Z\",\"text\":\"ETH will be lower than your ex’s standards: below $3,400 by 12:00 IST — “called it” 🍪\\nline \\\"two\\\" \\\\ end\",\"threshold\":\"3400.00\"}",
+      "commitment": "2b58004ef6718f3f09a686b963da985940f745334ecbbed8e9c2f6517d33c70f"
+    }
+  ],
+  "negative": [
+    {
+      "name": "salt-one-char-changed",
+      "plan": {
+        "dir": "DOWN",
+        "pUp": 0.38,
+        "sizeUsd": 5,
+        "maxSlipBps": 50
+      },
+      "salt": "a71e0c5d93b24f68e1d7c3a95b02f84d6e19a7c30b5d82f4e6a1c9d70b3e5f20",
+      "claimedCommitment": "50066ba27bf3920bab3d90ca28616c30900f81543f3b863cc844a45cd635d9be",
+      "valid": false
+    },
+    {
+      "name": "plan-dir-changed",
+      "plan": {
+        "dir": "UP",
+        "pUp": 0.38,
+        "sizeUsd": 5,
+        "maxSlipBps": 50
+      },
+      "salt": "a71e0c5d93b24f68e1d7c3a95b02f84d6e19a7c30b5d82f4e6a1c9d70b3e5f28",
+      "claimedCommitment": "50066ba27bf3920bab3d90ca28616c30900f81543f3b863cc844a45cd635d9be",
+      "valid": false
+    },
+    {
+      "name": "salt-uppercased",
+      "plan": {
+        "dir": "DOWN",
+        "pUp": 0.38,
+        "sizeUsd": 5,
+        "maxSlipBps": 50
+      },
+      "salt": "a71E0C5D93B24F68E1D7C3A95B02F84D6E19A7C30B5D82F4E6A1C9D70B3E5F28",
+      "claimedCommitment": "50066ba27bf3920bab3d90ca28616c30900f81543f3b863cc844a45cd635d9be",
+      "valid": false
+    }
+  ]
+}
