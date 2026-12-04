@@ -454,30 +454,57 @@ describe('executeSwap', () => {
 
   // now() is 0 in makeDeps, so expiration 120 is two minutes away and inside the 300 s limit.
   const permitFor = (details: Record<string, unknown> = {}, spender: Address = ROUTER) => ({
-    domain: { name: 'Permit2', chainId: 11155111 },
+    domain: { name: 'Permit2', chainId: 11155111, verifyingContract: PERMIT2 },
     types: {
       EIP712Domain: [{ name: 'name', type: 'string' }],
       PermitDetails: [{ name: 'token', type: 'address' }],
       PermitSingle: [{ name: 'details', type: 'PermitDetails' }],
     },
-    values: { details: { token: WETH, amount: '1000000000000000', expiration: 120, ...details }, spender },
+    values: { details: { token: WETH, amount: '1000000000000000', expiration: 120, nonce: 0, ...details }, spender, sigDeadline: 120 },
   })
 
-  it('signs permit data and passes the signature to swap', async () => {
+  it('signs the canonical Permit2 PermitSingle built from the validated values', async () => {
     const permitData = permitFor()
     const deps = makeDeps()
     vi.mocked(deps.uniswap.quote).mockResolvedValueOnce(quoteFor()).mockResolvedValueOnce(quoteFor(11155111, { permitData }))
     const out = await executeSwap(deps, REQ)
     expect(out.swapTx).toBe(HASH)
     expect(deps.wallet.signTypedData).toHaveBeenCalledWith({
-      domain: permitData.domain,
-      types: permitData.types,
+      domain: { name: 'Permit2', chainId: 11155111, verifyingContract: PERMIT2 },
+      types: {
+        PermitDetails: expect.arrayContaining([{ name: 'nonce', type: 'uint48' }]),
+        PermitSingle: expect.arrayContaining([{ name: 'sigDeadline', type: 'uint256' }]),
+      },
       primaryType: 'PermitSingle',
-      message: permitData.values,
+      message: {
+        details: { token: WETH, amount: 10n ** 15n, expiration: 120n, nonce: 0n },
+        spender: ROUTER,
+        sigDeadline: 120n,
+      },
     })
     expect(deps.uniswap.swap).toHaveBeenCalledWith(
       expect.objectContaining({ signature: '0x' + '11'.repeat(65), permitData }),
     )
+  })
+
+  it.each([
+    ['a USDC domain', (p: ReturnType<typeof permitFor>) => ({ ...p, domain: { name: 'USD Coin', chainId: 11155111, verifyingContract: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238' } }), 'permit_domain_mismatch'],
+    ['another verifying contract', (p: ReturnType<typeof permitFor>) => ({ ...p, domain: { ...p.domain, verifyingContract: OTHER } }), 'permit_domain_mismatch'],
+    ['another domain chain', (p: ReturnType<typeof permitFor>) => ({ ...p, domain: { ...p.domain, chainId: 1 } }), 'permit_domain_mismatch'],
+    ['a decoy root type that is not PermitSingle', (p: ReturnType<typeof permitFor>) => ({ ...p, types: { ...p.types, TransferWithAuthorization: [{ name: 'from', type: 'address' }] } }), 'permit_invalid'],
+    ['an extra field in values', (p: ReturnType<typeof permitFor>) => ({ ...p, values: { ...p.values, to: OTHER } }), 'permit_invalid'],
+    ['an extra field in details', (p: ReturnType<typeof permitFor>) => ({ ...p, values: { ...p.values, details: { ...p.values.details, extra: 1 } } }), 'permit_invalid'],
+    ['no nonce', (p: ReturnType<typeof permitFor>) => ({ ...p, values: { ...p.values, details: { token: WETH, amount: '1000000000000000', expiration: 120 } } }), 'permit_invalid'],
+    ['a sigDeadline more than five minutes away', (p: ReturnType<typeof permitFor>) => ({ ...p, values: { ...p.values, sigDeadline: 301 } }), 'permit_expiry_too_far'],
+  ])('vetoes permit data with %s before signing or sending', async (_name, mutate, reason) => {
+    const deps = makeDeps()
+    vi.mocked(deps.uniswap.quote)
+      .mockResolvedValueOnce(quoteFor())
+      .mockResolvedValueOnce(quoteFor(11155111, { permitData: mutate(permitFor()) }))
+    expect(await executeSwap(deps, REQ)).toEqual({ swapTx: null, error: reason, vetoed: true })
+    expect(deps.wallet.signTypedData).not.toHaveBeenCalled()
+    expect(deps.uniswap.swap).not.toHaveBeenCalled()
+    expect(deps.wallet.sendRawTransaction).not.toHaveBeenCalled()
   })
 
   it.each([

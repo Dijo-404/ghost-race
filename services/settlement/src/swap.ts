@@ -67,11 +67,6 @@ const txJson = z.looseObject({
     .optional(),
   chainId: z.number().int().optional(),
 })
-const permitJson = z.looseObject({
-  domain: z.record(z.string(), z.unknown()),
-  types: z.record(z.string(), z.array(z.looseObject({ name: z.string(), type: z.string() }))),
-  values: z.record(z.string(), z.unknown()),
-})
 const slippageJson = z.object({ quote: z.object({ slippage: z.number() }) })
 
 // Only a plain call to `to`, with no ETH value and calldata, on the expected chain, signed by `from`.
@@ -111,34 +106,74 @@ function approveTx(weth: Address, amountIn: bigint): TxRequest {
   return { to: weth, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [PERMIT2, amountIn] }), value: 0n }
 }
 
-const permitSingle = z.looseObject({
-  values: z.looseObject({
-    details: z.looseObject({ token: z.string().regex(ADDRESS), amount: z.coerce.string().regex(/^\d+$/), expiration: z.coerce.number() }),
+// Strict: an extra field in the API's values fails closed instead of being silently dropped.
+const permitBody = z.looseObject({
+  domain: z.looseObject({ name: z.string(), chainId: z.coerce.number(), verifyingContract: z.string().regex(ADDRESS).optional() }),
+  types: z.record(z.string(), z.array(z.looseObject({ name: z.string(), type: z.string() }))),
+  values: z.strictObject({
+    details: z.strictObject({
+      token: z.string().regex(ADDRESS),
+      amount: z.coerce.string().regex(/^\d+$/),
+      expiration: z.coerce.string().regex(/^\d+$/),
+      nonce: z.coerce.string().regex(/^\d+$/),
+    }),
     spender: z.string().regex(ADDRESS),
+    sigDeadline: z.coerce.string().regex(/^\d+$/),
   }),
 })
 const PERMIT_TTL_S = 300
-
-// Checked before signing: the signature may grant only this swap's WETH, to the router, for a few minutes. Returns a veto reason or null.
-function permitVeto(raw: unknown, weth: Address, router: Address, cap: bigint, nowS: number): string | null {
-  const parsed = permitSingle.safeParse(raw)
-  if (!parsed.success) return 'permit_invalid'
-  const { details, spender } = parsed.data.values
-  if (details.token.toLowerCase() !== weth.toLowerCase()) return 'permit_token_mismatch'
-  if (spender.toLowerCase() !== router.toLowerCase()) return 'permit_spender_mismatch'
-  if (BigInt(details.amount) > cap) return 'permit_over_cap'
-  if (details.expiration > nowS + PERMIT_TTL_S) return 'permit_expiry_too_far'
-  return null
+const PERMIT_TYPES: TypedPermit['types'] = {
+  PermitDetails: [
+    { name: 'token', type: 'address' },
+    { name: 'amount', type: 'uint160' },
+    { name: 'expiration', type: 'uint48' },
+    { name: 'nonce', type: 'uint48' },
+  ],
+  PermitSingle: [
+    { name: 'details', type: 'PermitDetails' },
+    { name: 'spender', type: 'address' },
+    { name: 'sigDeadline', type: 'uint256' },
+  ],
 }
 
-// The primary type is the one no other struct references.
-function toPermit(raw: unknown): TypedPermit {
-  const permit = permitJson.parse(raw)
-  const names = Object.keys(permit.types).filter((name) => name !== 'EIP712Domain')
-  const referenced = new Set(names.flatMap((name) => (permit.types[name] ?? []).map((field) => field.type)))
-  const roots = names.filter((name) => !referenced.has(name))
-  if (roots.length !== 1) throw new Error('permit data has no single primary type')
-  return { domain: permit.domain, types: permit.types, primaryType: roots[0]!, message: permit.values }
+// Checks the API's permit, then builds the typed data locally: the API's types and domain are never signed. Returns a veto reason or the permit to sign.
+function checkPermit(
+  raw: unknown,
+  weth: Address,
+  router: Address,
+  chainId: number,
+  cap: bigint,
+  nowS: number,
+): { veto: string } | { permit: TypedPermit } {
+  const parsed = permitBody.safeParse(raw)
+  if (!parsed.success) return { veto: 'permit_invalid' }
+  const { domain, types, values } = parsed.data
+  const { details, spender, sigDeadline } = values
+  if (domain.name !== 'Permit2' || domain.chainId !== chainId || (domain.verifyingContract ?? PERMIT2).toLowerCase() !== PERMIT2.toLowerCase()) {
+    return { veto: 'permit_domain_mismatch' }
+  }
+  const roots = Object.keys(types)
+    .filter((name) => name !== 'EIP712Domain')
+    .sort()
+    .join()
+  if (roots !== 'PermitDetails,PermitSingle') return { veto: 'permit_invalid' }
+  if (details.token.toLowerCase() !== weth.toLowerCase()) return { veto: 'permit_token_mismatch' }
+  if (spender.toLowerCase() !== router.toLowerCase()) return { veto: 'permit_spender_mismatch' }
+  if (BigInt(details.amount) > cap) return { veto: 'permit_over_cap' }
+  const limit = BigInt(nowS + PERMIT_TTL_S)
+  if (BigInt(details.expiration) > limit || BigInt(sigDeadline) > limit) return { veto: 'permit_expiry_too_far' }
+  return {
+    permit: {
+      domain: { name: 'Permit2', chainId, verifyingContract: PERMIT2 },
+      types: PERMIT_TYPES,
+      primaryType: 'PermitSingle',
+      message: {
+        details: { token: weth, amount: BigInt(details.amount), expiration: BigInt(details.expiration), nonce: BigInt(details.nonce) },
+        spender: router,
+        sigDeadline: BigInt(sigDeadline),
+      },
+    },
+  }
 }
 
 // Only a funds rejection means the tx never entered the pool. A nonce error can follow our own retried send, so it is unknown.
@@ -311,11 +346,10 @@ export async function executeSwap(deps: SwapDeps, req: SwapRequest): Promise<Swa
     let signature: Hex | undefined
     let permitData: Json | undefined
     if (quote.raw.permitData) {
-      const mismatch = permitVeto(quote.raw.permitData, deps.weth, router, cap, Math.floor(deps.now() / 1000))
-      if (mismatch) return veto(mismatch)
+      const checked = checkPermit(quote.raw.permitData, deps.weth, router, deps.chainId, cap, Math.floor(deps.now() / 1000))
+      if ('veto' in checked) return veto(checked.veto)
       try {
-        const permit = toPermit(quote.raw.permitData)
-        signature = await deps.wallet.signTypedData(permit)
+        signature = await deps.wallet.signTypedData(checked.permit)
         permitData = quote.raw.permitData as Json
       } catch {
         throw new Stop('sign_failed')
