@@ -1,0 +1,32 @@
+name: uptime
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    env:
+      GHOST_URL: ${{ vars.GHOST_URL }}
+      SETTLEMENT_URL: ${{ vars.SETTLEMENT_URL }}
+      API_URL: ${{ vars.API_URL }}
+      TOPIC_COMMITS: ${{ vars.TOPIC_COMMITS }}
+      MIRROR_NODE_URL: ${{ vars.MIRROR_NODE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w @ghost/protocol
+      - run: npm run run -w @ghost/scripts -- watch
