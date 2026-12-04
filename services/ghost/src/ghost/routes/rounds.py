@@ -118,7 +118,7 @@ def _swap_outcome(
     vault.mark_swap_attempt(rec.id, now.strftime(STAMP))
     result = swap.execute(rec.id, plan["dir"], plan["sizeUsd"], plan["maxSlipBps"])
     if result.swap_tx is None and result.error is None:
-        return None, "no_swap_result"
+        return None, "swap_outcome_unknown"
     return result.swap_tx, result.error
 
 

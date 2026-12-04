@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Annotated, Any
@@ -8,6 +9,8 @@ from fastapi import Depends
 from ghost.config import Settings, get_settings
 
 TIMEOUT_SECONDS = 60.0
+TX_PATTERN = re.compile(r"^0x[0-9a-fA-F]{64}$")
+ERROR_PATTERN = re.compile(r"^[a-z0-9_]{1,64}$")
 
 
 @dataclass(frozen=True)
@@ -40,8 +43,12 @@ class SwapClient:
             response = self._http.post(
                 self._url, json=body, headers={"x-internal-token": self._token}
             )
-        except httpx.TransportError:
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            # The request never left, so settlement did not run the swap.
             return UNREACHABLE
+        except httpx.TransportError:
+            # Failed after the request was sent: settlement may have run the swap.
+            return UNKNOWN
         return _parse(response)
 
 
@@ -54,9 +61,11 @@ def _parse(response: httpx.Response) -> SwapResult:
         swap_tx, error, vetoed = data["swapTx"], data["error"], data["vetoed"]
     except (ValueError, KeyError, TypeError):
         return UNKNOWN
-    if not (swap_tx is None or isinstance(swap_tx, str)):
+    if not (swap_tx is None or (isinstance(swap_tx, str) and TX_PATTERN.fullmatch(swap_tx))):
         return UNKNOWN
-    if not (error is None or isinstance(error, str)) or not isinstance(vetoed, bool):
+    if not (error is None or (isinstance(error, str) and ERROR_PATTERN.fullmatch(error))):
+        return UNKNOWN
+    if not isinstance(vetoed, bool) or (swap_tx is None and error is None):
         return UNKNOWN
     return SwapResult(swap_tx, error, vetoed)
 
