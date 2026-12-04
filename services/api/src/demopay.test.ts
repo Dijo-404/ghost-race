@@ -19,10 +19,15 @@ const enabledEnv = {
 };
 
 function fakeDb(round: typeof ROUND | null = ROUND) {
+  const state = { round };
   const inserts: unknown[][] = [];
   const seen = new Set<string>();
   const query = vi.fn(async (sql: string, params: unknown[] = []) => {
-    if (sql.includes('from rounds')) return { rows: round ? [round] : [] };
+    if (sql.includes('from rounds')) return { rows: state.round ? [state.round] : [] };
+    if (sql.includes('from picks')) {
+      const picked = inserts.some((p) => p[0] === params[0] && p[1] === params[1]);
+      return { rows: picked ? [{ '?column?': 1 }] : [] };
+    }
     if (sql.includes('insert into picks')) {
       const tx = params[3] as string;
       if (seen.has(tx)) throw Object.assign(new Error('duplicate key'), { code: '23505' });
@@ -32,10 +37,12 @@ function fakeDb(round: typeof ROUND | null = ROUND) {
     }
     throw new Error(`unexpected sql: ${sql}`);
   });
-  return { pool: () => ({ query }) as never, query, inserts };
+  return { pool: () => ({ query }) as never, query, inserts, state };
 }
 
-function appWith(opts: { env?: Record<string, string>; pay?: Pay; now?: Date; round?: typeof ROUND | null } = {}) {
+function appWith(
+  opts: { env?: Record<string, string>; pay?: Pay; now?: Date; clock?: () => Date; round?: typeof ROUND | null } = {},
+) {
   const db = fakeDb(opts.round === undefined ? ROUND : opts.round);
   const ctx: Ctx = {
     config: loadConfig(opts.env ?? enabledEnv),
@@ -44,10 +51,11 @@ function appWith(opts: { env?: Record<string, string>; pay?: Pay; now?: Date; ro
   };
   const pay: Pay = opts.pay ?? vi.fn(async () => ({ settled: true, paymentTx: TX }));
   const now = opts.now ?? new Date(ROUND.opens_at.getTime() + 10_000);
+  const clock = opts.clock ?? (() => now);
   const app = express();
   app.use(express.json());
   app.locals.ctx = ctx;
-  app.use('/api', demopayRouter({ pay, clock: () => now }));
+  app.use('/api', demopayRouter({ pay, clock }));
   app.use((req, _res, next) => {
     next(new ApiError(404, 'NOT_FOUND', `No route for ${req.method} ${req.path}.`, 'Check the path against docs/contracts/api.md.'));
   });
@@ -123,6 +131,23 @@ describe('POST /api/demo/pick', () => {
     expect(db.inserts).toEqual([]);
   });
 
+  it('returns 409 ENTRY_CLOSED with a refund hint and records the late pick when the window closes during payment', async () => {
+    const opens = ROUND.opens_at.getTime();
+    let t = new Date(opens + 10_000);
+    const pay = vi.fn(async () => {
+      t = new Date(opens + 61_000);
+      return { settled: true, paymentTx: TX };
+    });
+    const { app, db } = appWith({ pay, clock: () => t });
+    const res = await post(app, { choice: 'UP' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(res.body.error.message).toBe('The entry window closed 1 s ago.');
+    expect(res.body.error.hint).toMatch(/refund/);
+    expect(db.inserts).toHaveLength(1);
+    expect((db.inserts[0] as string[])[4]).toBe(new Date(opens + 61_000).toISOString());
+  });
+
   it('returns 402 PAYMENT_NOT_SETTLED without inserting', async () => {
     const pay = vi.fn(async () => ({ settled: false, paymentTx: null }));
     const { app, db } = appWith({ pay });
@@ -168,12 +193,36 @@ describe('POST /api/demo/pick', () => {
     expect(paidAt).toBe(new Date(ROUND.opens_at.getTime() + 10_000).toISOString());
   });
 
-  it('returns 409 PAYMENT_REPLAYED when the same payment is used twice', async () => {
-    const { app, db } = appWith();
+  it('allows one demo pick per round and does not pay for a second one', async () => {
+    const { app, db, pay } = appWith();
     expect((await post(app, { choice: 'UP' })).status).toBe(200);
     const second = await post(app, { choice: 'UP' });
     expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('ENTRY_CLOSED');
+    expect(pay).toHaveBeenCalledTimes(1);
+    expect(db.inserts).toHaveLength(1);
+  });
+
+  it('pays once for concurrent requests in the same round', async () => {
+    const pay = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { settled: true, paymentTx: TX };
+    });
+    const { app, db } = appWith({ pay });
+    const results = await Promise.all(Array.from({ length: 5 }, () => post(app, { choice: 'UP' })));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409, 409, 409]);
+    expect(pay).toHaveBeenCalledTimes(1);
+    expect(db.inserts).toHaveLength(1);
+  });
+
+  it('returns 409 PAYMENT_REPLAYED when the same payment is used in another round', async () => {
+    const { app, db, pay } = appWith();
+    expect((await post(app, { choice: 'UP' })).status).toBe(200);
+    db.state.round = { ...ROUND, id: 'r-next' };
+    const second = await post(app, { choice: 'UP' });
+    expect(second.status).toBe(409);
     expect(second.body.error.code).toBe('PAYMENT_REPLAYED');
+    expect(pay).toHaveBeenCalledTimes(2);
     expect(db.inserts).toHaveLength(1);
   });
 });
