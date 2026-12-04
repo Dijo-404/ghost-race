@@ -38,6 +38,19 @@ describe('RevealedCard', () => {
     expect(html).not.toContain('Called it')
   })
 
+  it('shows no verdict when the reveal has no scored outcome', () => {
+    for (const outcome of [null, { ...fortune(true).outcome!, hit: null as unknown as boolean, price: null as unknown as string }]) {
+      const html = renderToString(<RevealedCard fortune={{ ...fortune(true), outcome }} />)
+      expect(html).toContain(CLAIM)
+      expect(html).toContain('Revealed, no result yet')
+      expect(html).toContain('Reveal on HCS')
+      expect(html).not.toContain('Called it')
+      expect(html).not.toContain('Wrong')
+      expect(html).not.toContain('No reveal in time')
+      expect(html).not.toContain('Close')
+    }
+  })
+
   it('says there was no reveal for a void fortune', () => {
     const html = renderToString(<RevealedCard fortune={{ ...fortune(true), state: 'void', reveal: null, outcome: null }} />)
     expect(html).toContain('No reveal in time')

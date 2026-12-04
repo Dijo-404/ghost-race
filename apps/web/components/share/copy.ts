@@ -2,6 +2,10 @@ import type { Fortune } from '../../lib/api.types'
 
 const HEADLINE_COLOR = { sealed: '#ebe9e3', win: '#3fc283', fail: '#e5544c' }
 
+export function scored(fortune: Fortune): boolean {
+  return typeof fortune.outcome?.hit === 'boolean'
+}
+
 export function ogCopy(fortune: Fortune): { headline: string; detail: string; color: string } {
   if (fortune.state === 'sealed') {
     return {
@@ -10,13 +14,16 @@ export function ogCopy(fortune: Fortune): { headline: string; detail: string; co
       color: HEADLINE_COLOR.sealed,
     }
   }
-  if (fortune.state === 'void' || !fortune.outcome) {
+  if (fortune.state === 'void') {
     return { headline: 'No reveal in time', detail: '', color: HEADLINE_COLOR.fail }
   }
+  if (!scored(fortune)) {
+    return { headline: 'Revealed, no result yet', detail: fortune.reveal?.plan.text ?? '', color: HEADLINE_COLOR.sealed }
+  }
   return {
-    headline: fortune.outcome.hit ? 'Called it' : 'Wrong',
+    headline: fortune.outcome?.hit ? 'Called it' : 'Wrong',
     detail: fortune.reveal?.plan.text ?? '',
-    color: fortune.outcome.hit ? HEADLINE_COLOR.win : HEADLINE_COLOR.fail,
+    color: fortune.outcome?.hit ? HEADLINE_COLOR.win : HEADLINE_COLOR.fail,
   }
 }
 

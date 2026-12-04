@@ -32,6 +32,13 @@ describe('ogCopy', () => {
     expect(miss.headline).toBe('Wrong')
   })
 
+  it('shows no verdict for a revealed fortune without a scored outcome', () => {
+    for (const outcome of [null, { hit: null, price: null, closeQuote: null, ref: null } as unknown as Fortune['outcome']]) {
+      const copy = ogCopy(fortune({ state: 'revealed', reveal: REVEAL, outcome }))
+      expect(copy).toMatchObject({ headline: 'Revealed, no result yet', detail: CLAIM })
+    }
+  })
+
   it('says so when the fortune was never revealed', () => {
     expect(ogCopy(fortune({ state: 'void' })).headline).toBe('No reveal in time')
   })
