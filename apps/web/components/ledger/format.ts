@@ -1,4 +1,4 @@
-import type { LedgerEntry } from '../../lib/api.types'
+import type { Ledger, LedgerEntry } from '../../lib/api.types'
 
 const TINYBAR_PER_HBAR = 100_000_000n
 const TINYBAR = /^-?\d+$/
@@ -24,11 +24,40 @@ export function consensusToDate(ts: string): Date {
   const m = CONSENSUS.exec(ts)
   if (!m) throw new RangeError(`Not a consensus timestamp: ${ts}`)
   const millis = Math.floor(Number((m[2] ?? '').padEnd(9, '0')) / 1_000_000)
-  return new Date(Number(m[1]) * 1000 + millis)
+  const date = new Date(Number(m[1]) * 1000 + millis)
+  if (Number.isNaN(date.getTime())) throw new RangeError(`Consensus timestamp out of range: ${ts}`)
+  return date
 }
 
 export function listedRevenue(entries: LedgerEntry[]): bigint {
   return entries
     .filter((e) => e.kind === 'revenue' && !e.isTeam && e.unit === 'tinybar')
     .reduce((sum, e) => sum + BigInt(e.amountTinybar), 0n)
+}
+
+// Names the first entry or total the page cannot show, so one bad row never breaks the whole render.
+export function ledgerProblem(ledger: Ledger): string | null {
+  const check = (label: string, fn: () => void): string | null => {
+    try {
+      fn()
+      return null
+    } catch (err) {
+      return `${label}: ${(err as Error).message}`
+    }
+  }
+  for (const e of ledger.entries) {
+    const bad = check(`entry ${e.sequence}`, () => {
+      consensusToDate(e.consensusTimestamp)
+      if (e.unit === 'wei') formatWei(e.amountTinybar)
+      else formatHbar(e.amountTinybar)
+    })
+    if (bad) return bad
+  }
+  const { totals } = ledger
+  return check('totals', () => {
+    formatHbar(totals.revenueTinybar)
+    formatHbar(totals.costTinybar)
+    formatHbar(totals.netTinybar)
+    formatWei(totals.gasCostWei)
+  })
 }

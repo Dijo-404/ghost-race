@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { LedgerEntry } from '../../lib/api.types'
-import { consensusToDate, formatHbar, formatWei, listedRevenue } from './format'
+import type { Ledger, LedgerEntry } from '../../lib/api.types'
+import { consensusToDate, formatHbar, formatWei, ledgerProblem, listedRevenue } from './format'
 
 function entry(over: Partial<LedgerEntry>): LedgerEntry {
   return {
@@ -58,6 +58,44 @@ describe('consensusToDate', () => {
   it('rejects malformed timestamps', () => {
     expect(() => consensusToDate('2026-12-05T10:00:00Z')).toThrow(RangeError)
     expect(() => consensusToDate('1.1234567890')).toThrow(RangeError)
+  })
+
+  it('rejects timestamps outside the Date range', () => {
+    expect(() => consensusToDate('99999999999999')).toThrow(RangeError)
+  })
+})
+
+describe('ledgerProblem', () => {
+  const ledger = (): Ledger => ({
+    totals: {
+      revenueTinybar: '50000000',
+      costTinybar: '0',
+      netTinybar: '50000000',
+      gasCostWei: '0',
+      distinctOutsidePayers: 1,
+    },
+    entries: [entry({ sequence: 7, amountTinybar: '50000000' })],
+    teamAccounts: [],
+  })
+
+  it('is null for a well-formed ledger', () => {
+    expect(ledgerProblem(ledger())).toBeNull()
+  })
+
+  it('names the entry with a bad timestamp or amount', () => {
+    const badTime = ledger()
+    badTime.entries[0] = entry({ sequence: 7, consensusTimestamp: '1764929110.000000000Z' })
+    expect(ledgerProblem(badTime)).toBe('entry 7: Not a consensus timestamp: 1764929110.000000000Z')
+
+    const badAmount = ledger()
+    badAmount.entries[0] = entry({ sequence: 7, amountTinybar: '50000000.0' })
+    expect(ledgerProblem(badAmount)).toBe('entry 7: Not a tinybar amount: 50000000.0')
+  })
+
+  it('names the total that is malformed', () => {
+    const bad = ledger()
+    bad.totals.gasCostWei = '1.5'
+    expect(ledgerProblem(bad)).toBe('totals: Not a wei amount: 1.5')
   })
 })
 
