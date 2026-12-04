@@ -1,7 +1,6 @@
 import type { Pool } from 'pg'
 import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
-import { priceOf } from '@ghost/protocol/score'
-import type { Message, RaceId, VoidReason } from '@ghost/protocol/types'
+import type { Message, RaceId, ResultMessage, VoidReason } from '@ghost/protocol/types'
 import { getKv, setKv } from '@ghost/store/kv'
 import { listPicksForRound, setPickOutcome } from '@ghost/store/picks'
 import type { PicksRow, RoundsRow } from '@ghost/store'
@@ -16,14 +15,20 @@ import {
   settleMessage,
   type PickInput,
   type Settle,
-  type SettleOutcome,
 } from '../scoring.js'
 
 const POLL_SECONDS = 10
 const VOID_REASONS: VoidReason[] = ['quote_unavailable', 'duplicate_commit', 'ghost_paused', 'missing_reveal']
 const REFUND_OUTCOMES = ['player_beats_ghost', 'void']
-const quoteSchema = z.object({ amountIn: z.string(), amountOut: z.string() })
+const quoteSchema = z.object({ price: z.string() })
 const planSchema = z.object({ dir: z.enum(['UP', 'DOWN', 'FLAT']), pUp: z.number().min(0).max(1) })
+
+// Stored before anything is published, so a retry sends the same messages.
+interface Decision {
+  result: ResultMessage
+  resultSent: boolean
+  settles: Array<{ pick: string; settle: Settle }>
+}
 
 export interface ResultStore {
   closedUnscored(now: Date): Promise<RoundsRow[]>
@@ -44,6 +49,7 @@ export interface ResultDeps {
 }
 
 const scoredKey = (roundId: string) => `scored:${roundId}`
+const decidedKey = (roundId: string) => `decided:${roundId}`
 
 export async function scorePoll(deps: ResultDeps): Promise<void> {
   const now = deps.clock()
@@ -66,17 +72,35 @@ export async function scorePoll(deps: ResultDeps): Promise<void> {
 async function scoreRound(deps: ResultDeps, round: RoundsRow, now: Date): Promise<void> {
   const id = round.id as RaceId
   const picks = (await deps.store.picks(id)).filter((pick) => pick.outcome !== 'late')
-  const inputs: PickInput[] = picks.map((pick) => ({ player: pick.player_account, choice: pick.choice }))
-  const built = await decide(deps, round, id, inputs, now)
-  if (!built) return
+  // A pick without its pick message may still turn out late, so the round waits for it.
+  if (picks.some((pick) => pick.hcs_seq === null)) return
 
-  await deps.hcs.publish('rounds', built.result)
-  // A refund outcome needs its refundTx in the settle, so those settles wait for phase B.
-  for (const settle of built.settles) {
-    if (!REFUND_OUTCOMES.includes(settle.outcome)) await deps.hcs.publish('rounds', settleMessage(settle))
+  let decision = await deps.store.getKv<Decision>(decidedKey(id))
+  if (!decision) {
+    const built = await decide(deps, round, id, picks, now)
+    if (!built) return
+    decision = {
+      result: built.result,
+      resultSent: false,
+      settles: picks.map((pick, i) => ({ pick: pick.id, settle: built.settles[i]! })),
+    }
+    await deps.store.setKv(decidedKey(id), decision)
   }
-  for (const [i, pick] of picks.entries()) {
-    await deps.store.setOutcome(pick.id, built.settles[i]!.outcome, null)
+
+  // shortcut: a crash between the result publish and its marker sends the result twice, no transaction spans HCS and the database
+  if (!decision.resultSent) {
+    await deps.hcs.publish('rounds', decision.result)
+    decision = { ...decision, resultSent: true }
+    await deps.store.setKv(decidedKey(id), decision)
+  }
+
+  for (const { pick, settle } of decision.settles) {
+    const row = picks.find((p) => p.id === pick)
+    if (!row || row.outcome !== null) continue
+    // Refund settles wait for phase B, which publishes them with the refund tx.
+    if (!REFUND_OUTCOMES.includes(settle.outcome)) await deps.hcs.publish('rounds', settleMessage(settle))
+    // shortcut: a crash between a settle publish and its outcome write repeats that one settle, no transaction spans HCS and the database
+    await deps.store.setOutcome(pick, settle.outcome, null)
   }
   await deps.store.setKv(scoredKey(id), true)
 }
@@ -85,11 +109,11 @@ async function decide(
   deps: ResultDeps,
   round: RoundsRow,
   id: RaceId,
-  picks: PickInput[],
+  picks: PicksRow[],
   now: Date,
-): Promise<{ result: Message; settles: Settle[] } | null> {
-  if (round.closes_at.getTime() > now.getTime()) return null
-
+): Promise<{ result: ResultMessage; settles: Settle[] } | null> {
+  const inputs: PickInput[] = picks.map((pick) => ({ player: pick.player_account, choice: pick.choice }))
+  // rounds.ts only flags the refund; the void result is published here, once.
   const needed = await deps.store.getKv<{ reason?: unknown }>(`refund-needed:${id}`)
   if (needed) {
     const reason = VOID_REASONS.find((known) => known === needed.reason)
@@ -97,8 +121,9 @@ async function decide(
       deps.log.warn('refund-needed has no known void reason', { round: id })
       return null
     }
-    return buildVoidResult({ id, reason, picks })
+    return buildVoidResult({ id, reason, picks: inputs })
   }
+  if (round.void_reason === 'duplicate_commit') return buildVoidResult({ id, reason: 'duplicate_commit', picks: inputs })
 
   if (round.reveal_seq !== null) {
     const open = quoteSchema.safeParse(round.open_quote)
@@ -107,16 +132,16 @@ async function decide(
     if (!open.success || !close.success || !plan.success) return null
     return buildRaceResult({
       id,
-      openPrice: priceOf(open.data.amountIn, open.data.amountOut),
-      closePrice: priceOf(close.data.amountIn, close.data.amountOut),
+      openPrice: open.data.price,
+      closePrice: close.data.price,
       dir: plan.data.dir,
       pUp: plan.data.pUp,
-      picks,
+      picks: inputs,
     })
   }
 
   if (now.getTime() >= round.closes_at.getTime() + REVEAL_GRACE_SECONDS * 1000) {
-    return buildVoidResult({ id, reason: 'missing_reveal', picks })
+    return buildVoidResult({ id, reason: 'missing_reveal', picks: inputs })
   }
   return null
 }
@@ -138,7 +163,7 @@ async function refundPick(deps: ResultDeps, pick: PicksRow): Promise<void> {
       type: 'settle',
       id: pick.round_id as RaceId,
       player: pick.player_account,
-      outcome: pick.outcome as SettleOutcome,
+      outcome: pick.outcome,
       refundTx: tx,
     }),
   )
