@@ -22,7 +22,7 @@ Exported from `packages/protocol/src/constants.ts`, mirrored in `services/ghost`
 
 - Race round: `r-YYYY-MM-DDTHH:MMZ`, UTC, aligned to a 5-minute boundary. It names the round's open time `opensAt`.
 - Fortune: `f-` followed by 8 lowercase hex characters.
-- Hedera account: `0.0.N`. Hedera transaction ID: `0.0.N@seconds.nanos`. Consensus timestamps: `seconds.nanos` as returned by the Mirror Node.
+- Hedera account: `0.0.N`. Hedera transaction ID: `0.0.N@seconds.nanos`. Consensus timestamps: `seconds.nanos` as returned by the Mirror Node. The Mirror Node REST path and HashScan write a transaction ID as `0.0.N-seconds-nanos`; convert by replacing `@` with `-` and `.` between seconds and nanos with `-`.
 
 ## Hashing
 
@@ -71,15 +71,16 @@ Field rules:
 - `quote.phase` is `open` or `close`. A fortune has only a `close` quote, taken at its deadline. Price = `amountOut / 1e6` divided by `amountIn / 1e18`.
 - `result.status` is `ok` or `void`. A void race refunds every entry. A void result carries `reason`: `quote_unavailable`, `duplicate_commit`, `ghost_paused` or `missing_reveal`.
 - `settle.outcome` is `player_beats_ghost`, `tie`, `ghost_wins` or `both_lose`. `refundTx` is set only for `player_beats_ghost` and for void rounds.
-- `ledger.kind` is `revenue`, `cost` or `veto`. `source` is `entry`, `fortune`, `refund`, `hcs`, `gas`, `input` or `guardrail`. `ref` is the round or fortune ID the entry belongs to.
+- `ledger.kind` is `revenue`, `cost` or `veto`. `unit` is `tinybar` or `wei`: Sepolia gas costs use `wei`, everything else `tinybar`, and the two are never summed. Cost entries may carry `payee` (the account or address paid). `source` is `entry`, `fortune`, `refund`, `hcs`, `gas`, `input` or `guardrail`. `ref` is the round or fortune ID the entry belongs to.
 
 ## Scoring
 
 ```
-move_bps = (close − open) / open × 10_000          open, close are quote prices
-flat     = |move_bps| ≤ 3
+move_bps = round_half_away_from_zero((close − open) / open × 10_000)    integer, exact decimal arithmetic
+flat     = |move_bps| ≤ 3                                               tested on the rounded integer
 side correct: direction matches sign(move_bps), or direction is FLAT and flat is true
-brier    = (pUp − outcomeUp)²     outcomeUp = 1 if move_bps > 0 else 0   (FLAT band moves count 0)
+brier    = (pUp − outcomeUp)²     outcomeUp = 1 if move_bps > 3 else 0   (FLAT band moves count 0)
+         result.brier is rounded to 4 decimals; the ENS record brier to 3 decimals
 ```
 
 A player's choice is UP or DOWN only. Outcome table:
@@ -104,7 +105,9 @@ Run in the browser from Mirror Node data. Each rule returns `{ok, reason, eviden
 3. `commitment` equals the hash recomputed from the revealed `plan` and `salt`.
 4. The reveal's consensus timestamp is after `closesAt`. No reveal within `REVEAL_GRACE_SECONDS` of close is a ghost loss.
 5. The `rounds` quotes reproduce `move_bps` and the result shown.
-6. Race only, evidence not scoring: `swapTx` exists on the testnet explorer and matches `dir` and `sizeUsd` within `maxSlipBps`.
+6. Race only, evidence not scoring: `swapTx` exists on the testnet explorer and matches `dir` and `sizeUsd` within `maxSlipBps`. When `swapTx` is null the rule returns `ok: true` with reason `swap_skipped` and shows the `swapError`; the round still scores.
+
+Verify has no clock. A missing reveal returns `ok: false` with reason `reveal_missing`; callers show "waiting" until `closesAt + REVEAL_GRACE_SECONDS` has passed on their own clock.
 
 ## Honesty rules the code must keep
 

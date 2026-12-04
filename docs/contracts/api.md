@@ -8,7 +8,7 @@ Conventions:
 - Amounts in tinybar are decimal strings. Times are ISO 8601 UTC. Consensus timestamps are Mirror Node `seconds.nanos` strings.
 - `HcsRef` = `{"topicId":"0.0.T","sequence":123,"consensusTimestamp":"1764929110.123456789","url":"https://hashscan.io/testnet/topic/0.0.T?s=123"}`.
 - Errors: HTTP 4xx/5xx with `{"error":{"code":"ENTRY_CLOSED","message":"The entry window closed 3 s ago.","hint":"Wait for the next round."}}`. Every message says what happened and what to do.
-- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `UPSTREAM_UNAVAILABLE`, `NOT_FOUND`, `INTERNAL`.
+- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `INVALID_HORIZON`, `UPSTREAM_UNAVAILABLE`, `NOT_FOUND`, `INTERNAL`.
 
 ## GET /api/rounds/current
 
@@ -26,7 +26,7 @@ Conventions:
 }
 ```
 
-`state`: `sealed` (committed, before open), `entry` (inside the entry window), `racing`, `closed` (awaiting reveal), `revealed`, `void`.
+`state`: `sealed` (scheduled; `commit` is null until the seal lands), `entry` (inside the entry window), `racing`, `closed` (awaiting reveal), `revealed`, `void`.
 
 ## GET /api/rounds/:id
 
@@ -51,7 +51,7 @@ Conventions:
 
 Request body `{"choice":"UP","player":"0.0.123456"}`, `choice` is `UP` or `DOWN`.
 
-- No payment header: `402` with the x402 payment requirements (Hedera testnet, HBAR, `payTo` = ghost account, amount = `ENTRY_FEE_TINYBAR`).
+- No payment header: `402` with the x402 v1 body `{"x402Version":1,"error":"payment required","accepts":[{"scheme":"exact","network":"<hedera testnet id>","asset":"HBAR","payTo":"<ghost account>","maxAmountRequired":"<ENTRY_FEE_TINYBAR>","resource":"<url>","maxTimeoutSeconds":60}]}`. The client retries with request header `X-PAYMENT` (base64 JSON payload); a settled payment adds response header `X-PAYMENT-RESPONSE`. The network ID and exact payload come from the Hedera x402 workshop and the Blocky402 facilitator; confirm and record them in this file in the first PR that learns them.
 - Paid and accepted: `200 {"pick":{"id":"r-…","player":"0.0.123456","choice":"UP","paymentTx":"…"}}`. The pick is saved as pending; settlement logs it to HCS.
 - `409 ENTRY_CLOSED` outside the entry window. `409 PAYMENT_REPLAYED` if `paymentTx` was already used. `422 INVALID_CHOICE`, `422 INVALID_PLAYER`.
 
@@ -87,7 +87,7 @@ After reveal: `state` is `revealed`, `reveal` is `{"plan":{…},"salt":"…","re
 }
 ```
 
-The record is the ghost against the market, independent of players. `w` counts rounds where the ghost called UP or DOWN and the move matched. `t` counts rounds where the ghost called FLAT and the move was flat. `l` counts every other scored round, plus ghost-loss voids (`duplicate_commit`, `missing_reveal`). Other voids are excluded. `n = w + l + t`. `brier` averages over rounds with a `result.brier`.
+The record is the ghost against the market, independent of players. `w` counts rounds where the ghost called UP or DOWN and the move matched. `t` counts rounds where the ghost called FLAT and the move was flat. `l` counts every other scored round, plus ghost-loss voids (`duplicate_commit`, `missing_reveal`). Other voids are excluded. `n = w + l + t`. `brier` averages over rounds with a `result.brier`. `record.brier` and every calibration `upRate` are `null` when there is nothing to average.
 
 ## GET /api/ledger
 
@@ -98,12 +98,20 @@ The record is the ghost against the market, independent of players. `w` counts r
     "amountTinybar": "50000000", "counterparty": "0.0.123456", "tx": "…", "ref": "r-…",
     "isTeam": false, "url": "https://hashscan.io/testnet/transaction/…"
   }],
-  "totals": { "revenueTinybar": "…", "costTinybar": "…", "netTinybar": "…", "distinctOutsidePayers": 17 },
+  "totals": { "revenueTinybar": "…", "costTinybar": "…", "netTinybar": "…", "gasCostWei": "…", "distinctOutsidePayers": 17 },
   "teamAccounts": ["0.0.111", "0.0.222"]
 }
 ```
 
-Revenue counts only entries with `isTeam: false` whose payment is confirmed settled on the Mirror Node.
+Revenue counts only entries with `isTeam: false` whose payment is confirmed settled on the Mirror Node. Entries with unit `wei` are summed only into `gasCostWei`. Entries also carry `unit` and optional `payee`.
+
+## GET /api/prices?minutes=60
+
+Public price series for the race chart and the live move, served from the settlement sampler. `minutes` is 1 to 240.
+
+```json
+{ "pair": "WETH/USDC", "samples": [{ "ts": "2026-12-05T10:04:45Z", "price": "3412.55" }] }
+```
 
 ## GET /api/health
 

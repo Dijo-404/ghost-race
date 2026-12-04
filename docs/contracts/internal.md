@@ -17,6 +17,9 @@ The Uniswap client is a single process (`settlement`) so one token bucket covers
 
 ## Auth and errors
 
+Ghost error codes: `401 UNAUTHORIZED`, `404 ROUND_NOT_FOUND`, `404 FORTUNE_NOT_FOUND`, `409 TOO_LATE` (commit requested after `opensAt`), `409 COMMIT_PENDING`, `409 REFUND_PENDING`, `423 GHOST_PAUSED`, `425 TOO_EARLY`, `503 UPSTREAM_UNAVAILABLE`. `reveal.swapError` is one of `ghost_paused`, `not_planned` (FLAT or size 0), `swap_outcome_unknown`, `settlement_unreachable`, or the guardrail and route error string returned by settlement.
+
+
 All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or wrong token returns `401`. Errors use `{"error":{"code":"…","message":"…"}}`. Internal endpoints are not exposed publicly.
 
 ## ghost (`GHOST_URL`, default port 8001)
@@ -43,7 +46,7 @@ All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or w
 `POST /fortunes/:id/reveal` — publish the fortune reveal at its deadline. `425` before the deadline. `200` same shape as the race reveal without swap fields.
 
 `POST /refunds` — pay an entry fee back from the ghost account.
-- Request `{"roundId":"r-…","account":"0.0.123456","amountTinybar":"50000000","reason":"player_beats_ghost"}`
+- Request `{"roundId":"r-… or f-…","account":"0.0.123456","amountTinybar":"50000000","reason":"player_beats_ghost"}`. `reason` is `player_beats_ghost`, `void_round`, `late_entry` or `fortune_seal_failed`.
 - `200 {"tx":"0.0.G@1764929500.000000000"}`. Idempotent per (`roundId`, `account`). Writes a `ledger` cost entry itself.
 
 ## settlement (`SETTLEMENT_URL`, default port 8002)
@@ -60,12 +63,12 @@ All internal calls send header `x-internal-token: $INTERNAL_TOKEN`. Missing or w
 
 ## api → ghost
 
-`api` calls `POST /fortunes` after verifying the x402 payment, then inserts the `fortunes` row.
+`api` calls `POST /fortunes` after verifying the x402 payment, then inserts the `fortunes` row. If the seal fails after payment settled, `api` asks `ghost` for a `fortune_seal_failed` refund and returns `UPSTREAM_UNAVAILABLE`.
 
 ## Pick hand-off (database, not HTTP)
 
 1. `api` verifies the x402 payment and inserts a `picks` row with `hcs_seq` null.
-2. `settlement` polls `picks where hcs_seq is null`, checks the payment settled on the Mirror Node and fell inside the entry window, posts the `pick` message and the `ledger` revenue entry, then sets `hcs_seq`.
+2. `settlement` polls `picks where hcs_seq is null`, checks the payment settled on the Mirror Node and fell inside the entry window, posts the `pick` message and the `ledger` revenue entry, then sets `hcs_seq`. A payment that settled outside the window gets no `pick` message: `outcome` becomes `late` and settlement asks `ghost` for a `late_entry` refund. `api` checks the window before taking payment; this covers the race where it closes mid-payment.
 3. After the result, `settlement` posts `settle` messages, asks `ghost` for refunds, and sets `outcome` and `refund_tx`.
 
 ## Ledger writers
