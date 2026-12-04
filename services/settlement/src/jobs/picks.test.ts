@@ -5,7 +5,7 @@ import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
 import { createFakeHcs } from '../hcs.js'
 import { createLogger } from '../log.js'
 import { runScheduler, type Lease } from '../rounds.js'
-import { createPicks, type Hcs, type PickDeps, type PickStore, type VerifyResult } from './picks.js'
+import { createPicks, type Claim, type Hcs, type PickDeps, type PickStore, type VerifyResult } from './picks.js'
 
 const OPEN = new Date('2026-12-05T10:05:00Z')
 const config = { GHOST_ACCOUNT_ID: '0.0.9', ENTRY_FEE_TINYBAR: '50000000', ENTRY_WINDOW_SECONDS: 60 }
@@ -45,6 +45,7 @@ function harness(opts: {
   verify?: () => Promise<VerifyResult>
   revenue?: () => Promise<{ sequence: number; consensusTimestamp: string }>
   failKv?: (key: string, value: unknown) => boolean
+  findSent?: PickDeps['findSent']
 } = {}) {
   let now = new Date(OPEN.getTime() + 10_000)
   const rows = new Map<string, PicksRow>((opts.rows ?? []).map((r) => [r.id, r]))
@@ -78,6 +79,11 @@ function harness(opts: {
       if (opts.failKv?.(key, value)) throw new Error('db down')
       kv.set(key, value)
     },
+    claim: async (key, value) => {
+      if (kv.has(key)) return { inserted: false, value: kv.get(key) as Claim }
+      kv.set(key, value)
+      return { inserted: true, value }
+    },
   }
 
   const deps: PickDeps = {
@@ -86,6 +92,7 @@ function harness(opts: {
     ghost: { refund } as unknown as Pick<GhostClient, 'refund'>,
     verify,
     recordRevenue,
+    findSent: opts.findSent ?? (async () => null),
     config,
     clock: () => now,
     log: createLogger(() => {}),
@@ -318,5 +325,53 @@ describe('picks job', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('publish claim across crashes', () => {
+  it('a crash between publish and the pick-sent write publishes once and restores the sequence from the Mirror', async () => {
+    let failing = true
+    const h: ReturnType<typeof harness> = harness({
+      rows: [row({ id: 'p20', payment_tx: 'free-p20' })],
+      failKv: (key) => failing && key === 'pick-sent:p20',
+      findSent: async (_round, paymentTx) =>
+        h.sent().some((m) => m.paymentTx === paymentTx) ? { hcsSeq: '1', hcsTs: null } : null,
+    })
+    await h.engine.tick()
+    expect(h.sent()).toHaveLength(1)
+    expect(h.kv.has('pick-sent:p20')).toBe(false)
+
+    failing = false
+    await h.engine.tick()
+    expect(h.sent()).toHaveLength(1)
+    expect(h.kv.get('pick-sent:p20')).toEqual({ hcsSeq: '1', hcsTs: null })
+    expect(h.rows.get('p20')!.hcs_seq).toBe('1')
+  })
+
+  it('a publish claim left by a crash before the send publishes the pick once', async () => {
+    const h = harness({ rows: [row({ id: 'p21' })] })
+    h.kv.set('pick-claim:p21', 'publish')
+    await h.engine.tick()
+    await h.engine.tick()
+    expect(h.sent()).toHaveLength(1)
+    expect(h.rows.get('p21')!.hcs_seq).toBe('1')
+  })
+
+  it('a late claim from results.ts refunds a verified paid pick and never publishes it', async () => {
+    const h = harness({ rows: [row({ id: 'p22', payment_tx: '0.0.1@7' })] })
+    h.kv.set('pick-claim:p22', 'late')
+    await h.engine.tick()
+    expect(h.sent()).toHaveLength(0)
+    expect(h.refund).toHaveBeenCalledTimes(1)
+    expect(h.rows.get('p22')!.outcome).toBe('late')
+  })
+
+  it('a late claim on a free pick publishes nothing and sets outcome late without a refund', async () => {
+    const h = harness({ rows: [row({ id: 'p23' })] })
+    h.kv.set('pick-claim:p23', 'late')
+    await h.engine.tick()
+    expect(h.sent()).toHaveLength(0)
+    expect(h.refund).not.toHaveBeenCalled()
+    expect(h.rows.get('p23')!.outcome).toBe('late')
   })
 })

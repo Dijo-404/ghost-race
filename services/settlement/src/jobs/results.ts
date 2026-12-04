@@ -11,6 +11,7 @@ import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher } from '../hcs.js'
 import type { Logger } from '../log.js'
 import { runScheduler, scheduleFor, type Lease } from '../rounds.js'
+import { claimKv, type Claim } from './picks.js'
 import {
   buildRaceResult,
   buildVoidResult,
@@ -47,6 +48,8 @@ export interface ResultStore {
   setOutcome(id: string, outcome: string, refundTx: string | null): Promise<void>
   getKv<T = unknown>(key: string): Promise<T | null>
   setKv(key: string, value: unknown): Promise<void>
+  // Insert-if-absent: returns the value that won, so picks.ts and this job agree on one decision per pick.
+  claim(key: string, value: Claim): Promise<{ inserted: boolean; value: Claim }>
 }
 
 export interface ResultDeps {
@@ -64,6 +67,7 @@ const scoredKey = (roundId: string) => `scored:${roundId}`
 const decidedKey = (roundId: string) => `decided:${roundId}`
 const rejectedKey = (pickId: string) => `pick-rejected:${pickId}`
 const sentKey = (pickId: string) => `pick-sent:${pickId}`
+const claimKey = (pickId: string) => `pick-claim:${pickId}`
 const isFree = (pick: PicksRow) => pick.payment_tx.startsWith(FREE_PREFIX)
 
 function consensusMs(timestamp: string): number {
@@ -125,8 +129,9 @@ async function scoreRound(deps: ResultDeps, round: RoundView, now: Date): Promis
       if (await deps.store.getKv(rejectedKey(pick.id))) continue
       // A pick without its pick message may still turn out late, so the round waits for it until the reveal grace ends.
       if (now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000) return
-      // Past the grace the pick is late (lateRefund). Only a post in flight holds the round, until its seq lands.
+      // Past the grace the pick is late, unless picks.ts already claimed a publish: then the round waits for its seq.
       if (await deps.store.getKv(sentKey(pick.id))) return
+      if ((await deps.store.claim(claimKey(pick.id), 'late')).value === 'publish') return
       deps.log.warn('pick unposted after reveal grace, left out of the result', { round: id, pick: pick.id })
       continue
     }
@@ -245,12 +250,14 @@ async function refundPick(deps: ResultDeps, pick: PicksRow): Promise<void> {
 }
 
 // Runs before scoring: an unposted pick past the grace is late, gets no settle, and is refunded alone, so a failing refund never holds a round.
+// The late claim is the same kv key picks.ts checks before it publishes, so a pick is either published or late, never both.
 async function lateRefund(deps: ResultDeps, pick: PicksRow, now: Date): Promise<void> {
   const closeMs = scheduleFor(pick.round_id as RaceId).closeAt.getTime()
   if (now.getTime() < closeMs + REVEAL_GRACE_SECONDS * 1000) return
   if (await deps.store.getKv(rejectedKey(pick.id))) return
-  // shortcut: picks.ts writes pick-sent only after its publish returns, so a post still in flight past the grace is refunded here as late; picks.ts must re-check the deadline before publish (#24)
   if (await deps.store.getKv(sentKey(pick.id))) return
+  const claim = await deps.store.claim(claimKey(pick.id), 'late')
+  if (claim.value !== 'late') return
   deps.log.warn('pick unposted after reveal grace, late', { round: pick.round_id, pick: pick.id })
   if (isFree(pick)) {
     await deps.store.setOutcome(pick.id, 'late', null)
@@ -307,6 +314,7 @@ function sqlStore(pool: Pool): ResultStore {
     setOutcome: (id, outcome, refundTx) => setPickOutcome(pool, id, outcome, refundTx),
     getKv: <T = unknown>(key: string) => getKv<T>(pool, key),
     setKv: (key, value) => setKv(pool, key, value),
+    claim: (key, value) => claimKv(pool, key, value),
   }
 }
 

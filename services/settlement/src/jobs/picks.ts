@@ -3,10 +3,11 @@ import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
 import type { PickMessage, RaceId } from '@ghost/protocol/types'
 import type { PicksRow, RoundsRow } from '@ghost/store'
 import { getKv, setKv } from '@ghost/store/kv'
+import { fetchTopicMessages } from '@ghost/protocol/mirror'
 import { listPendingPicks, setPickHcsSeq, setPickOutcome } from '@ghost/store/picks'
 import { getRound } from '@ghost/store/rounds'
 import type { Config } from '../config.js'
-import type { Job } from '../ctx.js'
+import type { Context, Job } from '../ctx.js'
 import { recordEntryRevenue } from '../ledger.js'
 import { ghostFromContext, type GhostClient } from '../ghostclient.js'
 import { createHcsPublisher, type HcsPublisher, type HcsReceipt } from '../hcs.js'
@@ -27,6 +28,9 @@ export type VerifyResult = { ok: true; inWindow: boolean } | { ok: false; reason
 
 export type Hcs = { hcsSeq: string; hcsTs: string | null }
 type LedgerState = { status: 'pending' } | { status: 'done'; ledgerSeq: string }
+// The first decision for a pick, written before anything is published. results.ts reads it, so a pick is published or late, never both.
+export type Claim = 'publish' | 'late'
+type ClaimResult = { inserted: boolean; value: Claim }
 
 export interface PickStore {
   pending(): Promise<PicksRow[]>
@@ -36,6 +40,7 @@ export interface PickStore {
   setOutcome(id: string, outcome: string, refundTx: string | null): Promise<void>
   getKv<T = unknown>(key: string): Promise<T | null>
   setKv(key: string, value: unknown): Promise<void>
+  claim(key: string, value: Claim): Promise<ClaimResult>
 }
 
 export type PickDeps = {
@@ -44,12 +49,25 @@ export type PickDeps = {
   ghost: Pick<GhostClient, 'refund'>
   verify: (paymentTx: string, window: PaymentWindow) => Promise<VerifyResult>
   recordRevenue: (pick: PicksRow) => Promise<HcsReceipt>
+  // The pick message already on the rounds topic for this payment, if a publish got that far before a crash.
+  findSent: (round: RoundsRow, paymentTx: string) => Promise<Hcs | null>
   config: Pick<Config, 'GHOST_ACCOUNT_ID' | 'ENTRY_FEE_TINYBAR' | 'ENTRY_WINDOW_SECONDS'>
   clock: () => Date
   log: Logger
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
+const claimKey = (pickId: string) => `pick-claim:${pickId}`
+const sentKey = (pickId: string) => `pick-sent:${pickId}`
+
+export async function claimKv(pool: Pool, key: string, value: Claim): Promise<ClaimResult> {
+  const { rowCount } = await pool.query(
+    'insert into kv (key, value) values ($1, $2) on conflict (key) do nothing',
+    [key, JSON.stringify(value)],
+  )
+  const { rows } = await pool.query<{ value: Claim }>('select value from kv where key = $1', [key])
+  return { inserted: rowCount === 1, value: rows[0]!.value }
+}
 
 // shortcut: no backoff between tries; if all fail, the next tick can republish the pick (readers dedupe on paymentTx), add backoff when this shows up
 async function retried(step: () => Promise<void>, tries = 5): Promise<void> {
@@ -63,7 +81,7 @@ async function retried(step: () => Promise<void>, tries = 5): Promise<void> {
 }
 
 export function createPicks(deps: PickDeps) {
-  const { store, hcs, ghost, verify, recordRevenue, config, clock, log } = deps
+  const { store, hcs, ghost, verify, recordRevenue, findSent, config, clock, log } = deps
   const windowMs = config.ENTRY_WINDOW_SECONDS * 1000
   const graceMs = REVEAL_GRACE_SECONDS * 1000
 
@@ -88,6 +106,10 @@ export function createPicks(deps: PickDeps) {
   }
 
   async function refundLate(row: PicksRow): Promise<void> {
+    if (row.payment_tx.startsWith('free-')) {
+      await store.setOutcome(row.id, 'late', null)
+      return
+    }
     const refundKey = `pick-refund:${row.id}`
     let refundTx = await store.getKv<string>(refundKey)
     if (!refundTx) {
@@ -104,64 +126,81 @@ export function createPicks(deps: PickDeps) {
     await store.setOutcome(row.id, 'late', refundTx)
   }
 
+  // Returns what to do with a pick that has no claim yet; 'wait' and 'rejected' end this tick.
+  async function vet(row: PicksRow, round: RoundsRow, graceEnd: number): Promise<'ready' | 'wait' | 'rejected' | 'late'> {
+    const now = clock().getTime()
+    const windowEnd = round.opens_at.getTime() + windowMs
+    const pastDeadline = now >= graceEnd
+    if (row.payment_tx.startsWith('free-')) {
+      const at = row.created_at.getTime()
+      if (at < round.opens_at.getTime() || at >= windowEnd || pastDeadline) {
+        log.warn('free pick outside entry window', { pick: row.id })
+        return 'late'
+      }
+      return 'ready'
+    }
+    const window: PaymentWindow = {
+      payee: config.GHOST_ACCOUNT_ID,
+      amountTinybar: config.ENTRY_FEE_TINYBAR,
+      windowStart: round.opens_at,
+      windowEnd: new Date(windowEnd),
+    }
+    let result: VerifyResult
+    try {
+      result = await verify(row.payment_tx, window)
+    } catch (err) {
+      // Before the deadline a throw is retried on the next tick; after it, the pick can only end here.
+      if (!pastDeadline) throw err
+      await reject(row, 'verify_error')
+      return 'rejected'
+    }
+    if (result.ok && (!result.inWindow || pastDeadline)) return 'late'
+    if (!result.ok) {
+      if (!pastDeadline && clock().getTime() < windowEnd + REJECT_GRACE_MS) return 'wait'
+      await reject(row, result.reason)
+      return 'rejected'
+    }
+    return 'ready'
+  }
+
   async function handle(row: PicksRow): Promise<void> {
     if (row.outcome || (await store.getKv(`pick-rejected:${row.id}`))) return
     const free = row.payment_tx.startsWith('free-')
-    let sent = await store.getKv<Hcs>(`pick-sent:${row.id}`)
+    let sent = await store.getKv<Hcs>(sentKey(row.id))
 
     if (!sent) {
       const round = await store.round(row.round_id)
       if (!round) throw new Error(`round ${row.round_id} not found`)
-      const windowEnd = new Date(round.opens_at.getTime() + windowMs)
-      // Same limit results.ts uses: after it, an unposted pick is dropped, so nothing may be published.
-      const pastDeadline = clock().getTime() >= round.closes_at.getTime() + graceMs
+      const graceEnd = round.closes_at.getTime() + graceMs
 
-      if (free) {
-        const at = row.created_at.getTime()
-        if (at < round.opens_at.getTime() || at >= windowEnd.getTime() || pastDeadline) {
-          log.warn('free pick outside entry window', { pick: row.id })
-          await store.setOutcome(row.id, 'late', null)
-          return
-        }
-      } else {
-        const window: PaymentWindow = {
-          payee: config.GHOST_ACCOUNT_ID,
-          amountTinybar: config.ENTRY_FEE_TINYBAR,
-          windowStart: round.opens_at,
-          windowEnd,
-        }
-        let result: VerifyResult
-        try {
-          result = await verify(row.payment_tx, window)
-        } catch (err) {
-          // Before the deadline a throw is retried on the next tick; after it, the pick can only end here.
-          if (!pastDeadline) throw err
-          await reject(row, 'verify_error')
-          return
-        }
-        if (result.ok && (!result.inWindow || pastDeadline)) {
-          await refundLate(row)
-          return
-        }
-        if (!result.ok) {
-          if (!pastDeadline && clock().getTime() < windowEnd.getTime() + REJECT_GRACE_MS) return
-          await reject(row, result.reason)
-          return
-        }
+      let want = await store.getKv<Claim>(claimKey(row.id))
+      if (want === null) {
+        const verdict = await vet(row, round, graceEnd)
+        if (verdict === 'wait' || verdict === 'rejected') return
+        // Read the clock again: verification can run past the deadline after vet checked it.
+        want = verdict === 'late' || clock().getTime() >= graceEnd ? 'late' : 'publish'
       }
-
-      const message: PickMessage = {
-        v: 1,
-        type: 'pick',
-        id: row.round_id as RaceId,
-        player: row.player_account,
-        choice: row.choice,
-        paymentTx: row.payment_tx,
+      const claim = await store.claim(claimKey(row.id), want)
+      if (claim.value === 'late') {
+        await refundLate(row)
+        return
       }
-      const receipt = await hcs.publish('rounds', message)
-      const published: Hcs = { hcsSeq: String(receipt.sequence), hcsTs: receipt.consensusTimestamp }
-      await retried(() => store.setKv(`pick-sent:${row.id}`, published))
-      sent = published
+      // A publish claim that was already there means a crash may have sent the message: look for it before sending again.
+      if (!claim.inserted) sent = await findSent(round, row.payment_tx)
+      if (!sent) {
+        const message: PickMessage = {
+          v: 1,
+          type: 'pick',
+          id: row.round_id as RaceId,
+          player: row.player_account,
+          choice: row.choice,
+          paymentTx: row.payment_tx,
+        }
+        const receipt = await hcs.publish('rounds', message)
+        sent = { hcsSeq: String(receipt.sequence), hcsTs: receipt.consensusTimestamp }
+      }
+      const published = sent
+      await retried(() => store.setKv(sentKey(row.id), published))
     }
 
     await store.setHcs(row.id, { ...sent, ledgerSeq: null })
@@ -220,7 +259,21 @@ function poolStore(pool: Pool): PickStore {
     setOutcome: (id, outcome, refundTx) => setPickOutcome(pool, id, outcome, refundTx),
     getKv: (key) => getKv(pool, key),
     setKv: (key, value) => setKv(pool, key, value),
+    claim: (key, value) => claimKv(pool, key, value),
   }
+}
+
+async function findRoundsSent(ctx: Context, round: RoundsRow, paymentTx: string): Promise<Hcs | null> {
+  // shortcut: a pick message the Mirror has not shown yet is sent again, readers dedupe on paymentTx; add a retry here if that happens
+  const messages = await fetchTopicMessages(ctx.config.MIRROR_NODE_URL, ctx.config.TOPIC_ROUNDS, {
+    afterSequence: Number(round.commit_seq ?? 0),
+    fetch: ctx.fetch,
+  })
+  const found = messages.find((m) => {
+    const body = m.body as { type?: unknown; id?: unknown; paymentTx?: unknown } | null
+    return body?.type === 'pick' && body.id === round.id && body.paymentTx === paymentTx
+  })
+  return found ? { hcsSeq: String(found.sequence), hcsTs: found.consensusTimestamp } : null
 }
 
 const picks: Job = {
@@ -240,6 +293,7 @@ const picks: Job = {
             ghost: ghostFromContext(ctx),
             verify: (paymentTx, window) =>
               verifyPayment(paymentTx, window, { fetch: ctx.fetch, mirrorUrl: ctx.config.MIRROR_NODE_URL }),
+            findSent: (round, paymentTx) => findRoundsSent(ctx, round, paymentTx),
             recordRevenue: (row) =>
               recordEntryRevenue(hcs, {
                 amountTinybar: ctx.config.ENTRY_FEE_TINYBAR,
