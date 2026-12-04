@@ -6,14 +6,13 @@ databases:
     plan: basic-256mb
     ipAllowList: []
 
-# ghost and settlement are web (public HTTPS) so GitHub Actions can check /health. Their other routes need x-internal-token.
+# ghost and settlement are private (pserv): no public URL. They move funds, so the api aggregates their health.
 services:
-  - type: web
+  - type: pserv
     name: ghost
     runtime: docker
     dockerContext: .
     dockerfilePath: ./deploy/docker/ghost.Dockerfile
-    healthCheckPath: /health
     numInstances: 1
     plan: starter
     region: oregon
@@ -45,12 +44,11 @@ services:
       - key: TEAM_ACCOUNTS
         sync: false
 
-  - type: web
+  - type: pserv
     name: settlement
     runtime: docker
     dockerContext: .
     dockerfilePath: ./deploy/docker/settlement.Dockerfile
-    healthCheckPath: /health
     numInstances: 1
     plan: starter
     region: oregon
