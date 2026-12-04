@@ -9,6 +9,7 @@ from hiero_sdk_python import PrivateKey, ResponseCode, TransferTransaction
 
 from ghost.app import create_app
 from ghost.config import Settings, get_settings
+from ghost.db import init_schema, make_engine
 from ghost.hcs import FakeHcs, get_publisher
 from ghost.refunds import (
     HederaTransferer,
@@ -19,7 +20,7 @@ from ghost.refunds import (
     tx_id_dashed,
 )
 from ghost.routes.refunds import get_mirror_http
-from ghost.vault import get_vault
+from ghost.vault import Vault, get_vault
 
 ROUND = "r-2026-12-05T10:05Z"
 FORTUNE = "f-1a2b3c4d"
@@ -239,6 +240,7 @@ def test_concurrent_call_on_held_row_is_pending_without_transfer(harness: dict) 
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "REFUND_PENDING"
     assert harness["transferer"].attempts == []
+    assert ledger_bodies(harness["hcs"]) == []
 
 
 def test_transfer_raising_once_is_retried_with_the_same_tx_id(harness: dict) -> None:
@@ -342,6 +344,36 @@ def test_published_ledger_matches_cost_entry_shape(harness: dict) -> None:
             "ref": ROUND,
         }
     ]
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="#10: no path replaces an expired stored tx_id"
+)
+def test_expired_tx_id_is_replaced_before_retry(harness: dict) -> None:
+    harness["transferer"].fail_status = "TRANSACTION_EXPIRED"
+    assert post(harness, body()).status_code == 503
+    harness["transferer"].fail_status = None
+    assert post(harness, body()).status_code == 200
+    first_attempt, second_attempt = harness["transferer"].attempts
+    assert first_attempt[2] != second_attempt[2]
+
+
+@pytest.mark.xfail(
+    strict=True, raises=TypeError, reason="#10: vault.py has no tx_id-based reserve_refund"
+)
+def test_refund_route_runs_against_real_vault(settings: Settings) -> None:
+    engine = make_engine("sqlite:///:memory:")
+    init_schema(engine)
+    app = create_app()
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_vault] = lambda: Vault(engine)
+    app.dependency_overrides[get_transferer] = lambda: FakeTransferer()
+    app.dependency_overrides[get_publisher] = lambda: FakeHcs()
+    app.dependency_overrides[get_mirror_http] = lambda: httpx.Client(
+        transport=httpx.MockTransport(FakeMirror().handler)
+    )
+    response = TestClient(app).post("/refunds", json=body(), headers=AUTH)
+    assert response.status_code == 200
 
 
 def test_refund_cap_picks_fee_by_round_prefix(settings: Settings) -> None:
