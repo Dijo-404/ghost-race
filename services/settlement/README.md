@@ -14,7 +14,7 @@ npm test            # vitest run
 npm start           # node dist/main.js
 ```
 
-`GET http://localhost:8002/health` answers once the server is up. Config is read from the repo-root `.env` through `src/config.ts` (zod). Every key has an empty or local default, so the process starts without keys, but the jobs that need a key do nothing useful until it is set. Full local run order is in [docs/run.md](../../docs/run.md).
+`GET http://localhost:8002/health` answers once the server is up. Config comes from the environment, parsed by `src/config.ts` (zod). The service does not load `.env` itself: Compose injects it through `env_file`, and outside Compose pass it with `node --env-file=../../.env dist/main.js`. Every key has an empty or local default, so the process starts without keys, but the jobs that need a key do nothing useful until it is set. Full local run order is in [docs/run.md](../../docs/run.md).
 
 ## Routes
 

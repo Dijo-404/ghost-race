@@ -23,17 +23,17 @@ Every variable is listed in [`.env.example`](../.env.example), with no values. C
    npm run build
    ```
 
-2. Set these in `.env`. The web app reads `NEXT_PUBLIC_*` values only:
+2. Set these in `apps/web/.env.local` (gitignored). Next.js reads env files only from `apps/web`, so the root `.env` does not reach the web app. The web app reads `NEXT_PUBLIC_*` values only:
 
    | Variable | Value | Effect |
    | --- | --- | --- |
    | `NEXT_PUBLIC_USE_MOCK` | `true` | Every call in `apps/web/lib/api.ts` returns canned data |
    | `NEXT_PUBLIC_MOCK_ROUND_STATE` | `entry` (default), `sealed`, `racing`, `closed`, `revealed` or `void` | Round state the race home shows |
 
-3. Start the web app:
+3. Start the web app. With the flag in `apps/web/.env.local`, run `npm run dev -w @ghost/web`. Or set it on the command line, which needs no file:
 
    ```bash
-   npm run dev -w @ghost/web
+   NEXT_PUBLIC_USE_MOCK=true npm run dev -w @ghost/web
    ```
 
 4. Open http://localhost:3000. Screens: `/` race, `/live`, `/reveal/<id>`, `/verify/<id>`, `/fortune`, `/fortune/<id>`, `/ghost`, `/ledger`, `/onboarding`.
@@ -91,16 +91,18 @@ GHOST_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/ghost_v
   uv run uvicorn ghost.app:create_app --factory --port 8001
 ```
 
+The TypeScript services do not read `.env` themselves, so pass it with `--env-file`. Without it they start on built-in defaults, and the shared `INTERNAL_TOKEN` check fails between services.
+
 ```bash
 # settlement: scheduler, Uniswap quotes, swaps, scoring, ENS records (TypeScript)
 npm run build -w @ghost/settlement
-npm start -w @ghost/settlement        # SETTLEMENT_PORT, default 8002
+node --env-file=.env services/settlement/dist/main.js   # SETTLEMENT_PORT, default 8002
 ```
 
 ```bash
 # api: x402 routes and read routes; applies the shared schema on start
 npm run build -w @ghost/api
-npm start -w @ghost/api               # API_PORT, default 8003
+node --env-file=.env services/api/dist/index.js         # API_PORT, default 8003
 ```
 
 `api` runs `migrate()` from `@ghost/store` on start. Start it once before the other TypeScript services read the database.
@@ -113,7 +115,7 @@ Set `GHOST_DATABASE_URL` in `.env` (or export it) so the ghost service finds the
 npm run dev -w @ghost/web             # http://localhost:3000
 ```
 
-Set `NEXT_PUBLIC_USE_MOCK=false` (or leave it unset) so the app calls `NEXT_PUBLIC_API_URL`.
+Set `NEXT_PUBLIC_USE_MOCK=false` (or leave it unset) in `apps/web/.env.local` or your shell, so the app calls `NEXT_PUBLIC_API_URL`. The root `.env` does not reach the web app.
 
 ### 5. Check it
 

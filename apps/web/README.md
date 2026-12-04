@@ -14,7 +14,7 @@ npm run lint -w @ghost/web
 npm run test -w @ghost/web       # vitest run
 ```
 
-Set public values in the repo-root `.env` (`NEXT_PUBLIC_*` only; see `.env.example`). To click through without any backend, set `NEXT_PUBLIC_USE_MOCK=true`; the steps are in [docs/run.md](../../docs/run.md#mock-mode-web-only).
+Set public values in `apps/web/.env.local` (`NEXT_PUBLIC_*` only; see `.env.example`). Next.js does not read the repo-root `.env`. To click through without any backend, run `NEXT_PUBLIC_USE_MOCK=true npm run dev -w @ghost/web`; the steps are in [docs/run.md](../../docs/run.md#mock-mode-web-only).
 
 ## Screen map
 

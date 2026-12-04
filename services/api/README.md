@@ -15,7 +15,7 @@ npm start           # node dist/index.js
 npm run rebuild     # tsx src/rebuild.ts: clears the cache and re-syncs from the Mirror Node
 ```
 
-Config comes from the repo-root `.env` through `src/config.ts` (zod). Every key has a local default; the API still refuses to start when `DEMO_PAYER_ENABLED=true` without `PAYER_ACCOUNT_ID` (in `TEAM_ACCOUNTS`) and `PAYER_PRIVATE_KEY`. On start it applies `packages/store/schema.sql` with `migrate()` before the indexer runs. Full run order is in [docs/run.md](../../docs/run.md).
+Config comes from the environment, parsed by `src/config.ts` (zod). The service does not load `.env` itself: Compose injects it through `env_file`, and outside Compose pass it with `node --env-file=../../.env dist/index.js`. Every key has a local default; the API still refuses to start when `DEMO_PAYER_ENABLED=true` without `PAYER_ACCOUNT_ID` (in `TEAM_ACCOUNTS`) and `PAYER_PRIVATE_KEY`. On start it applies `packages/store/schema.sql` with `migrate()` before the indexer runs. Full run order is in [docs/run.md](../../docs/run.md).
 
 ## Routes
 
