@@ -3,7 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createEcdsaAccount, type EcdsaAccount } from './accounts.js'
 import { need, opt } from './env.js'
-import { payPick, type Choice, type Signer } from './pay.js'
+import { EXPECTED_NETWORK, payPick, type Choice, type Signer, type Terms } from './pay.js'
 import { isRoundId } from './lib/e2e/round.js'
 
 const LABEL = 'seeded test account (team list)'
@@ -85,14 +85,16 @@ export function parseSeedArgs(argv: string[]): SeedOpts {
   return opts
 }
 
+export const defaultSignFor = (ghost: string): Signer => async (req) => {
+  if (req.payTo !== ghost) throw new Error(`refusing to pay ${req.payTo}: not GHOST_ACCOUNT_ID`)
+  throw new Error('x402 signing is not wired yet: needs the payment header and requirement fields from #31')
+}
+
 const defaults = (envFile: string): SeedDeps => ({
   fetch: globalThis.fetch,
   createAccount: (opts) => createEcdsaAccount(opts),
   pick: payPick,
-  signFor: (ghost) => async (req) => {
-    if (req.payTo !== ghost) throw new Error(`refusing to pay ${req.payTo}: not GHOST_ACCOUNT_ID`)
-    throw new Error('x402 signing is not wired yet: needs the payment header and requirement fields from #31')
-  },
+  signFor: defaultSignFor,
   envFile,
   log: (line) => console.log(line),
   rng: Math.random,
@@ -108,7 +110,15 @@ export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Pro
   const payer = { id: need('PAYER_ACCOUNT_ID'), key: need('PAYER_PRIVATE_KEY') }
   const ghost = need('GHOST_ACCOUNT_ID')
   const apiUrl = opt('API_URL', 'http://localhost:8003')
-  if (opts.picks > 0) await pickRound(deps, apiUrl, opts.round)
+  let terms: Terms | undefined
+  if (opts.picks > 0) {
+    // Checked before any account exists: a funded account that cannot pick wastes testnet HBAR.
+    if (deps.signFor === defaultSignFor) {
+      throw new Error('refusing to create accounts: x402 signing is not wired yet, so no pick could be paid. Use --picks 0 to create accounts only')
+    }
+    terms = { ghost, network: EXPECTED_NETWORK, maxTinybar: need('ENTRY_FEE_TINYBAR') }
+    await pickRound(deps, apiUrl, opts.round)
+  }
 
   const existing = opt('TEAM_ACCOUNTS', '')
   writeFileSync(deps.envFile, `# ${LABEL}: throwaway testnet keys, never commit\n`, { flag: 'wx', mode: 0o600 })
@@ -140,6 +150,7 @@ export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Pro
         choice,
         player: account.accountId,
         signPayment: deps.signFor(ghost, account),
+        terms,
       })
       deps.log(`# ${LABEL}: pick ${pick.id} ${choice} by ${account.accountId} paymentTx ${pick.paymentTx}`)
     } catch (err) {
