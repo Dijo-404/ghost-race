@@ -1,0 +1,22 @@
+{
+  "transactions": [
+    {
+      "transaction_id": "0.0.7001-1764929110-000000001",
+      "consensus_timestamp": "1764929110.000000001",
+      "name": "CRYPTOTRANSFER",
+      "result": "SUCCESS",
+      "transfers": [
+        {
+          "account": "0.0.7001",
+          "amount": -500000000,
+          "is_approval": false
+        },
+        {
+          "account": "0.0.98",
+          "amount": 500000000,
+          "is_approval": false
+        }
+      ]
+    }
+  ]
+}

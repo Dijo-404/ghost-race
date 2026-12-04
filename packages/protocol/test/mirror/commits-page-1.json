@@ -1,0 +1,14 @@
+{
+  "messages": [
+    {
+      "consensus_timestamp": "1764928740.123456789",
+      "topic_id": "0.0.5001",
+      "message": "eyJ2IjoxLCJ0eXBlIjoiY29tbWl0IiwiZ2FtZSI6InJhY2UiLCJpZCI6InItMjAyNS0xMi0wNVQxMDowMFoiLCJnaG9zdCI6IjAuMC43MDAxIiwiY29tbWl0bWVudCI6IjY2MWM2ZDgzNDE1YjA4ZjcwZjM2MDZmOTA0NTE5M2Q4ZTBmYTJmMzA3ZWMyNTM5NmE5NWNjZTdiMzlhNTdjNzgiLCJvcGVuc0F0IjoiMjAyNS0xMi0wNVQxMDowMDowMFoiLCJjbG9zZXNBdCI6IjIwMjUtMTItMDVUMTA6MDU6MDBaIn0=",
+      "sequence_number": 1,
+      "payer_account_id": "0.0.1001"
+    }
+  ],
+  "links": {
+    "next": "/api/v1/topics/0.0.5001/messages?order=asc&sequencenumber=gt:1&limit=100"
+  }
+}

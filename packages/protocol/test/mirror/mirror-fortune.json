@@ -1,0 +1,126 @@
+{
+  "id": "f-1a2b3c4d",
+  "ghost": "0.0.7002",
+  "topics": {
+    "commits": "0.0.5001",
+    "rounds": "0.0.5002"
+  },
+  "commits": [
+    {
+      "consensus_timestamp": "1764928500.000000001",
+      "topic_id": "0.0.5001",
+      "message": "eyJ2IjoxLCJ0eXBlIjoiY29tbWl0IiwiZ2FtZSI6ImZvcnR1bmUiLCJpZCI6ImYtMWEyYjNjNGQiLCJnaG9zdCI6IjAuMC43MDAyIiwiY29tbWl0bWVudCI6ImNlMDI3NWQ5NzI0ZTAyYzAyMDFkNDZmYmViYmUyMWQzNmU4YmMxZjg0OTYyMmRmNjMzMDYxMDg4ZDM2MDY1YjIiLCJvcGVuc0F0IjoiMjAyNS0xMi0wNVQxMDowMDowMFoiLCJjbG9zZXNBdCI6IjIwMjUtMTItMDVUMTA6NTA6MDBaIn0=",
+      "sequence_number": 3,
+      "payer_account_id": "0.0.1001"
+    },
+    {
+      "consensus_timestamp": "1764932100.000000002",
+      "topic_id": "0.0.5001",
+      "message": "eyJ2IjoxLCJ0eXBlIjoicmV2ZWFsIiwiZ2FtZSI6ImZvcnR1bmUiLCJpZCI6ImYtMWEyYjNjNGQiLCJwbGFuIjp7ImFzc2V0IjoiRVRIIiwiY21wIjoibHQiLCJ0aHJlc2hvbGQiOiIzMDAwIiwiZGVhZGxpbmUiOiIyMDI1LTEyLTA1VDEwOjUwOjAwWiIsInRleHQiOiJFVEggY2xvc2VzIHVuZGVyIDMwMDAgVVNEIGJ5IDEwOjUwIFVUQyJ9LCJzYWx0IjoiOTk5ZjFlZmIxOTQwY2E4ZmM4YTk4Mzk5MmNkZmI2OTNmMmM2OTFiYzQ3NzU0NDMzNjI2OGYyNGU1OGU2NmJmNiJ9",
+      "sequence_number": 4,
+      "payer_account_id": "0.0.1001"
+    }
+  ],
+  "rounds": [
+    {
+      "consensus_timestamp": "1764932050.000000004",
+      "topic_id": "0.0.5002",
+      "message": "eyJ2IjoxLCJ0eXBlIjoicXVvdGUiLCJpZCI6ImYtMWEyYjNjNGQiLCJwaGFzZSI6ImNsb3NlIiwiY2hhaW5JZCI6MTExNTUxMTEsInRva2VuSW4iOiIweGZGZjk5NzY3ODJkNDZDQzA1NjMwRDFmNmVCQWIxOGIyMzI0ZDZCMTQiLCJ0b2tlbk91dCI6IjB4MWM3RDRCMTk2Q2IwQzdCMDFkNzQzRmJjNjExNmE5MDIzNzlDNzIzOCIsImFtb3VudEluIjoiMTAwMDAwMDAwMDAwMDAwMDAwMCIsImFtb3VudE91dCI6IjI1MTQwMDAwMDAiLCJxdW90ZUlkIjoicS1jbG9zZS1mMSIsInJlcXVlc3RlZEF0IjoiMjAyNS0xMi0wNVQxMDo1MDowMVoifQ==",
+      "sequence_number": 5,
+      "payer_account_id": "0.0.1001"
+    },
+    {
+      "consensus_timestamp": "1764932200.000000005",
+      "topic_id": "0.0.5002",
+      "message": "eyJ2IjoxLCJ0eXBlIjoicmVzdWx0IiwiaWQiOiJmLTFhMmIzYzRkIiwic3RhdHVzIjoib2siLCJoaXQiOmZhbHNlLCJwcmljZSI6IjMxMjAuNSJ9",
+      "sequence_number": 6,
+      "payer_account_id": "0.0.1001"
+    }
+  ],
+  "expected": {
+    "id": "f-1a2b3c4d",
+    "ghost": "0.0.7002",
+    "commits": [
+      {
+        "message": {
+          "v": 1,
+          "type": "commit",
+          "game": "fortune",
+          "id": "f-1a2b3c4d",
+          "ghost": "0.0.7002",
+          "commitment": "ce0275d9724e02c0201d46fbebbe21d36e8bc1f849622df633061088d36065b2",
+          "opensAt": "2025-12-05T10:00:00Z",
+          "closesAt": "2025-12-05T10:50:00Z"
+        },
+        "ref": {
+          "topicId": "0.0.5001",
+          "sequence": 3,
+          "consensusTimestamp": "1764928500.000000001",
+          "url": "https://hashscan.io/testnet/topic/0.0.5001?s=3"
+        }
+      }
+    ],
+    "reveal": {
+      "message": {
+        "v": 1,
+        "type": "reveal",
+        "game": "fortune",
+        "id": "f-1a2b3c4d",
+        "plan": {
+          "asset": "ETH",
+          "cmp": "lt",
+          "threshold": "3000",
+          "deadline": "2025-12-05T10:50:00Z",
+          "text": "ETH closes under 3000 USD by 10:50 UTC"
+        },
+        "salt": "999f1efb1940ca8fc8a983992cdfb693f2c691bc477544336268f24e58e66bf6"
+      },
+      "ref": {
+        "topicId": "0.0.5001",
+        "sequence": 4,
+        "consensusTimestamp": "1764932100.000000002",
+        "url": "https://hashscan.io/testnet/topic/0.0.5001?s=4"
+      }
+    },
+    "quotes": [
+      {
+        "message": {
+          "v": 1,
+          "type": "quote",
+          "id": "f-1a2b3c4d",
+          "phase": "close",
+          "chainId": 11155111,
+          "tokenIn": "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14",
+          "tokenOut": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+          "amountIn": "1000000000000000000",
+          "amountOut": "2514000000",
+          "quoteId": "q-close-f1",
+          "requestedAt": "2025-12-05T10:50:01Z"
+        },
+        "ref": {
+          "topicId": "0.0.5002",
+          "sequence": 5,
+          "consensusTimestamp": "1764932050.000000004",
+          "url": "https://hashscan.io/testnet/topic/0.0.5002?s=5"
+        }
+      }
+    ],
+    "result": {
+      "message": {
+        "v": 1,
+        "type": "result",
+        "id": "f-1a2b3c4d",
+        "status": "ok",
+        "hit": false,
+        "price": "3120.5"
+      },
+      "ref": {
+        "topicId": "0.0.5002",
+        "sequence": 6,
+        "consensusTimestamp": "1764932200.000000005",
+        "url": "https://hashscan.io/testnet/topic/0.0.5002?s=6"
+      }
+    },
+    "swap": null
+  }
+}
