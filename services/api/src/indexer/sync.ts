@@ -27,8 +27,11 @@ function isRowError(err: unknown): boolean {
   return typeof code === 'string' && /^(22|23)/.test(code);
 }
 
-function isBadResponse(err: unknown): boolean {
-  return err instanceof MirrorError && err.kind === 'bad_response';
+// Only a message body that fails to decode is skippable. HTTP errors (429, 400, proxy pages) carry a status and must retry.
+const UNDECODABLE = /^message (is not|has an unexpected)/;
+
+function isUndecodable(err: unknown): boolean {
+  return err instanceof MirrorError && err.kind === 'bad_response' && err.status === undefined && UNDECODABLE.test(err.message);
 }
 
 export async function applyPage(
@@ -77,7 +80,7 @@ async function applyOne(ctx: Ctx, env: ApplyEnv, topicId: string, seq: number, c
   try {
     one = await fetchMessageBySequence(ctx.config.MIRROR_NODE_URL, topicId, seq, { fetch: timedFetch(ctx) });
   } catch (err) {
-    if (!isBadResponse(err)) throw err;
+    if (!isUndecodable(err)) throw err;
     console.warn(`indexer: skipped ${topicId} #${seq}: ${String(err)}`);
     await applyPage(ctx.pool(), env, topicId, [], seq);
     return;
@@ -88,7 +91,11 @@ async function applyOne(ctx: Ctx, env: ApplyEnv, topicId: string, seq: number, c
 
 export async function syncTopic(ctx: Ctx, topicId: string, pageSize = PAGE_SIZE): Promise<number> {
   const pool = ctx.pool();
-  const env = { teamAccounts: ctx.config.TEAM_ACCOUNTS, network: ctx.config.HEDERA_NETWORK };
+  const env = {
+    teamAccounts: ctx.config.TEAM_ACCOUNTS,
+    network: ctx.config.HEDERA_NETWORK,
+    topics: { commits: ctx.config.TOPIC_COMMITS, rounds: ctx.config.TOPIC_ROUNDS, ledger: ctx.config.TOPIC_LEDGER },
+  };
   let total = 0;
   for (;;) {
     const after = await cursorOf(pool, topicId);
@@ -100,7 +107,7 @@ export async function syncTopic(ctx: Ctx, topicId: string, pageSize = PAGE_SIZE)
         fetch: timedFetch(ctx),
       });
     } catch (err) {
-      if (!isBadResponse(err)) throw err;
+      if (!isUndecodable(err)) throw err;
       await applyOne(ctx, env, topicId, after + 1, err);
       continue;
     }

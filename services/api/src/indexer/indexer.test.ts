@@ -134,8 +134,14 @@ async function seedApiRows(pool: Pool) {
   );
 }
 
-const ENV: ApplyEnv = { teamAccounts: [], network: 'testnet' };
+const ENV: ApplyEnv = { teamAccounts: [], network: 'testnet', topics: { commits: COMMITS, rounds: ROUNDS, ledger: LEDGER } };
 const LEDGER_ENTRY = { v: 1, type: 'ledger', kind: 'revenue', source: 'entry', amount: '50000000', unit: 'tinybar', payer: PLAYER, tx: PAY1, ref: R1 };
+const at = (topicId: string, sequence: number, body: unknown): MirrorMessage => ({
+  topicId,
+  sequence,
+  consensusTimestamp: `1764929${String(sequence).padStart(3, '0')}.000000000`,
+  body,
+});
 
 let db: TestDb;
 
@@ -256,6 +262,39 @@ describe('indexer apply rules', () => {
     expect((await db.pool.query('select count(*)::int as n from ledger')).rows[0].n).toBe(1);
   });
 
+  it.each([
+    ['commit on rounds', ROUNDS, { v: 1, type: 'commit', game: 'race', id: R1, ghost: 'g.eth', commitment: HEX, opensAt: '2026-12-05T10:05:00Z', closesAt: '2026-12-05T10:10:00Z' }],
+    ['reveal on rounds', ROUNDS, { v: 1, type: 'reveal', id: R1, plan: { dir: 'UP', pUp: 0.55, sizeUsd: 5, maxSlipBps: 50 }, salt: SALT, swapTx: TX, swapError: null }],
+    ['quote on commits', COMMITS, { v: 1, type: 'quote', id: R1, phase: 'open', chainId: 1, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: '1000000000000000000', amountOut: '3412550000', quoteId: 'q-x', requestedAt: '2026-12-05T10:05:00Z' }],
+    ['result on commits', COMMITS, { v: 1, type: 'result', id: R1, status: 'void', reason: 'quote_unavailable' }],
+    ['pick on commits', COMMITS, { v: 1, type: 'pick', id: R1, player: PLAYER, choice: 'UP', paymentTx: PAY1 }],
+    ['ledger on rounds', ROUNDS, { ...LEDGER_ENTRY, amount: '9' }],
+  ])('%s is logged and skipped, and the cache does not change', async (_name, topic, body) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await applyPage(db.pool, ENV, LEDGER, [at(LEDGER, 1, LEDGER_ENTRY)]);
+    const before = await snapshot(db.pool);
+    await applyPage(db.pool, ENV, topic, [at(topic, 1, body)]);
+    expect(await snapshot(db.pool)).toEqual(before);
+    expect(String(warn.mock.calls[0]?.[0])).toContain('is not carried by topic');
+  });
+
+  it('a fortune void result applied before its commit and reveal reads the same as a rebuild', async () => {
+    const commitPage = [
+      at(COMMITS, 1, { v: 1, type: 'commit', game: 'fortune', id: F1, ghost: 'moth.parent.eth', commitment: HEX, opensAt: '2026-12-05T10:07:31Z', closesAt: '2026-12-06T10:07:31Z' }),
+      at(COMMITS, 2, { v: 1, type: 'reveal', game: 'fortune', id: F1, plan: { asset: 'ETH', cmp: 'lt', threshold: '3400.00', deadline: '2026-12-06T10:07:31Z', text: 'ETH under 3400' }, salt: SALT }),
+    ];
+    const roundsPage = [at(ROUNDS, 1, { v: 1, type: 'result', id: F1, status: 'void', reason: 'quote_unavailable' })];
+    await applyPage(db.pool, ENV, ROUNDS, roundsPage);
+    await applyPage(db.pool, ENV, COMMITS, commitPage);
+    const live = await snapshot(db.pool);
+    expect(live.fortunes[0]).toMatchObject({ status: 'void', result_seq: '1', reveal_seq: '2' });
+
+    await resetCache(db.pool);
+    await applyPage(db.pool, ENV, COMMITS, commitPage);
+    await applyPage(db.pool, ENV, ROUNDS, roundsPage);
+    expect(await snapshot(db.pool)).toEqual(live);
+  });
+
   it('prices quotes as decimal strings without floats', () => {
     expect(priceOf('3412550000')).toBe('3412.55');
     expect(priceOf('1000000')).toBe('1');
@@ -345,6 +384,36 @@ describe('indexer restart and rebuild', () => {
     });
     expect(waits).toEqual([1000, 5000]);
     expect((await db.pool.query('select count(*)::int as n from rounds')).rows[0].n).toBe(3);
+  });
+
+  it('a 429 from Mirror keeps the cursor where it was and does not skip messages', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const mirror = fakeMirror(scenario());
+    const healthy = mirror.fetch;
+    mirror.fetch = (async () => new Response('slow down', { status: 429 })) as typeof fetch;
+    const ctx = ctxFor(db, mirror);
+    await expect(syncOnce(ctx)).rejects.toMatchObject({ status: 429 });
+    expect((await db.pool.query('select count(*)::int as n from cursor where last_seq > 0')).rows[0].n).toBe(0);
+    expect(warn).not.toHaveBeenCalled();
+
+    mirror.fetch = healthy;
+    await syncOnce(ctx);
+    expect((await db.pool.query('select count(*)::int as n from rounds')).rows[0].n).toBe(3);
+  });
+
+  it('a 429 on the single-message read after an undecodable body does not skip that message', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fixtures: Fixture[] = [{ topic: COMMITS, body: 'not json at all' }];
+    const mirror = fakeMirror(fixtures);
+    const healthy = mirror.fetch;
+    mirror.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (new URL(String(input)).pathname.endsWith('/messages/1')) return new Response('slow down', { status: 429 });
+      return healthy(input, init);
+    }) as typeof fetch;
+    const ctx = ctxFor(db, mirror);
+    await expect(syncOnce(ctx)).rejects.toMatchObject({ status: 429 });
+    expect((await db.pool.query('select last_seq from cursor where topic_id = $1', [COMMITS])).rows[0]?.last_seq ?? '0').toBe('0');
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('backs off 1, 2, 4 ... seconds capped at 30, and polls every 5 seconds when healthy', () => {

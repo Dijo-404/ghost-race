@@ -18,9 +18,18 @@ import { hcsRef, type Network } from '../ref.js';
 
 export type Db = Pick<PoolClient, 'query'>;
 
+export type TopicKind = 'commits' | 'rounds' | 'ledger';
+
+const KIND_TYPES: Record<TopicKind, readonly Message['type'][]> = {
+  commits: ['commit', 'reveal'],
+  rounds: ['quote', 'pick', 'result', 'settle'],
+  ledger: ['ledger'],
+};
+
 export interface ApplyEnv {
   teamAccounts: string[];
   network: Network;
+  topics: Record<TopicKind, string>;
 }
 
 export interface ApplyResult {
@@ -62,7 +71,10 @@ function quoteValue(m: MirrorMessage, msg: QuoteMessage, network: Network): stri
 
 async function applyCommit(db: Db, m: MirrorMessage, msg: CommitMessage): Promise<ApplyResult> {
   if (msg.game === 'fortune') {
-    const { rowCount } = await db.query("update fortunes set status = 'sealed' where id = $1 and status <> 'revealed'", [msg.id]);
+    const { rowCount } = await db.query(
+      "update fortunes set status = case when status = 'void' then status else 'sealed' end where id = $1 and status <> 'revealed'",
+      [msg.id],
+    );
     return rowCount ? { applied: true } : { applied: false, note: `no fortune row for ${msg.id}` };
   }
   await db.query(
@@ -82,7 +94,7 @@ async function applyCommit(db: Db, m: MirrorMessage, msg: CommitMessage): Promis
 async function applyReveal(db: Db, m: MirrorMessage, msg: RevealMessage): Promise<ApplyResult> {
   if (msg.game === 'fortune') {
     const { rowCount } = await db.query(
-      "update fortunes set status = 'revealed', claim_json = $2, reveal_seq = $3 where id = $1 and (reveal_seq is null or reveal_seq = $3)",
+      "update fortunes set status = case when status = 'void' then status else 'revealed' end, claim_json = $2, reveal_seq = $3 where id = $1 and (reveal_seq is null or reveal_seq = $3)",
       [msg.id, JSON.stringify(msg.plan), m.sequence],
     );
     return rowCount ? { applied: true } : { applied: false, note: `no fortune row for ${msg.id}` };
@@ -171,6 +183,10 @@ async function applyLedger(db: Db, m: MirrorMessage, msg: LedgerMessage, env: Ap
 }
 
 export async function applyMessage(db: Db, env: ApplyEnv, m: MirrorMessage, msg: Message): Promise<ApplyResult> {
+  const kind = (Object.keys(env.topics) as TopicKind[]).find((k) => env.topics[k] === m.topicId);
+  if (kind === undefined || !KIND_TYPES[kind].includes(msg.type)) {
+    return { applied: false, note: `${msg.type} is not carried by topic ${m.topicId}` };
+  }
   switch (msg.type) {
     case 'commit':
       return applyCommit(db, m, msg);
