@@ -217,6 +217,48 @@ describe('indexer apply rules', () => {
     expect(row).toEqual({ commit_seq: '1', commit_ts: '1764929001.000000000', void_reason: 'duplicate_commit', result: 'void' });
   });
 
+  it('a duplicate commit stays void when an ok result follows it', async () => {
+    const first = at(COMMITS, 1, { v: 1, type: 'commit', game: 'race', id: R3, ghost: 'g.eth', commitment: HEX, opensAt: '2026-12-05T10:15:00Z', closesAt: '2026-12-05T10:20:00Z' });
+    const second = at(COMMITS, 2, { v: 1, type: 'commit', game: 'race', id: R3, ghost: 'g.eth', commitment: 'd'.repeat(64), opensAt: '2026-12-05T10:15:00Z', closesAt: '2026-12-05T10:20:00Z' });
+    const result = at(ROUNDS, 3, { v: 1, type: 'result', id: R3, status: 'ok', moveBps: 12, flat: false, ghostDir: 'UP', ghostCorrect: true, brier: 0.2025 });
+    await applyPage(db.pool, ENV, COMMITS, [first, second]);
+    await applyPage(db.pool, ENV, ROUNDS, [result]);
+    const live = await snapshot(db.pool);
+    const row = (await db.pool.query('select result, void_reason, move_bps, brier, result_seq from rounds where id = $1', [R3])).rows[0];
+    expect(row).toEqual({ result: 'void', void_reason: 'duplicate_commit', move_bps: null, brier: null, result_seq: '3' });
+
+    await resetCache(db.pool);
+    await applyPage(db.pool, ENV, COMMITS, [first, second]);
+    await applyPage(db.pool, ENV, ROUNDS, [result]);
+    expect(await snapshot(db.pool)).toEqual(live);
+  });
+
+  it('a late duplicate commit voids a round that already has an ok result, same as a rebuild', async () => {
+    const first = at(COMMITS, 1, { v: 1, type: 'commit', game: 'race', id: R3, ghost: 'g.eth', commitment: HEX, opensAt: '2026-12-05T10:15:00Z', closesAt: '2026-12-05T10:20:00Z' });
+    const second = at(COMMITS, 2, { v: 1, type: 'commit', game: 'race', id: R3, ghost: 'g.eth', commitment: 'd'.repeat(64), opensAt: '2026-12-05T10:15:00Z', closesAt: '2026-12-05T10:20:00Z' });
+    const result = at(ROUNDS, 3, { v: 1, type: 'result', id: R3, status: 'ok', moveBps: 12, flat: false, ghostDir: 'UP', ghostCorrect: true, brier: 0.2025 });
+    await applyPage(db.pool, ENV, COMMITS, [first]);
+    await applyPage(db.pool, ENV, ROUNDS, [result]);
+    await applyPage(db.pool, ENV, COMMITS, [second]);
+    const live = await snapshot(db.pool);
+    const row = (await db.pool.query('select result, void_reason, move_bps, result_seq from rounds where id = $1', [R3])).rows[0];
+    expect(row).toEqual({ result: 'void', void_reason: 'duplicate_commit', move_bps: null, result_seq: '3' });
+
+    await resetCache(db.pool);
+    await applyPage(db.pool, ENV, COMMITS, [first, second]);
+    await applyPage(db.pool, ENV, ROUNDS, [result]);
+    expect(await snapshot(db.pool)).toEqual(live);
+  });
+
+  it('keeps the first quote by sequence for each round phase', async () => {
+    const quote = (seq: number, phase: 'open' | 'close', quoteId: string, amountOut: string) =>
+      at(ROUNDS, seq, { v: 1, type: 'quote', id: R3, phase, chainId: 1, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: '1000000000000000000', amountOut, quoteId, requestedAt: '2026-12-05T10:15:00Z' });
+    await applyPage(db.pool, ENV, ROUNDS, [quote(2, 'open', 'q-late', '3500000000'), quote(1, 'open', 'q-first', '3412550001'), quote(3, 'open', 'q-later', '3600000000')]);
+    await applyPage(db.pool, ENV, ROUNDS, [quote(4, 'close', 'c-first', '3413000000'), quote(5, 'close', 'c-second', '3414000000')]);
+    const row = (await db.pool.query('select open_quote->>\'quoteId\' as open_id, open_quote->>\'price\' as open_price, close_quote->>\'quoteId\' as close_id from rounds where id = $1', [R3])).rows[0];
+    expect(row).toEqual({ open_id: 'q-first', open_price: '3412.550001', close_id: 'c-first' });
+  });
+
   it('marks a void fortune result as void and keeps its result_seq', async () => {
     const fixtures: Fixture[] = [{ topic: ROUNDS, body: { v: 1, type: 'result', id: F1, status: 'void', reason: 'quote_unavailable' } }];
     await syncOnce(ctxFor(db, fakeMirror(fixtures)));

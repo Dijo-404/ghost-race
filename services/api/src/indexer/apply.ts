@@ -88,6 +88,11 @@ async function applyCommit(db: Db, m: MirrorMessage, msg: CommitMessage): Promis
        commit_seq = coalesce(rounds.commit_seq, excluded.commit_seq)`,
     [msg.id, msg.opensAt, msg.closesAt, m.sequence, m.consensusTimestamp],
   );
+  await db.query(
+    `update rounds set result = 'void', move_bps = null, ghost_dir = null, brier = null
+     where id = $1 and void_reason = 'duplicate_commit' and result is not null`,
+    [msg.id],
+  );
   return { applied: true };
 }
 
@@ -110,13 +115,20 @@ async function applyReveal(db: Db, m: MirrorMessage, msg: RevealMessage): Promis
 async function applyQuote(db: Db, m: MirrorMessage, msg: QuoteMessage, network: Network): Promise<ApplyResult> {
   if (msg.id.startsWith('f-')) {
     const fortune = msg as FortuneQuoteMessage;
-    const { rowCount } = await db.query('update fortunes set close_quote = $2 where id = $1', [fortune.id, quoteValue(m, msg, network)]);
+    const { rowCount } = await db.query(
+      "update fortunes set close_quote = $2 where id = $1 and (close_quote is null or (close_quote->'ref'->>'sequence')::bigint >= $3)",
+      [fortune.id, quoteValue(m, msg, network), m.sequence],
+    );
     return rowCount ? { applied: true } : { applied: false, note: `no fortune row for ${fortune.id}` };
   }
   const race = msg as RaceQuoteMessage;
   await ensureRound(db, race.id);
   const column = race.phase === 'open' ? 'open_quote' : 'close_quote';
-  await db.query(`update rounds set ${column} = $2 where id = $1`, [race.id, quoteValue(m, race, network)]);
+  await db.query(`update rounds set ${column} = $2 where id = $1 and (${column} is null or (${column}->'ref'->>'sequence')::bigint >= $3)`, [
+    race.id,
+    quoteValue(m, race, network),
+    m.sequence,
+  ]);
   return { applied: true };
 }
 
@@ -140,8 +152,12 @@ async function applyResult(db: Db, m: MirrorMessage, msg: ResultMessage): Promis
   const race = msg as RaceResultMessage | VoidResultMessage;
   const ok = race.status === 'ok';
   await db.query(
-    `update rounds set move_bps = $2, ghost_dir = $3, brier = $4, result = $5,
-       void_reason = coalesce(void_reason, $6), result_seq = $7, result_ts = $8
+    `update rounds set
+       move_bps = case when rounds.void_reason is null then $2 else rounds.move_bps end,
+       ghost_dir = case when rounds.void_reason is null then $3 else rounds.ghost_dir end,
+       brier = case when rounds.void_reason is null then $4 else rounds.brier end,
+       result = case when rounds.void_reason is null then $5 else 'void' end,
+       void_reason = coalesce(rounds.void_reason, $6), result_seq = $7, result_ts = $8
      where id = $1 and (result_seq is null or result_seq = $7)`,
     [
       race.id,
