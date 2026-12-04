@@ -1,9 +1,10 @@
 import type { Pool, PoolClient } from 'pg'
-import { PAIR, ROUND_SECONDS, SEAL_LEAD_SECONDS } from '@ghost/protocol/constants'
-import type { RaceId, VoidReason } from '@ghost/protocol/types'
+import { PAIR, REVEAL_GRACE_SECONDS, ROUND_SECONDS, SEAL_LEAD_SECONDS } from '@ghost/protocol/constants'
+import type { Message, RaceId, VoidReason } from '@ghost/protocol/types'
 import { GhostError, type GhostClient } from './ghostclient.js'
 import type { HcsPublisher } from './hcs.js'
 import type { Logger } from './log.js'
+import { buildVoidResult } from './scoring.js'
 import type { Quote, UniswapClient } from './uniswap.js'
 
 export const TICK_MS = 1000
@@ -13,6 +14,7 @@ export const QUOTE_TOLERANCE_MS = 15_000
 
 const ROUND_RE = /^r-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})Z$/
 const ROUND_MS = ROUND_SECONDS * 1000
+const GRACE_MS = REVEAL_GRACE_SECONDS * 1000
 
 export type KvStore = {
   get: <T>(key: string) => Promise<T | null>
@@ -21,11 +23,15 @@ export type KvStore = {
 
 export type QuoteRecord = { quoteId: string; amountOut: string; requestedAt: string }
 
+// Written before its publish, so a retry re-sends this exact message and never takes a new price.
+export type PendingQuote = { phase: 'open' | 'close'; record: QuoteRecord; message: Message }
+
 export type RoundState = {
   commit?: true
   voided?: VoidReason
   open?: QuoteRecord
   close?: QuoteRecord
+  pending?: PendingQuote
   reveal?: true
 }
 
@@ -46,6 +52,7 @@ export type Lease = Pick<PoolClient, 'on' | 'release'>
 const iso = (date: Date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z')
 const key = (id: RaceId) => `round:${id}`
 const refundKey = (id: RaceId) => `refund-needed:${id}`
+const scoredKey = (id: RaceId) => `scored:${id}`
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export function roundIdAt(date: Date): RaceId {
@@ -98,6 +105,12 @@ export function createRounds(deps: RoundDeps) {
     await patch(id, { voided: reason })
   }
 
+  // Only for a round the indexer has no row for (no commit landed), so the results job never scores it.
+  async function publishPaused(id: RaceId): Promise<void> {
+    await hcs.publish('rounds', buildVoidResult({ id, reason: 'ghost_paused', picks: [] }).result)
+    await kv.set(scoredKey(id), true)
+  }
+
   // Detached so a slow reveal (swap plus retries) never delays commits or quotes.
   function startReveal(id: RaceId): void {
     if (revealing.has(id)) return
@@ -118,6 +131,11 @@ export function createRounds(deps: RoundDeps) {
       const needed = await kv.get<RefundNeeded>(refundKey(id))
       const voided = needed?.reason ?? state.voided
       const now = clock().getTime()
+
+      if (voided === 'ghost_paused' && !(await kv.get(scoredKey(id)))) {
+        await publishPaused(id)
+        continue
+      }
 
       if (!voided && !state.commit) {
         if (now < times.commitAt.getTime()) return
@@ -140,21 +158,21 @@ export function createRounds(deps: RoundDeps) {
 
       if (!voided && !state.open) {
         if (now < times.openAt.getTime()) return
-        if (now > times.openAt.getTime() + QUOTE_TOLERANCE_MS) {
+        if (state.pending?.phase !== 'open' && now > times.openAt.getTime() + QUOTE_TOLERANCE_MS) {
           await voidRound(id, 'quote_unavailable')
           continue
         }
-        await quoteStep(id, 'open')
+        await quoteStep(id, 'open', state)
         continue
       }
 
       if (!voided && !state.close) {
         if (now < times.closeAt.getTime()) return
-        if (now > times.closeAt.getTime() + QUOTE_TOLERANCE_MS) {
+        if (state.pending?.phase !== 'close' && now > times.closeAt.getTime() + QUOTE_TOLERANCE_MS) {
           await voidRound(id, 'quote_unavailable')
           continue
         }
-        await quoteStep(id, 'close')
+        await quoteStep(id, 'close', state)
         continue
       }
 
@@ -163,40 +181,50 @@ export function createRounds(deps: RoundDeps) {
     }
   }
 
-  async function quoteStep(id: RaceId, phase: 'open' | 'close'): Promise<void> {
-    let quote: Quote
-    try {
-      quote = await uniswap.quote({ chainId, amountIn: PAIR.amountIn }, { priority: 'score' })
-    } catch (err) {
-      log.warn('quote failed, voiding round', { id, phase, error: errorText(err) })
-      await voidRound(id, 'quote_unavailable')
-      return
+  async function quoteStep(id: RaceId, phase: 'open' | 'close', state: RoundState): Promise<void> {
+    let pending = state.pending?.phase === phase ? state.pending : undefined
+    if (!pending) {
+      let quote: Quote
+      try {
+        quote = await uniswap.quote({ chainId, amountIn: PAIR.amountIn }, { priority: 'score' })
+      } catch (err) {
+        log.warn('quote failed, voiding round', { id, phase, error: errorText(err) })
+        await voidRound(id, 'quote_unavailable')
+        return
+      }
+      const record = { quoteId: quote.quoteId, amountOut: quote.amountOut, requestedAt: quote.requestedAt }
+      pending = {
+        phase,
+        record,
+        message: {
+          v: 1,
+          type: 'quote',
+          id,
+          phase,
+          chainId: quote.chainId,
+          tokenIn: PAIR.tokenIn,
+          tokenOut: PAIR.tokenOut,
+          amountIn: quote.amountIn,
+          amountOut: quote.amountOut,
+          quoteId: quote.quoteId,
+          requestedAt: quote.requestedAt,
+        },
+      }
+      await patch(id, { pending })
     }
-    await hcs.publish('rounds', {
-      v: 1,
-      type: 'quote',
-      id,
-      phase,
-      chainId: quote.chainId,
-      tokenIn: PAIR.tokenIn,
-      tokenOut: PAIR.tokenOut,
-      amountIn: quote.amountIn,
-      amountOut: quote.amountOut,
-      quoteId: quote.quoteId,
-      requestedAt: quote.requestedAt,
-    })
-    const record = { quoteId: quote.quoteId, amountOut: quote.amountOut, requestedAt: quote.requestedAt }
-    await patch(id, phase === 'open' ? { open: record } : { close: record })
+    // shortcut: a failed write after this publish makes the next tick re-send the identical quote, no transaction spans HCS and kv
+    await hcs.publish('rounds', pending.message)
+    await patch(id, phase === 'open' ? { open: pending.record, pending: undefined } : { close: pending.record, pending: undefined })
   }
 
   return {
     async tick(): Promise<void> {
       const now = clock().getTime()
-      const ids = new Set([
-        roundIdAt(new Date(now - ROUND_MS)),
-        roundIdAt(new Date(now)),
-        roundIdAt(new Date(now + SEAL_LEAD_SECONDS * 1000)),
-      ])
+      const ids = new Set<RaceId>()
+      // A round stays in scope until its reveal grace ends, so a failing reveal is retried until the results job voids it.
+      for (let at = Math.floor((now - ROUND_MS - GRACE_MS) / ROUND_MS) * ROUND_MS; at <= now + SEAL_LEAD_SECONDS * 1000; at += ROUND_MS) {
+        if (at + ROUND_MS + GRACE_MS > now) ids.add(roundIdAt(new Date(at)))
+      }
       await Promise.all(
         [...ids].map((id) =>
           advance(id).catch((err: unknown) => {
