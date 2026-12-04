@@ -59,8 +59,8 @@ async function roundMessages(id: string, seq: number, opts: { tamper?: boolean; 
     )
   }
   const rounds = [
-    message(seq + 2, opensSec + 1, { v: 1, type: 'quote', id, phase: 'open', chainId: 1, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: '1000000000000000000', amountOut: '3412550000' }),
-    message(seq + 3, closesSec - 1, { v: 1, type: 'quote', id, phase: 'close', chainId: 1, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: '1000000000000000000', amountOut: '3408400000' }),
+    message(seq + 2, opensSec + 1, { v: 1, type: 'quote', id, phase: 'open', chainId: 1, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: '1000000000000000000', amountOut: '3412550000', quoteId: `q-o-${seq}`, requestedAt: iso(opensMs) }),
+    message(seq + 3, closesSec - 1, { v: 1, type: 'quote', id, phase: 'close', chainId: 1, tokenIn: 'WETH', tokenOut: 'USDC', amountIn: '1000000000000000000', amountOut: '3408400000', quoteId: `q-c-${seq}`, requestedAt: iso(closesSec * 1000 - 1000) }),
     message(seq + 4, resultSec, { v: 1, type: 'result', id, status: 'ok', moveBps: -12, flat: false, ghostDir: 'DOWN', ghostCorrect: true, brier: 0.1444 }),
   ]
   return { commits, rounds }
@@ -224,8 +224,7 @@ describe('runE2e', () => {
     expect(rows[0]).toMatchObject({ red: false, result: 'green' })
   })
 
-  // Scope says non-JSON messages are skipped. Today the reader throws on one, so this stays a known failure until #72 lands.
-  it.fails('skips a non-JSON Mirror message and stays green (#72)', async () => {
+  it('skips a non-JSON Mirror message and stays green', async () => {
     const f = await fixture(1, { junkAt: 0, paidAt: [0] })
     const { d } = harness(f)
     const rows: Row[] = []
@@ -250,11 +249,14 @@ describe('runE2e', () => {
     expect(rows[0]).toMatchObject({ red: false, paid: 0 })
   })
 
-  it('rejects a current round ID outside the contract format', async () => {
+  it('shows red api_unavailable and exits 1 when the current round cannot be read', async () => {
     const f = await fixture(1)
     f.current = 'r-not-a-round'
-    const { d } = harness(f)
-    await expect(runE2e(['--rounds', '1'], d)).rejects.toThrow('no valid id')
+    const { d, lines } = harness(f)
+    const rows: Row[] = []
+    expect(await runE2e(['--rounds', '1'], d, rows)).toBe(1)
+    expect(rows[0]).toMatchObject({ red: true, result: 'red: api_unavailable', id: '-' })
+    expect(lines.at(-1)).toContain('red: api_unavailable')
   })
 
   it('exits 2 for 12 rounds with 2 paid rounds by default, 0 with --min-paid 0', async () => {
@@ -285,6 +287,20 @@ describe('runE2e', () => {
     expect(rows[0]).toMatchObject({ red: true, result: 'red: mirror_unavailable', commit: '-', reveal: '-' })
     expect(attempts).toBeGreaterThanOrEqual(4)
   }, 20_000)
+
+  it('stays green when Mirror fails twice and then answers, within the retries', async () => {
+    const f = await fixture(1, { paidAt: [0] })
+    const { d } = harness(f)
+    const inner = d.fetch
+    let failures = 2
+    d.fetch = (async (input: string | URL | Request) => {
+      if (/^\/api\/v1\/topics\//.test(new URL(String(input)).pathname) && failures-- > 0) throw new TypeError('fetch failed')
+      return inner(input)
+    }) as typeof fetch
+    const rows: Row[] = []
+    expect(await runE2e(['--rounds', '1', '--min-paid', '0'], d, rows)).toBe(0)
+    expect(rows[0]).toMatchObject({ red: false, result: 'green' })
+  })
 
   it('shows red api_unavailable when the round API keeps failing and exits 1', async () => {
     const f = await fixture(1, { paidAt: [0] })

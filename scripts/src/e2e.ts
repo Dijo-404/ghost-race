@@ -130,7 +130,14 @@ function exitCode(rows: Row[], minPaid: number): number {
 
 export async function runE2e(argv: string[], d: Deps, rows: Row[] = []): Promise<number> {
   const { rounds, minPaid } = parseArgs(argv)
-  let id = await tries(d.sleep, () => currentId(d.fetch, d.apiUrl))
+  let id: string
+  try {
+    id = await tries(d.sleep, () => currentId(d.fetch, d.apiUrl))
+  } catch {
+    rows.push(failRow('-', 'api_unavailable'))
+    d.out(renderTable(rows))
+    return 1
+  }
   const feed: Feed = { commits: [], rounds: [] }
   for (let i = 0; i < rounds; i++) {
     if (i > 0) id = nextId(id)
