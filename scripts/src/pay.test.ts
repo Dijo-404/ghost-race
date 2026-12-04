@@ -1,6 +1,7 @@
 import { Client, PrivateKey, Transaction, TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { liveCtx, parseRequirements, payCheck, payFortune, payerSigner, payPick, quotePick, runPay, type Ctx, type Signer, type Terms } from './pay.js'
+import { payerSigner, type Signer, type Terms } from '@ghost/pay'
+import { liveCtx, parseRequirements, payCheck, payFortune, payPick, quotePick, runPay, type Ctx } from './pay.js'
 
 const GHOST = '0.0.900'
 const PAYER = '0.0.123456'
