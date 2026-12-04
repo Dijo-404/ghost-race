@@ -1,0 +1,230 @@
+import { describe, expect, it, vi } from 'vitest'
+import { ApiError } from '../../lib/api'
+import type { CurrentRound, PickResponse, Prices } from '../../lib/api.types'
+import { payEntry, type PayState } from '../../lib/pay'
+import type { PickView } from './RaceHome'
+import { createPicker, loadRound, noticeOf, pickView, playerFor, priceSeries } from './state'
+
+const QUOTE = {
+  price: '61234.5',
+  quoteId: 'q-1',
+  ref: { topicId: '0.0.7001', sequence: 7, consensusTimestamp: '1764929100.000000000', url: 'https://hashscan.io/testnet/topic/0.0.7001?s=7' },
+}
+
+function round(over: Partial<CurrentRound> = {}): CurrentRound {
+  return {
+    id: 'r-2026-12-05T10:55Z',
+    state: 'entry',
+    opensAt: '2026-12-05T10:55:00Z',
+    entryClosesAt: '2026-12-05T10:56:00Z',
+    closesAt: '2026-12-05T11:00:00Z',
+    entryFeeTinybar: '50000000',
+    commit: null,
+    openQuote: QUOTE,
+    serverTime: '2026-12-05T10:55:12Z',
+    ...over,
+  }
+}
+
+function apiError(status: number, code: ApiError['code'], message: string, hint: string): ApiError {
+  return new ApiError({ status, code, message, hint, body: null })
+}
+
+const SAMPLES: Prices['samples'] = [
+  { ts: '2026-12-05T10:54:00.000Z', price: '61000.0' },
+  { ts: '2026-12-05T10:55:00.000Z', price: '61100.5' },
+]
+
+describe('loadRound', () => {
+  it('returns the clock offset from the server time and the price samples', async () => {
+    const loaded = await loadRound({
+      getCurrentRound: async () => round({ serverTime: '2026-12-05T10:55:10Z' }),
+      getPrices: async () => ({ pair: 'BTC/USD', samples: SAMPLES }),
+      now: () => Date.parse('2026-12-05T10:55:00Z'),
+    })
+    expect(loaded.offset).toBe(10_000)
+    expect(loaded.samples).toEqual(SAMPLES)
+  })
+
+  it('keeps the round when the price fetch fails so the chart can fall back to the quote', async () => {
+    const loaded = await loadRound({
+      getCurrentRound: async () => round(),
+      getPrices: async () => {
+        throw new Error('down')
+      },
+      now: () => Date.parse('2026-12-05T10:55:12Z'),
+    })
+    expect(loaded.round.id).toBe('r-2026-12-05T10:55Z')
+    expect(loaded.samples).toBeNull()
+  })
+
+  it('rejects when the round fetch fails', async () => {
+    await expect(
+      loadRound({
+        getCurrentRound: async () => {
+          throw apiError(0, 'UPSTREAM_UNAVAILABLE', 'Could not reach the API.', 'Try again.')
+        },
+        getPrices: async () => ({ pair: 'BTC/USD', samples: [] }),
+        now: () => 0,
+      }),
+    ).rejects.toThrow('Could not reach the API.')
+  })
+})
+
+describe('priceSeries', () => {
+  it('maps the history samples to chart points', () => {
+    expect(priceSeries(SAMPLES, QUOTE)).toEqual([
+      { t: Date.parse('2026-12-05T10:54:00Z'), v: 61000 },
+      { t: Date.parse('2026-12-05T10:55:00Z'), v: 61100.5 },
+    ])
+  })
+
+  it('falls back to the open quote when the history is unavailable', () => {
+    expect(priceSeries(null, QUOTE)).toEqual([{ t: 1764929100 * 1000, v: 61234.5 }])
+    expect(priceSeries([], QUOTE)).toEqual([{ t: 1764929100 * 1000, v: 61234.5 }])
+  })
+
+  it('draws nothing without history or a quote', () => {
+    expect(priceSeries(null, null)).toEqual([])
+  })
+
+  it('drops samples that are not numbers', () => {
+    const bad: Prices['samples'] = [
+      { ts: 'not a date', price: '1' },
+      { ts: '2026-12-05T10:54:00.000Z', price: 'NaN?' },
+      { ts: '2026-12-05T10:55:00.000Z', price: '2' },
+    ]
+    expect(priceSeries(bad, null)).toEqual([{ t: Date.parse('2026-12-05T10:55:00Z'), v: 2 }])
+  })
+})
+
+describe('playerFor', () => {
+  it('uses the connected wallet first', () => {
+    expect(playerFor({ accountId: '0.0.1234' }, '0.0.9999')).toBe('0.0.1234')
+  })
+
+  it('falls back to the dev player account without a wallet', () => {
+    expect(playerFor(null, '0.0.9999')).toBe('0.0.9999')
+  })
+
+  it('returns null when neither is set', () => {
+    expect(playerFor(null, '')).toBeNull()
+  })
+})
+
+describe('pickView', () => {
+  it('drops a pick status when the round ID changes', () => {
+    const pick = { roundId: 'r-old', status: 'sent' as const }
+    expect(pickView(pick, round({ id: 'r-new' }))).toEqual({ status: 'idle' })
+    expect(pickView(pick, round({ id: 'r-old' }))).toEqual(pick)
+  })
+
+  it('is idle with no pick or no round', () => {
+    expect(pickView(null, round())).toEqual({ status: 'idle' })
+    expect(pickView({ roundId: 'r', status: 'sent' }, null)).toEqual({ status: 'idle' })
+  })
+})
+
+describe('noticeOf', () => {
+  it('uses the API message and hint for an ApiError', () => {
+    const err = apiError(409, 'ENTRY_CLOSED', 'The entry window is closed.', 'Wait for the next round.')
+    expect(noticeOf(err, { message: 'x', hint: 'y' })).toEqual({
+      message: 'The entry window is closed.',
+      hint: 'Wait for the next round.',
+    })
+  })
+
+  it('uses the fallback for any other error', () => {
+    expect(noticeOf(new Error('boom'), { message: 'Fallback.', hint: 'Try again.' })).toEqual({
+      message: 'Fallback.',
+      hint: 'Try again.',
+    })
+  })
+})
+
+describe('createPicker', () => {
+  function recorder() {
+    const seen: PickView[] = []
+    return { seen, report: (p: PickView) => seen.push(p) }
+  }
+
+  it('sends the pick with the player and reports the payment steps', async () => {
+    const payEntry = vi.fn(async (_id: string, _body: unknown, onState: (s: PayState) => void): Promise<PickResponse> => {
+      onState({ step: 'connecting', message: null })
+      onState({ step: 'signing', message: null })
+      onState({ step: 'settled', message: null })
+      return { pick: { id: 'p', player: '0.0.1', choice: 'UP', paymentTx: 'tx' } }
+    })
+    const choose = createPicker({ payEntry, player: () => '0.0.1' })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(payEntry).toHaveBeenCalledWith('r-2026-12-05T10:55Z', { choice: 'UP', player: '0.0.1' }, expect.any(Function))
+    expect(seen).toEqual([
+      { status: 'sending' },
+      { status: 'sending', message: 'Connecting your wallet.' },
+      { status: 'sending', message: 'Confirm the payment in HashPack.' },
+      { status: 'sent' },
+    ])
+  })
+
+  it('refuses to pay without a player account', async () => {
+    const payEntry = vi.fn()
+    const choose = createPicker({ payEntry, player: () => null })
+    const { seen, report } = recorder()
+    await choose(round(), 'DOWN', report)
+    expect(payEntry).not.toHaveBeenCalled()
+    expect(seen).toEqual([expect.objectContaining({ status: 'failed', message: 'No player account.' })])
+  })
+
+  it('does nothing outside the entry window', async () => {
+    const payEntry = vi.fn()
+    const choose = createPicker({ payEntry, player: () => '0.0.1' })
+    await choose(round({ state: 'racing' }), 'UP', () => {})
+    expect(payEntry).not.toHaveBeenCalled()
+  })
+
+  it('ignores a second tap while the first pick is in flight', async () => {
+    let finish: () => void = () => {}
+    const payEntry = vi.fn(
+      () =>
+        new Promise<PickResponse>((resolve) => {
+          finish = () => resolve({ pick: { id: 'p', player: '0.0.1', choice: 'UP', paymentTx: 'tx' } })
+        }),
+    )
+    const choose = createPicker({ payEntry, player: () => '0.0.1' })
+    const first = choose(round(), 'UP', () => {})
+    await choose(round(), 'DOWN', () => {})
+    expect(payEntry).toHaveBeenCalledTimes(1)
+    finish()
+    await first
+    payEntry.mockResolvedValueOnce({ pick: { id: 'p', player: '0.0.1', choice: 'DOWN', paymentTx: 'tx' } })
+    await choose(round(), 'DOWN', () => {})
+    expect(payEntry).toHaveBeenCalledTimes(2)
+  })
+
+  it('turns a 402 with no usable payment terms into a plain-words message', async () => {
+    const pickRound = async () => {
+      throw apiError(402, 'UNKNOWN', 'The API returned HTTP 402.', 'Payment is required.')
+    }
+    const choose = createPicker({
+      payEntry: (id, body, onState) => payEntry(id, body, onState, { pickRound }),
+      player: () => '0.0.1',
+    })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(seen.at(-1)).toEqual({ status: 'failed', message: 'The payment request was refused. Nothing was charged.' })
+  })
+
+  it('turns a closed entry window into a plain-words message', async () => {
+    const pickRound = async () => {
+      throw apiError(409, 'ENTRY_CLOSED', 'The entry window is closed.', 'Wait for the next round.')
+    }
+    const choose = createPicker({
+      payEntry: (id, body, onState) => payEntry(id, body, onState, { pickRound }),
+      player: () => '0.0.1',
+    })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(seen.at(-1)).toEqual({ status: 'failed', message: 'The entry window closed. Wait for the next round.' })
+  })
+})
