@@ -28,6 +28,21 @@ export function fetchMessageBySequence(
   throw new Error('not implemented')
 }
 
+export interface MirrorTransaction {
+  transactionId: string
+  consensusTimestamp: string
+  result: string
+  transfers: { account: string; amount: string }[]
+}
+
+export function fetchTransaction(
+  mirrorUrl: string,
+  txId: string,
+  opts?: { fetch?: typeof fetch },
+): Promise<MirrorTransaction | null> {
+  throw new Error('not implemented')
+}
+
 export function buildVerifyInput(
   commits: MirrorMessage[],
   rounds: MirrorMessage[],
