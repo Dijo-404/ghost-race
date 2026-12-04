@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url'
 import { createEcdsaAccount, type EcdsaAccount } from './accounts.js'
 import { need, opt } from './env.js'
 import { payPick, type Choice, type Signer } from './pay.js'
-import { currentId } from './lib/e2e/api.js'
 import { isRoundId } from './lib/e2e/round.js'
 
 const LABEL = 'seeded test account (team list)'
@@ -22,6 +21,32 @@ export type SeedDeps = {
   envFile: string
   log: (line: string) => void
   rng: () => number
+  now: () => number
+}
+
+type CurrentRound = { id: string; state: string; entryClosesAt: string }
+
+async function currentRound(fetchFn: typeof fetch, apiUrl: string): Promise<CurrentRound> {
+  const res = await fetchFn(`${apiUrl}/api/rounds/current`, { redirect: 'error' })
+  if (!res.ok) throw new Error(`${apiUrl}/api/rounds/current returned ${res.status}`)
+  const body = (await res.json()) as Partial<CurrentRound> | null
+  if (typeof body?.id !== 'string' || !isRoundId(body.id) || typeof body.state !== 'string' || typeof body.entryClosesAt !== 'string') {
+    throw new Error('current round has no valid id, state or entryClosesAt')
+  }
+  return { id: body.id, state: body.state, entryClosesAt: body.entryClosesAt }
+}
+
+// Without --round, picks go only into an open entry window; an explicit --round is the operator's call.
+async function pickRound(deps: SeedDeps, apiUrl: string, round: string | undefined): Promise<string> {
+  if (round !== undefined) return round
+  const cur = await currentRound(deps.fetch, apiUrl)
+  if (cur.state !== 'entry') {
+    throw new Error(`round ${cur.id} is ${cur.state}, not in its entry window: wait for the next round, then run seed again`)
+  }
+  if (!(Date.parse(cur.entryClosesAt) > deps.now())) {
+    throw new Error(`round ${cur.id} entry window closed at ${cur.entryClosesAt}: wait for the next round`)
+  }
+  return cur.id
 }
 
 function whole(flag: string, value: string, min: number): number {
@@ -71,6 +96,7 @@ const defaults = (envFile: string): SeedDeps => ({
   envFile,
   log: (line) => console.log(line),
   rng: Math.random,
+  now: Date.now,
 })
 
 export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Promise<void> {
@@ -82,7 +108,7 @@ export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Pro
   const payer = { id: need('PAYER_ACCOUNT_ID'), key: need('PAYER_PRIVATE_KEY') }
   const ghost = need('GHOST_ACCOUNT_ID')
   const apiUrl = opt('API_URL', 'http://localhost:8003')
-  const roundId = opts.round ?? (await currentId(deps.fetch, apiUrl))
+  if (opts.picks > 0) await pickRound(deps, apiUrl, opts.round)
 
   const existing = opt('TEAM_ACCOUNTS', '')
   writeFileSync(deps.envFile, `# ${LABEL}: throwaway testnet keys, never commit\n`, { flag: 'wx', mode: 0o600 })
@@ -102,6 +128,7 @@ export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Pro
   appendFileSync(deps.envFile, `TEAM_ACCOUNTS=${team}\n`)
 
   const picked = accounts.slice(0, opts.picks)
+  const roundId = picked.length > 0 ? await pickRound(deps, apiUrl, opts.round) : '-'
   let failed = 0
   for (const account of picked) {
     const choice: Choice = deps.rng() < 0.5 ? 'UP' : 'DOWN'

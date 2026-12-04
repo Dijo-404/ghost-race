@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,8 +22,17 @@ function fakeCreate() {
   return { createAccount, calls }
 }
 
-function fakeFetch(): typeof fetch {
-  return (async () => new Response(JSON.stringify({ id: ROUND }), { status: 200 })) as typeof fetch
+const OPEN_AT = Date.parse('2026-12-05T10:05:30Z')
+
+// One state per GET /api/rounds/current call, the last one repeats.
+function fakeFetch(states: string[] = ['entry'], seen: string[] = []): typeof fetch {
+  let call = 0
+  return (async (url: string) => {
+    seen.push(url)
+    const state = states[Math.min(call++, states.length - 1)]
+    const body = { id: ROUND, state, entryClosesAt: '2026-12-05T10:06:00Z' }
+    return new Response(JSON.stringify(body), { status: 200 })
+  }) as typeof fetch
 }
 
 function deps(over: Partial<SeedDeps> = {}) {
@@ -42,6 +51,7 @@ function deps(over: Partial<SeedDeps> = {}) {
     envFile,
     log: (line) => logs.push(line),
     rng: () => 0.9,
+    now: () => OPEN_AT,
     ...over,
   }
   return { d: all, logs, create, picks }
@@ -117,14 +127,40 @@ describe('runSeed', () => {
 
   it('takes the round from GET /api/rounds/current unless --round is given', async () => {
     const seen: string[] = []
-    const fetchFn = (async (url: string) => {
-      seen.push(url)
-      return new Response(JSON.stringify({ id: ROUND }), { status: 200 })
-    }) as typeof fetch
-    const { d, picks } = deps({ fetch: fetchFn })
+    const { d, picks } = deps({ fetch: fakeFetch(['entry'], seen) })
     await runSeed(['--accounts', '1', '--picks', '1'], d)
-    expect(seen).toEqual(['http://api.test/api/rounds/current'])
+    expect(seen).toEqual(['http://api.test/api/rounds/current', 'http://api.test/api/rounds/current'])
     expect(picks).toHaveLength(1)
+  })
+
+  it('does not ask the API for the round when --round is given', async () => {
+    const seen: string[] = []
+    const { d, picks } = deps({ fetch: fakeFetch(['racing'], seen) })
+    await runSeed(['--accounts', '1', '--picks', '1', '--round', ROUND], d)
+    expect(seen).toEqual([])
+    expect(picks).toHaveLength(1)
+  })
+
+  it('refuses before creating any account when the current round is not in its entry window', async () => {
+    const { d, create, picks } = deps({ fetch: fakeFetch(['racing']) })
+    await expect(runSeed(['--accounts', '2', '--picks', '1'], d)).rejects.toThrow('is racing, not in its entry window')
+    expect(create.calls).toHaveLength(0)
+    expect(picks).toHaveLength(0)
+    expect(existsSync(envFile)).toBe(false)
+  })
+
+  it('refuses before creating any account when the entry window has already closed', async () => {
+    const { d, create } = deps({ now: () => Date.parse('2026-12-05T10:06:01Z') })
+    await expect(runSeed(['--accounts', '2', '--picks', '1'], d)).rejects.toThrow('entry window closed at 2026-12-05T10:06:00Z')
+    expect(create.calls).toHaveLength(0)
+  })
+
+  it('makes no pick when the round closes while the accounts are being created', async () => {
+    const { d, create, picks } = deps({ fetch: fakeFetch(['entry', 'racing']) })
+    await expect(runSeed(['--accounts', '2', '--picks', '2'], d)).rejects.toThrow('is racing, not in its entry window')
+    expect(create.calls).toHaveLength(2)
+    expect(picks).toHaveLength(0)
+    expect(readFileSync(envFile, 'utf8')).toContain('TEAM_ACCOUNTS=0.0.111,0.0.222,0.0.1001,0.0.1002')
   })
 
   it('refuses mainnet and creates no accounts', async () => {
