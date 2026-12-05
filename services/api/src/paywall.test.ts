@@ -2,7 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { PrivateKey } from '@hashgraph/sdk';
 import { payerSigner } from '@ghost/pay';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config.js';
 import type { Ctx } from './ctx.js';
 import { errorHandler, ApiError } from './errors.js';
@@ -14,10 +14,16 @@ const ID_RE = /^free-[0-9a-f-]{36}$/;
 const FEE = '0.0.7162784';
 const PAYER = '0.0.123456';
 // The payer's signed transfer for the entry requirements, as a client sends it in PAYMENT-SIGNATURE.
-const PAY = await payerSigner({ payer: PAYER, key: PrivateKey.generateECDSA().toStringDer() })({
-  ...paymentRequirements('entry', config, FEE),
-  x402Version: 2,
-  resource: { url: 'http://api.test/api/route' },
+// Each test signs its own, because the replay set is module-wide and keyed on the signed transaction.
+const signPay = () =>
+  payerSigner({ payer: PAYER, key: PrivateKey.generateECDSA().toStringDer() })({
+    ...paymentRequirements('entry', config, FEE),
+    x402Version: 2,
+    resource: { url: 'http://api.test/api/route' },
+  });
+let PAY = '';
+beforeEach(async () => {
+  PAY = await signPay();
 });
 const SUPPORTED = { kinds: [{ x402Version: 2, scheme: 'exact', network: NETWORK, extra: { feePayer: FEE } }] };
 const TX = (n: number) => `0.0.5@1764929110.${String(n).padStart(9, '0')}`;
@@ -178,12 +184,23 @@ describe('paywall x402 mode', () => {
   it('rejects a replayed payment with 409 and does not pass it on', async () => {
     vi.stubEnv('X402_ENABLED', 'true');
     const tx = nextTx();
-    const app = appWith('entry', facilitator(settledReply(tx)) as unknown as typeof fetch);
+    const fetchFn = facilitator(settledReply(tx));
+    const app = appWith('entry', fetchFn as unknown as typeof fetch);
     expect((await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY)).status).toBe(200);
     const again = await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY);
     expect(again.status).toBe(409);
     expect(again.body.error.code).toBe('PAYMENT_REPLAYED');
     expect(again.body.payment).toBeUndefined();
+    expect(settleCalls(fetchFn)).toHaveLength(1);
+  });
+
+  it('lets a payment be retried after the facilitator refuses it', async () => {
+    vi.stubEnv('X402_ENABLED', 'true');
+    const fetchFn = facilitator(() => Response.json({ success: false }, { status: 400 }));
+    const app = appWith('entry', fetchFn as unknown as typeof fetch);
+    expect((await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY)).status).toBe(402);
+    expect((await request(app).post('/api/route').set('PAYMENT-SIGNATURE', PAY)).status).toBe(402);
+    expect(settleCalls(fetchFn)).toHaveLength(2);
   });
 
   it('answers 402 PAYMENT_NOT_SETTLED when the facilitator rejects the payment', async () => {

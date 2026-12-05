@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { decodePayment } from '@ghost/pay';
 import type { RequestHandler } from 'express';
 import { ctxOf } from './ctx.js';
 import { ApiError } from './errors.js';
@@ -6,6 +7,16 @@ import { encodeHeader, feePayer, NETWORK, paymentRequirements, parseX402Enabled,
 
 // shortcut: in-process and unbounded, lost on restart; move to a unique constraint on the payment tx when #32 and #33 land
 const settledTx = new Set<string>();
+
+// The signed transaction ID is known before settlement, so a replay is refused without a second facilitator call.
+function replayKey(header: string): string | null {
+  try {
+    const d = decodePayment(header);
+    return `${d.feePayer}@${d.validStart}`;
+  } catch {
+    return null;
+  }
+}
 
 export function paywall(kind: Kind): RequestHandler {
   const x402 = parseX402Enabled(process.env);
@@ -31,6 +42,7 @@ export function paywall(kind: Kind): RequestHandler {
     const header = req.get('PAYMENT-SIGNATURE');
 
     let paid;
+    let key: string | null = null;
     try {
       fee ??= await feePayer(ctx.fetch, ctx.config.FACILITATOR_URL);
       const requirements = paymentRequirements(kind, ctx.config, fee);
@@ -44,8 +56,8 @@ export function paywall(kind: Kind): RequestHandler {
         res.status(402).set('PAYMENT-REQUIRED', encodeHeader(body)).json(body);
         return;
       }
-      paid = await settle(ctx.fetch, ctx.config.FACILITATOR_URL, header, requirements);
-      if (settledTx.has(paid.txId)) {
+      key = replayKey(header);
+      if (key !== null && settledTx.has(key)) {
         res.status(409).json({
           error: {
             code: 'PAYMENT_REPLAYED',
@@ -55,7 +67,13 @@ export function paywall(kind: Kind): RequestHandler {
         });
         return;
       }
-      settledTx.add(paid.txId);
+      if (key !== null) settledTx.add(key);
+      try {
+        paid = await settle(ctx.fetch, ctx.config.FACILITATOR_URL, header, requirements);
+      } catch (err) {
+        if (key !== null) settledTx.delete(key);
+        throw err;
+      }
     } catch (err) {
       if (!(err instanceof ApiError)) {
         next(err);
