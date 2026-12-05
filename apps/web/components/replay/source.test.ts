@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { MirrorMessage } from '@ghost/protocol/mirror'
 import type { Round } from '@/lib/api.types'
-import { fromMockRound, picksOf, toAmountOut } from './source'
+import { fetchVerifyInput } from '../../lib/mirror'
+import { fromMockRound, loadReplay, picksOf, toAmountOut } from './source'
+
+vi.mock('../../lib/env', () => ({
+  env: { useMock: false, ensName: 'moth.example.eth', mirrorUrl: 'https://mirror.example' },
+}))
+vi.mock('../../lib/ens', () => ({ getGhostTopics: vi.fn(async () => ({ commits: '0.0.1001', rounds: '0.0.1002' })) }))
+vi.mock('../../lib/mirror', () => ({ fetchVerifyInput: vi.fn() }))
 
 const TX = '0.0.123456@1764929110.000000000'
 const RACE = 'r-2026-12-05T10:05Z'
@@ -31,6 +38,20 @@ describe('picksOf', () => {
       consensusTimestamp: '17649291.000000000',
       url: 'https://hashscan.io/testnet/topic/0.0.1002?s=1',
     })
+  })
+})
+
+describe('loadReplay', () => {
+  it('takes the picks from the windowed verify read, so the replay reads the rounds topic once', async () => {
+    const rounds = [message(3, pick(RACE)), message(4, pick('r-2026-12-05T11:00Z'))]
+    vi.mocked(fetchVerifyInput).mockResolvedValue({
+      input: { id: RACE, ghost: 'moth.example.eth', commits: [], reveal: null, quotes: [], result: null },
+      unparsed: [],
+      rounds,
+    } as never)
+    const replay = await loadReplay(RACE)
+    expect(replay.picks.map((p) => p.sequence)).toEqual([3])
+    expect(fetchVerifyInput).toHaveBeenCalledTimes(1)
   })
 })
 

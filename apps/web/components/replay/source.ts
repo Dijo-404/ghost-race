@@ -1,5 +1,5 @@
 import { parseMessage } from '@ghost/protocol/messages'
-import { fetchTopicMessages, type MirrorMessage } from '@ghost/protocol/mirror'
+import type { MirrorMessage } from '@ghost/protocol/mirror'
 import type { GameId, HcsRef, QuoteMessage, ResultMessage } from '@ghost/protocol/types'
 import type { ConsensusMessage, VerifyInput } from '@ghost/protocol/verify'
 import type { Quote, Round } from '@/lib/api.types'
@@ -22,11 +22,9 @@ export async function loadReplay(id: string): Promise<ReplayInput> {
   const ghost = env.ensName
   if (!ghost) throw new Error('No ENS name set; the replay cannot be loaded.')
   const topics = await getGhostTopics(ghost)
-  const [read, rounds] = await Promise.all([
-    fetchVerifyInput({ id: id as GameId, ghost, topics }),
-    fetchTopicMessages(env.mirrorUrl, topics.rounds),
-  ])
-  return fromVerify(read.input, picksOf(rounds, id))
+  // Picks are posted only once the round is open, so the verify read's window holds every pick.
+  const read = await fetchVerifyInput({ id: id as GameId, ghost, topics })
+  return fromVerify(read.input, picksOf(read.rounds, id))
 }
 
 export function picksOf(messages: MirrorMessage[], id: string): HcsRef[] {
