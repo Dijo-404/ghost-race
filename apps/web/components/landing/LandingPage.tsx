@@ -5,6 +5,7 @@ import { emptyLanding, loadLanding, type LandingData } from '../../lib/landing'
 import { LandingView } from './LandingView'
 
 const defaultLoad = () => loadLanding()
+const REFRESH_MS = 30_000
 
 export function LandingPage({ load = defaultLoad }: { load?: () => Promise<LandingData> }) {
   const [data, setData] = useState<LandingData | null>(null)
@@ -12,10 +13,15 @@ export function LandingPage({ load = defaultLoad }: { load?: () => Promise<Landi
 
   useEffect(() => {
     let alive = true
-    const keep = (next: LandingData) => alive && setData(next)
-    load().then(keep, () => keep(emptyLanding))
+    const refresh = () => {
+      const keep = (next: LandingData) => alive && setData(next)
+      load().then(keep, () => keep(emptyLanding))
+    }
+    refresh()
+    const timer = setInterval(refresh, REFRESH_MS)
     return () => {
       alive = false
+      clearInterval(timer)
     }
   }, [load])
 

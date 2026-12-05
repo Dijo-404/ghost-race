@@ -33,7 +33,7 @@ export function Faq() {
       description={
         <>
           Setup steps are on the{' '}
-          <Link href="/onboarding" className="text-primary-hover underline-offset-4 hover:underline">
+          <Link href="/onboarding" className="inline-flex min-h-11 items-center text-primary-hover underline-offset-4 hover:underline md:min-h-0">
             first-time setup
           </Link>{' '}
           page.

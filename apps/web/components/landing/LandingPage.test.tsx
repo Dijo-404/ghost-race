@@ -92,6 +92,21 @@ describe('landing page with live data', () => {
     expect(link('Verify')[0]?.getAttribute('href')).toBe(`/verify/${data.proof?.[0]?.id}`)
   })
 
+  it('reloads the live data every 30 seconds so the countdown and state do not go stale', async () => {
+    vi.useFakeTimers()
+    try {
+      const load = vi.fn(() => loadLanding(mockSource))
+      await act(async () => root.render(<LandingPage load={load} />))
+      expect(load).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        vi.advanceTimersByTime(30_000)
+      })
+      expect(load).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows the counters with their sample size and a data as of time', async () => {
     await render(() => loadLanding(mockSource))
     expect(text()).toContain('Rounds scored')
