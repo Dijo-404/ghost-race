@@ -3,6 +3,8 @@ import { env } from '@/lib/env'
 import { GhostProfile } from '@/components/ghost/GhostProfile'
 import { resolveGhostIdentity } from '@/lib/ens'
 
+export const metadata = { title: 'Ghost' }
+
 export const dynamic = 'force-dynamic'
 
 export default async function GhostPage() {

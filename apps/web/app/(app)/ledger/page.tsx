@@ -2,6 +2,8 @@ import { ApiError, getLedger } from '@/lib/api'
 import type { Ledger } from '@/lib/api.types'
 import { LedgerView, type LedgerError } from '@/components/ledger/LedgerView'
 
+export const metadata = { title: 'Ledger' }
+
 export const dynamic = 'force-dynamic'
 
 export default async function LedgerPage() {
