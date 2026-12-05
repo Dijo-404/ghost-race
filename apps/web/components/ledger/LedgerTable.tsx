@@ -2,6 +2,8 @@
 
 import { useState } from 'react'
 import type { LedgerEntry } from '../../lib/api.types'
+import { Badge } from '../ui/Badge'
+import { Table } from '../ui/Table'
 import { consensusToDate, formatHbar, formatWei } from './format'
 import { refHref } from './links-stub'
 
@@ -52,8 +54,8 @@ function FilterGroup<T extends string>({
           type="button"
           aria-pressed={value === o.value}
           onClick={() => onChange(o.value)}
-          className={`min-h-11 rounded-md border px-3 text-sm ${
-            value === o.value ? 'border-paper text-paper' : 'border-line text-muted'
+          className={`min-h-11 rounded-md border px-3 text-sm md:min-h-9 ${
+            value === o.value ? 'border-edge-strong bg-surface-3 text-paper' : 'border-edge text-muted hover:text-soft'
           }`}
         >
           {o.label}
@@ -85,17 +87,15 @@ export function LedgerTable({ entries }: { entries: LedgerEntry[] }) {
       {shown.length === 0 ? (
         <p className="text-sm text-muted">No entries match these filters.</p>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-line bg-panel">
-          <table className="w-full min-w-[44rem] text-left text-sm">
-            <caption className="sr-only">Ledger entries, each with its HashScan link where one is valid</caption>
+        <Table caption="Ledger entries, each with its HashScan link where one is valid">
             <thead>
-              <tr className="border-b border-line text-xs text-muted">
-                <th scope="col" className="px-4 py-3 font-medium">When (UTC)</th>
-                <th scope="col" className="px-4 py-3 font-medium">Kind and source</th>
-                <th scope="col" className="px-4 py-3 font-medium">Counterparty</th>
-                <th scope="col" className="px-4 py-3 text-right font-medium">Amount</th>
-                <th scope="col" className="px-4 py-3 font-medium">Round or fortune</th>
-                <th scope="col" className="px-4 py-3 text-right font-medium">Chain</th>
+              <tr>
+                <th scope="col">When (UTC)</th>
+                <th scope="col">Kind and source</th>
+                <th scope="col">Counterparty</th>
+                <th scope="col" className="text-right">Amount</th>
+                <th scope="col">Round or fortune</th>
+                <th scope="col" className="text-right">Chain</th>
               </tr>
             </thead>
             <tbody>
@@ -106,44 +106,41 @@ export function LedgerTable({ entries }: { entries: LedgerEntry[] }) {
                 return (
                   <tr
                     key={`${entry.sequence}-${entry.tx}`}
-                    className={`border-b border-line align-top ${entry.isTeam ? 'opacity-50' : ''}`}
+                    className={entry.isTeam ? 'opacity-50' : undefined}
                   >
-                    <td className="px-4 py-3">
+                    <td>
                       <time dateTime={when.toISOString()} className="whitespace-nowrap font-mono text-xs text-muted">
                         {when.toISOString().slice(0, 16).replace('T', ' ')}
                       </time>
                     </td>
-                    <td className="px-4 py-3">
+                    <td>
                       {entry.kind} · {entry.source}
-                      {entry.isTeam && (
-                        <span className="ml-2 rounded border border-line px-1.5 text-xs">Team, excluded</span>
-                      )}
+                      {entry.isTeam && <Badge className="ml-2">Team, excluded</Badge>}
                     </td>
-                    <td className="px-4 py-3 font-mono text-xs break-all">
+                    <td className="font-mono text-xs break-all">
                       {entry.counterparty}
                       {entry.kind === 'cost' && entry.payee && (
                         <span className="block text-muted">Paid to {entry.payee}</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-mono whitespace-nowrap">{amountText(entry)}</td>
-                    <td className="px-4 py-3 font-mono text-xs">
+                    <td className="text-right font-mono whitespace-nowrap">{amountText(entry)}</td>
+                    <td className="font-mono text-xs">
                       {ref ? (
-                        <a className="underline" href={ref}>{entry.ref}</a>
+                        <a className="text-primary-hover underline underline-offset-4" href={ref}>{entry.ref}</a>
                       ) : (
                         <span className="text-muted">{entry.ref}</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right text-xs">
+                    <td className="text-right text-xs">
                       {hashscan && (
-                        <a className="underline" href={hashscan}>HashScan</a>
+                        <a className="text-primary-hover underline underline-offset-4" href={hashscan}>HashScan</a>
                       )}
                     </td>
                   </tr>
                 )
               })}
             </tbody>
-          </table>
-        </div>
+        </Table>
       )}
     </div>
   )
