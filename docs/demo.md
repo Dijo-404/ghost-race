@@ -67,4 +67,4 @@ The tamper control changes the first character of the salt (`apps/web/components
 - Small sample sizes. The ghost stats show `n`.
 - Swaps run on Sepolia, whose pools are thin. A swap can fail or be skipped; the UI says so.
 - With `X402_ENABLED=false`, pick and fortune routes accept entries with no payment and give them a `free-` payment ID. Settlement never writes those picks to HCS and books no ledger entry. Such picks are for playtesting only and do not appear on the public record.
-- The browser paid flow (HashPack transfer) does not match the x402 facilitator contract yet; see [docs/x402.md](x402.md).
+- The browser paid flow signs the HashPack transfer with `hedera_signTransaction` and checks the payer signature and transfer locally (#48). It has not yet been run live against the Blocky402 facilitator; see [docs/x402.md](x402.md).
