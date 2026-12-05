@@ -38,14 +38,14 @@ export function GhostProfile({ name, identity, stats }: Props) {
         description={
           <span className="flex flex-col gap-2">
             {shownName && (
-              <a className="font-mono text-ghost underline underline-offset-4" href={ensApp(shownName)}>
+              <a className="font-mono text-ghost underline underline-offset-4" href={ensApp(shownName)} target="_blank" rel="noopener noreferrer">
                 {shownName}
               </a>
             )}
             {account && (
               <span>
                 Ghost account{' '}
-                <a className="font-mono text-soft underline underline-offset-4" href={`https://hashscan.io/testnet/account/${account}`}>
+                <a className="font-mono text-soft underline underline-offset-4" href={`https://hashscan.io/testnet/account/${account}`} target="_blank" rel="noopener noreferrer">
                   {account}
                 </a>
               </span>
@@ -55,9 +55,9 @@ export function GhostProfile({ name, identity, stats }: Props) {
         actions={
           topics && (
             <ul className="flex flex-col gap-2 font-mono text-xs md:items-end">
-              <li><a className={LINK} href={hashscanTopic(topics.commits)}>Commits {topics.commits}</a></li>
-              <li><a className={LINK} href={hashscanTopic(topics.rounds)}>Rounds {topics.rounds}</a></li>
-              <li><a className={LINK} href={hashscanTopic(topics.ledger)}>Ledger {topics.ledger}</a></li>
+              <li><a className={LINK} href={hashscanTopic(topics.commits)} target="_blank" rel="noopener noreferrer">Commits {topics.commits}</a></li>
+              <li><a className={LINK} href={hashscanTopic(topics.rounds)} target="_blank" rel="noopener noreferrer">Rounds {topics.rounds}</a></li>
+              <li><a className={LINK} href={hashscanTopic(topics.ledger)} target="_blank" rel="noopener noreferrer">Ledger {topics.ledger}</a></li>
             </ul>
           )
         }

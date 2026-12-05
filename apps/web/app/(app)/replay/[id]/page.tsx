@@ -31,17 +31,19 @@ export default function ReplayPage() {
     }
   }, [id])
 
-  if (error) return <p role="alert" className="text-sm text-paper">{error}</p>
-  if (!input) return <p className="text-sm text-muted">Loading the round from the Mirror Node…</p>
+  const roundId = roundParam(id)
+  const pending = <PageHeader title="Replay" description={<span className="break-all font-mono text-sm">{roundId}</span>} />
+  if (error) return <div className="flex flex-col gap-6">{pending}<p role="alert" className="text-sm text-paper">{error}</p></div>
+  if (!input) return <div className="flex flex-col gap-6">{pending}<p className="text-sm text-muted">Loading the round from the Mirror Node…</p></div>
   if (input.result === null) {
-    return <p className="text-sm text-muted">This round has no result on HCS yet. The replay opens when it finishes.</p>
+    return <div className="flex flex-col gap-6">{pending}<p className="text-sm text-muted">This round has no result on HCS yet. The replay opens when it finishes.</p></div>
   }
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         eyebrow="Replay"
         title="Round replay"
-        description={<span className="break-all font-mono text-sm">{roundParam(id)}</span>}
+        description={<span className="break-all font-mono text-sm">{roundId}</span>}
       />
       <Replay input={input} />
     </div>
