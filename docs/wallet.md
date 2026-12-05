@@ -1,0 +1,41 @@
+# Wallet and payment setup
+
+Ghost Race signs in with HashPack through WalletConnect. The app asks the wallet to sign one transfer per entry, and the API settles it. The app never sends a transaction itself. This is testnet only.
+
+## What a person must create
+
+1. **A Reown project ID.** Create a project at Reown Cloud (the WalletConnect project dashboard) and copy its project ID. Nothing in this repo can create it.
+2. **A HashPack wallet with a funded testnet account.** Install HashPack, switch it to testnet, create or import an account, and fund it from the Hedera testnet faucet (linked from the onboarding screen). Each entry costs 0.5 HBAR and each fortune costs a fee set by the API, so the account needs more than that.
+
+## Environment variable
+
+`NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` holds the Reown project ID.
+
+- Set it in the **Vercel project environment** for `apps/web` (the variable is in `.env.example` with no value; never commit the value).
+- Next inlines `NEXT_PUBLIC_*` values at build time, so **redeploy** the web app after setting or changing it. A saved variable does nothing for the running build.
+
+Without the variable the deployment still works as a spectator. `/connect` says wallet connect is not configured, onboarding skips the connect step, and picks show "Connect a wallet" with no way to pay.
+
+## How pairing works here
+
+- **Connect.** The app opens a WalletConnect session that requires the `hedera:testnet` chain and the `hedera_signTransaction` method. On the connect screen the pairing link is shown, so it can be opened in HashPack if nothing opens by itself.
+- **Approval.** The page waits up to 2 minutes for approval. After that it stops waiting and reports that HashPack did not answer. A late approval is disconnected, so no session is left behind.
+- **Reload.** The WalletConnect session is kept in the browser, so a reload restores the account without pairing again. A session on another network or without the signing method is ignored.
+- **Disconnect.** "Sign out" clears the account on this page at once and asks the relay to end the session. The dashboard and My picks update at once.
+- **Paying.** For an entry, the app checks that the connected account is the one the pick was made for. It builds a transfer from that account to the ghost account for the exact fee, has HashPack sign it, checks the signed bytes (payee, amount, network account, fee payer, no token legs, not expired), then sends the signed transaction to the API as `PAYMENT-SIGNATURE`. The API settles it.
+- **Routing.** A wallet that has finished onboarding before goes to `/app`. A new wallet goes to `/onboarding`.
+
+I did not verify HashPack's own behaviour from its package source: the app uses the `hedera:testnet` chain and `hedera_signTransaction` method as written above, and whether HashPack answers them is tested only by the manual checklist below.
+
+## Manual test checklist
+
+Run on the deployed web app with a funded testnet account in HashPack.
+
+1. Open `/connect`. The page shows "Connect HashPack", not the "not configured" message.
+2. Click **Connect HashPack**. Approve in HashPack. The page shows your account ID and moves on.
+3. Reload the page. The header still shows your account (no new pairing).
+4. Place a paid pick on the dashboard. HashPack asks you to sign one transfer of the entry fee. Approve it.
+5. Open **My picks**. The new pick is listed for your account.
+6. Click **Sign out** in the header. The header shows "Sign in" at once. Reload and confirm you stay signed out.
+
+If step 2 times out, check the Reown project ID and that HashPack is on testnet. If step 4 fails with "the wallet changed the payment", the signed bytes did not match the requirement and nothing was sent.
