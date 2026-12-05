@@ -1,16 +1,11 @@
 import type { LandingData } from '../../lib/landing'
+import { calibrationSummary } from '../ghost/format'
 import { ChartWindow } from '../ui/ChartWindow'
 import { Card } from '../ui/Card'
 import { Stat } from '../ui/Stat'
 import { Split } from './Split'
 
 const UNAVAILABLE = 'Live data unavailable'
-
-function calibrationSummary(bins: { bin: string; upRate: number | null; n: number }[]): string {
-  return bins
-    .map((b) => (b.upRate === null ? `${b.bin}: no data yet, n = ${b.n}` : `${b.bin}: ${Math.round(b.upRate * 100)}% UP, n = ${b.n}`))
-    .join('; ')
-}
 
 export function GhostRecord({ data }: { data: LandingData | null }) {
   const ghost = data?.ghost ?? null
