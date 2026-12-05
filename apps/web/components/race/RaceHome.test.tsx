@@ -137,3 +137,21 @@ describe('RaceHome countdown, badge and fee', () => {
     expect(render()).toContain('Entry fee 0.5 HBAR')
   })
 })
+
+describe('RaceHome layout', () => {
+  it('titles the card and gives the chart a text alternative', () => {
+    const html = render()
+    expect(html).toContain('Current round')
+    expect(html).toContain('No price samples yet.')
+  })
+
+  it('says the opening price is not quoted yet rather than showing a blank', () => {
+    expect(render()).toContain('Opening price not yet quoted')
+  })
+
+  it('states the quoted opening price with the sample count', () => {
+    const html = render({ round: round({ openQuote: { price: '61234.5', quoteId: 'q', ref: COMMIT } }) })
+    expect(html).toContain('Opening price 61234.5 USDC')
+    expect(html).toContain('Opening price 61234.5 USDC. 0 price samples in the last hour.')
+  })
+})
