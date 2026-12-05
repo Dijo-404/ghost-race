@@ -5,13 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CurrentRound, PickResponse, Prices } from '@/lib/api.types'
 import type { Panels } from '@/lib/dashboard'
 import { payEntry } from '@/lib/pay'
+import { MOCK_PLAYER } from '@/components/race/state'
 
 const wallet = vi.hoisted(() => ({
   session: null as { accountId: string } | null,
   listeners: new Set<(s: unknown) => void>(),
 }))
 
+const flags = vi.hoisted(() => ({ walletConnectProjectId: '', devPlayerAccount: '', useMock: false }))
+
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
+vi.mock('@/lib/env', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/lib/env')>()
+  return { ...real, env: new Proxy(real.env, { get: (target, key: string) => (key in flags ? flags[key as keyof typeof flags] : Reflect.get(target, key)) }) }
+})
 vi.mock('@/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api')>()),
   getCurrentRound: vi.fn(),
@@ -33,6 +40,7 @@ vi.mock('@/lib/wallet', () => ({
 
 import { getCurrentRound, getPrices } from '@/lib/api'
 import { loadPanels } from '@/lib/dashboard'
+import { connectWallet } from '@/lib/wallet'
 import AppPage from './page'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -101,6 +109,10 @@ async function mount(current: CurrentRound = round()) {
 
 beforeEach(() => {
   wallet.session = null
+  flags.walletConnectProjectId = ''
+  flags.devPlayerAccount = ''
+  flags.useMock = false
+  sessionStorage.clear()
   vi.mocked(getPrices).mockResolvedValue({ samples: [] } as unknown as Prices)
   vi.mocked(loadPanels).mockResolvedValue(PANELS)
   vi.mocked(payEntry).mockReset()
@@ -200,5 +212,124 @@ describe('dashboard with a wallet connected', () => {
     await settle()
     expect(host.textContent).not.toContain('Pick received')
     expect(host.textContent).toContain('Connect a wallet to see your picks.')
+  })
+
+  it('shows the pick only to the account that paid, when account A pick lands after the switch', async () => {
+    await mount()
+    setSession('0.0.111')
+    await settle()
+    let finish: () => void = () => {}
+    vi.mocked(payEntry).mockImplementation(
+      (_round, _body, onState) =>
+        new Promise<PickResponse>((resolve) => {
+          onState?.({ step: 'settling', message: null })
+          finish = () => resolve({} as PickResponse)
+        }),
+    )
+    await clickUp()
+    setSession('0.0.222')
+    await settle()
+    await act(async () => finish())
+    expect(host.textContent).not.toContain('Pick received')
+    expect(button('UP').disabled).toBe(false)
+
+    setSession('0.0.111')
+    await settle()
+    expect(host.textContent).toContain('Pick received, settling.')
+    expect(button('UP').disabled).toBe(true)
+  })
+
+  it('keeps the paid lock for account A through A to B to A, and B never sees it', async () => {
+    await mount()
+    setSession('0.0.111')
+    await settle()
+    vi.mocked(payEntry).mockImplementation(async (_round, _body, onState) => {
+      onState?.({ step: 'settling', message: null })
+      onState?.({ step: 'failed', message: 'Do not pay again, check HashPack first.' })
+      throw new Error('unconfirmed')
+    })
+    await clickUp()
+    setSession('0.0.222')
+    await settle()
+    expect(host.textContent).not.toContain('Do not pay again')
+    expect(button('UP').disabled).toBe(false)
+
+    setSession('0.0.111')
+    await settle()
+    expect(host.textContent).toContain('Do not pay again, check HashPack first.')
+    expect(button('UP').disabled).toBe(true)
+  })
+
+  it('keeps the paid lock for account A across a page reload', async () => {
+    await mount()
+    setSession('0.0.111')
+    await settle()
+    vi.mocked(payEntry).mockImplementation(async (_round, _body, onState) => {
+      onState?.({ step: 'settling', message: null })
+      onState?.({ step: 'failed', message: 'Do not pay again, check HashPack first.' })
+      throw new Error('unconfirmed')
+    })
+    await clickUp()
+    act(() => root.unmount())
+    root = createRoot(host)
+    wallet.session = { accountId: '0.0.111' }
+    await mount()
+    expect(host.textContent).toContain('Do not pay again, check HashPack first.')
+    expect(button('UP').disabled).toBe(true)
+  })
+
+  it('keeps an in-flight pick off the disconnected view and files its result under the account that paid', async () => {
+    await mount()
+    setSession('0.0.111')
+    await settle()
+    let finish: () => void = () => {}
+    vi.mocked(payEntry).mockImplementation(
+      (_round, _body, onState) =>
+        new Promise<PickResponse>((resolve) => {
+          onState?.({ step: 'signing', message: null })
+          finish = () => resolve({} as PickResponse)
+        }),
+    )
+    await clickUp()
+    setSession(null)
+    await settle()
+    await act(async () => finish())
+    expect(host.textContent).not.toContain('Pick received')
+    setSession('0.0.111')
+    await settle()
+    expect(host.textContent).toContain('Pick received, settling.')
+  })
+
+  it('shows sending and keeps UP disabled while the first pick waits for the wallet to connect', async () => {
+    flags.walletConnectProjectId = 'wc-test'
+    await mount()
+    let connected: (s: { accountId: string }) => void = () => {}
+    vi.mocked(connectWallet).mockImplementationOnce(() => new Promise((resolve) => (connected = resolve)))
+    vi.mocked(payEntry).mockResolvedValue({} as PickResponse)
+    await clickUp()
+    setSession('0.0.111')
+    await settle()
+    expect(host.textContent).toContain('Sending your pick.')
+    expect(button('UP').disabled).toBe(true)
+    await act(async () => connected({ accountId: '0.0.111' }))
+    await settle()
+    expect(payEntry).toHaveBeenCalledWith(ROUND_ID, { choice: 'UP', player: '0.0.111' }, expect.any(Function))
+    expect(host.textContent).toContain('Pick received, settling.')
+    expect(button('UP').disabled).toBe(true)
+  })
+
+  it('stamps a mock-mode pick with the mock player, the same account the page compares against', async () => {
+    flags.useMock = true
+    await mount()
+    vi.mocked(payEntry).mockResolvedValue({} as PickResponse)
+    await clickUp()
+    expect(payEntry).toHaveBeenCalledWith(ROUND_ID, { choice: 'UP', player: MOCK_PLAYER }, expect.any(Function))
+    expect(host.textContent).toContain('Pick received, settling.')
+    setSession('0.0.111')
+    await settle()
+    expect(host.textContent).not.toContain('Pick received')
+    setSession(null)
+    await settle()
+    expect(host.textContent).toContain('Pick received, settling.')
   })
 })

@@ -1,9 +1,24 @@
-import { describe, expect, it, vi } from 'vitest'
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../lib/api'
 import type { CurrentRound, PickResponse, Prices } from '../../lib/api.types'
 import { payEntry, type PayState } from '../../lib/pay'
 import type { PickView } from './RaceHome'
-import { createPicker, loadRound, MOCK_PLAYER, noticeOf, pickView, priceSeries, resolvePlayer } from './state'
+import {
+  createPicker,
+  currentOwner,
+  loadRound,
+  MOCK_PLAYER,
+  noticeOf,
+  pickView,
+  priceSeries,
+  readLocks,
+  recordPick,
+  resolvePlayer,
+  writeLocks,
+} from './state'
+
+const ROUND_ID = 'r-2026-12-05T10:55Z'
 
 const QUOTE = {
   price: '61234.5',
@@ -141,27 +156,84 @@ describe('resolvePlayer', () => {
   })
 })
 
+describe('currentOwner', () => {
+  const base = { session: () => null, walletConfigured: false, devAccount: '', useMock: false }
+
+  it('is the session account, then the mock or dev player, and nothing while a wallet is awaited', () => {
+    expect(currentOwner({ ...base, session: () => ({ accountId: '0.0.1' }), useMock: true })).toBe('0.0.1')
+    expect(currentOwner({ ...base, useMock: true })).toBe(MOCK_PLAYER)
+    expect(currentOwner({ ...base, walletConfigured: true, devAccount: '0.0.9' })).toBeNull()
+    expect(currentOwner({ ...base, devAccount: '0.0.9' })).toBe('0.0.9')
+  })
+
+  it('matches the player resolvePlayer picks without connecting', async () => {
+    const connect = vi.fn(async () => ({ accountId: '0.0.42' }))
+    const deps = { ...base, walletConfigured: true, connect, useMock: true, devAccount: '0.0.9' }
+    expect(currentOwner(deps)).toBe(await resolvePlayer(deps))
+    expect(connect).toHaveBeenCalledTimes(0)
+  })
+})
+
 describe('pickView', () => {
-  it('drops a pick status when the round ID changes', () => {
-    const pick = { roundId: 'r-old', account: '0.0.1', status: 'sent' as const }
-    expect(pickView(pick, round({ id: 'r-new' }), '0.0.1')).toEqual({ status: 'idle' })
-    expect(pickView(pick, round({ id: 'r-old' }), '0.0.1')).toEqual(pick)
+  const sent = (owner: string | null, roundId = 'r-2026-12-05T10:55Z') => recordPick({}, roundId, owner, { status: 'sent' })
+
+  it('drops a pick when the round ID changes', () => {
+    expect(pickView(sent('0.0.1'), round({ id: 'r-new' }), '0.0.1')).toEqual({ status: 'idle' })
+    expect(pickView(sent('0.0.1'), round({ id: 'r-2026-12-05T10:55Z' }), '0.0.1')).toMatchObject({ status: 'sent' })
   })
 
   it('never shows account A pick to account B, or to no account', () => {
-    const pick = { roundId: 'r-2026-12-05T10:55Z', account: '0.0.1', status: 'sent' as const }
-    expect(pickView(pick, round(), '0.0.2')).toEqual({ status: 'idle' })
-    expect(pickView(pick, round(), null)).toEqual({ status: 'idle' })
+    expect(pickView(sent('0.0.1'), round(), '0.0.2')).toEqual({ status: 'idle' })
+    expect(pickView(sent('0.0.1'), round(), null)).toEqual({ status: 'idle' })
+  })
+
+  it('keeps account A paid lock when B picks and A returns', () => {
+    let book = recordPick({}, ROUND_ID, '0.0.1', { status: 'failed', paid: true, message: 'Do not pay again.' })
+    book = recordPick(book, ROUND_ID, '0.0.2', { status: 'sent' })
+    expect(pickView(book, round(), '0.0.2')).toMatchObject({ status: 'sent' })
+    expect(pickView(book, round(), '0.0.1')).toMatchObject({ status: 'failed', paid: true })
   })
 
   it('does not show a pick made with no account to a connected account', () => {
-    const pick = { roundId: 'r-2026-12-05T10:55Z', account: null, status: 'failed' as const }
-    expect(pickView(pick, round(), '0.0.2')).toEqual({ status: 'idle' })
+    expect(pickView(recordPick({}, ROUND_ID, null, { status: 'failed' }), round(), '0.0.2')).toEqual({ status: 'idle' })
+  })
+
+  it('shows an in-flight pick made before the account was known to the account that connects for it', () => {
+    const book = recordPick({}, ROUND_ID, null, { status: 'sending' })
+    expect(pickView(book, round(), '0.0.2')).toMatchObject({ status: 'sending' })
+    expect(pickView(book, round(), null)).toMatchObject({ status: 'sending' })
+  })
+
+  it('moves an in-flight pick to its owner once the player resolves', () => {
+    let book = recordPick({}, ROUND_ID, null, { status: 'sending' })
+    book = recordPick(book, ROUND_ID, '0.0.2', { status: 'sending', message: 'Confirm the payment in HashPack.' })
+    expect(Object.keys(book)).toHaveLength(1)
+    expect(pickView(book, round(), '0.0.2')).toMatchObject({ status: 'sending', message: 'Confirm the payment in HashPack.' })
   })
 
   it('is idle with no pick or no round', () => {
-    expect(pickView(null, round(), '0.0.1')).toEqual({ status: 'idle' })
-    expect(pickView({ roundId: 'r', account: '0.0.1', status: 'sent' }, null, '0.0.1')).toEqual({ status: 'idle' })
+    expect(pickView({}, round(), '0.0.1')).toEqual({ status: 'idle' })
+    expect(pickView(sent('0.0.1'), null, '0.0.1')).toEqual({ status: 'idle' })
+  })
+})
+
+describe('locks across a reload', () => {
+  beforeEach(() => sessionStorage.clear())
+
+  it('keeps a paid lock for the round on screen only', () => {
+    let book = recordPick({}, ROUND_ID, '0.0.1', { status: 'failed', paid: true })
+    book = recordPick(book, ROUND_ID, '0.0.2', { status: 'sending' })
+    book = recordPick(book, 'r-other', '0.0.1', { status: 'sent' })
+    writeLocks(book, ROUND_ID)
+    const restored = readLocks()
+    expect(Object.values(restored).map((p) => [p.owner, p.status])).toEqual([['0.0.1', 'failed']])
+    expect(pickView(restored, round(), '0.0.1')).toMatchObject({ status: 'failed', paid: true })
+    expect(pickView(restored, round(), '0.0.2')).toEqual({ status: 'idle' })
+  })
+
+  it('reads nothing from a corrupted value', () => {
+    sessionStorage.setItem('ghost-race:picks', '{not json')
+    expect(readLocks()).toEqual({})
   })
 })
 
@@ -185,8 +257,62 @@ describe('noticeOf', () => {
 describe('createPicker', () => {
   function recorder() {
     const seen: PickView[] = []
-    return { seen, report: (p: PickView) => seen.push(p) }
+    const owners: (string | null)[] = []
+    return {
+      seen,
+      owners,
+      report: (owner: string | null, p: PickView) => {
+        owners.push(owner)
+        seen.push(p)
+      },
+    }
   }
+
+  it('files every result under the owner resolved before paying, not a later account', async () => {
+    let finish: (r: PickResponse) => void = () => {}
+    const payEntry = vi.fn(
+      (_id: string, _body: unknown, onState: (s: PayState) => void) =>
+        new Promise<PickResponse>((resolve) => {
+          onState({ step: 'settling', message: null })
+          finish = resolve
+        }),
+    )
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
+    const { owners, report } = recorder()
+    const pending = choose(round(), 'UP', report)
+    await vi.waitFor(() => expect(payEntry).toHaveBeenCalled())
+    finish({ pick: { id: 'p', player: '0.0.1', choice: 'UP', paymentTx: 'tx' } })
+    await pending
+    expect(owners).toEqual([null, '0.0.1', '0.0.1'])
+  })
+
+  it('reports the first sending with no owner until the player resolves', async () => {
+    let resolveOwner: (p: string) => void = () => {}
+    const choose = createPicker({
+      payEntry: vi.fn(async (): Promise<PickResponse> => ({ pick: { id: 'p', player: '0.0.2', choice: 'UP', paymentTx: 'tx' } })),
+      player: () => new Promise<string>((resolve) => (resolveOwner = resolve)),
+    })
+    const { seen, owners, report } = recorder()
+    const pending = choose(round(), 'UP', report)
+    expect(seen).toEqual([{ status: 'sending' }])
+    expect(owners).toEqual([null])
+    resolveOwner('0.0.2')
+    await pending
+    expect(owners).toEqual([null, '0.0.2'])
+  })
+
+  it('keeps the paid flag on a sending report once HBAR is committed', async () => {
+    const payEntry = vi.fn(async (_id: string, _body: unknown, onState: (s: PayState) => void): Promise<PickResponse> => {
+      onState({ step: 'settling', message: null })
+      throw new Error('stuck')
+    })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(seen).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: 'sending', message: 'Settling your payment.', paid: true })]),
+    )
+  })
 
   it('sends the pick with the player and reports the payment steps', async () => {
     const payEntry = vi.fn(async (_id: string, _body: unknown, onState: (s: PayState) => void): Promise<PickResponse> => {

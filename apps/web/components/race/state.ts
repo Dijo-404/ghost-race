@@ -7,7 +7,9 @@ import { clockOffset } from './format'
 import type { PickView } from './RaceHome'
 
 export type Notice = { message: string; hint: string }
-export type PickState = PickView & { roundId: string; account: string | null }
+export type PickState = PickView & { roundId: string; owner: string | null }
+// Keyed by owner and round, so an account only ever reads its own picks.
+export type PickBook = Record<string, PickState>
 export type Samples = Prices['samples']
 
 export function noticeOf(err: unknown, fallback: Notice): Notice {
@@ -53,24 +55,83 @@ export type PlayerDeps = {
   useMock: boolean
 }
 
-// A dev account only stands in when no wallet is configured, so the body's player is the account that pays. Mock mode never connects.
-export async function resolvePlayer(deps: PlayerDeps): Promise<string | null> {
+export type OwnerDeps = Omit<PlayerDeps, 'connect'>
+
+// The account a pick is made for without connecting: the wallet session, else the mock or dev player.
+export function currentOwner(deps: OwnerDeps): string | null {
   const session = deps.session()
   if (session) return session.accountId
   if (deps.useMock) return deps.devAccount || MOCK_PLAYER
-  if (deps.walletConfigured) return deps.connect().then((s) => s.accountId, () => null)
-  return deps.devAccount || (deps.useMock ? MOCK_PLAYER : null)
+  return deps.walletConfigured ? null : deps.devAccount || null
 }
 
-// A pick belongs to the account that paid it, so another account or a disconnected view never shows it.
-export function pickView(pick: PickState | null, round: CurrentRound | null, account: string | null): PickView {
-  return pick && round && pick.roundId === round.id && pick.account === account ? pick : { status: 'idle' }
+// A dev account only stands in when no wallet is configured, so the body's player is the account that pays. Mock mode never connects.
+export async function resolvePlayer(deps: PlayerDeps): Promise<string | null> {
+  const owner = currentOwner(deps)
+  if (owner) return owner
+  if (deps.walletConfigured) return deps.connect().then((s) => s.accountId, () => null)
+  return null
+}
+
+const pickKey = (owner: string | null, roundId: string): string => JSON.stringify([owner, roundId])
+
+// A pick made before its account was known is filed under no owner until the player resolves, then moves to that owner.
+export function recordPick(book: PickBook, roundId: string, owner: string | null, view: PickView): PickBook {
+  const next: PickBook = { ...book, [pickKey(owner, roundId)]: { ...view, roundId, owner } }
+  if (owner) delete next[pickKey(null, roundId)]
+  return next
+}
+
+// A pick is only ever read under the account that paid it, so another account or no account never sees it.
+// An in-flight pick made before the account was known shows on the account that connects for it.
+export function pickView(book: PickBook, round: CurrentRound | null, owner: string | null): PickView {
+  if (!round) return { status: 'idle' }
+  const own = book[pickKey(owner, round.id)]
+  if (own) return own
+  const pending = book[pickKey(null, round.id)]
+  return owner && pending?.status === 'sending' ? pending : { status: 'idle' }
+}
+
+const LOCK_KEY = 'ghost-race:picks'
+
+function sessionStore(): Storage | null {
+  try {
+    return globalThis.sessionStorage ?? null
+  } catch {
+    return null
+  }
+}
+
+// Only a paid or sent pick locks the round, so only those survive a reload, and only for the round on screen.
+export function lockedPicks(book: PickBook, roundId: string): PickBook {
+  return Object.fromEntries(Object.entries(book).filter(([, p]) => p.roundId === roundId && (p.paid === true || p.status === 'sent')))
+}
+
+export function readLocks(): PickBook {
+  try {
+    const raw = sessionStore()?.getItem(LOCK_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : null
+    return parsed && typeof parsed === 'object' ? (parsed as PickBook) : {}
+  } catch {
+    return {}
+  }
+}
+
+export function writeLocks(book: PickBook, roundId: string): void {
+  try {
+    sessionStore()?.setItem(LOCK_KEY, JSON.stringify(lockedPicks(book, roundId)))
+  } catch {
+    // Storage blocked or full: the lock still holds for this page, just not across a reload.
+  }
 }
 
 export type PickDeps = {
   payEntry: (roundId: string, body: PickRequest, onState: (s: PayState) => void) => Promise<PickResponse>
   player: () => Promise<string | null>
 }
+
+// The owner is null until the player resolves; every later report carries that owner.
+export type PickReport = (owner: string | null, view: PickView) => void
 
 const STEP_MESSAGE: Partial<Record<PayStep, string>> = {
   connecting: 'Connecting your wallet.',
@@ -81,17 +142,19 @@ const STEP_MESSAGE: Partial<Record<PayStep, string>> = {
 // Returns a picker whose in-flight guard stops a double tap from paying twice.
 export function createPicker(deps: PickDeps) {
   let busy = false
-  return async function choose(round: CurrentRound, choice: Choice, report: (p: PickView) => void): Promise<void> {
+  return async function choose(round: CurrentRound, choice: Choice, report: PickReport): Promise<void> {
     if (round.state !== 'entry' || busy) return
     busy = true
+    let owner: string | null = null
     let failed = false
     let paid = false
     try {
-      report({ status: 'sending' })
+      report(null, { status: 'sending' })
       const player = await deps.player()
+      owner = player
       if (!player) {
         failed = true
-        report({
+        report(null, {
           status: 'failed',
           message: 'No player account.',
           hint: 'Connect a wallet, then pick again.',
@@ -105,14 +168,14 @@ export function createPicker(deps: PickDeps) {
         if (s.step === 'failed') {
           if (s.notTaken) paid = false
           failed = true
-          report({ status: 'failed', message: s.message ?? 'Could not send your pick.', paid })
+          report(player, { status: 'failed', message: s.message ?? 'Could not send your pick.', paid })
         } else if (STEP_MESSAGE[s.step]) {
-          report({ status: 'sending', message: STEP_MESSAGE[s.step] })
+          report(player, { status: 'sending', message: STEP_MESSAGE[s.step], ...(paid && { paid }) })
         }
       })
-      report({ status: 'sent' })
+      report(player, { status: 'sent' })
     } catch {
-      if (!failed) report({ status: 'failed', message: 'Could not send your pick.', hint: 'Try again.' })
+      if (!failed) report(owner, { status: 'failed', message: 'Could not send your pick.', hint: 'Try again.', paid })
     } finally {
       busy = false
     }

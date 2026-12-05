@@ -9,23 +9,37 @@ import { env } from '@/lib/env'
 import { payEntry } from '@/lib/pay'
 import { connectWallet, getWalletSession, subscribeWallet } from '@/lib/wallet'
 import { Dashboard } from '@/components/dashboard/Dashboard'
-import { createPicker, loadRound, noticeOf, pickView, resolvePlayer, type Notice, type PickState } from '@/components/race/state'
+import {
+  createPicker,
+  currentOwner,
+  loadRound,
+  noticeOf,
+  pickView,
+  readLocks,
+  recordPick,
+  resolvePlayer,
+  writeLocks,
+  type Notice,
+  type PickBook,
+} from '@/components/race/state'
 import { PageHeader } from '@/components/ui/PageHeader'
 
 const POLL_MS = 5000
 const PANEL_MS = 30000
 const TICK_MS = 1000
 
+function walletDeps() {
+  return {
+    session: getWalletSession,
+    walletConfigured: Boolean(env.walletConnectProjectId),
+    devAccount: env.devPlayerAccount,
+    useMock: env.useMock,
+  }
+}
+
 const choose = createPicker({
   payEntry,
-  player: () =>
-    resolvePlayer({
-      session: getWalletSession,
-      connect: connectWallet,
-      walletConfigured: Boolean(env.walletConnectProjectId),
-      devAccount: env.devPlayerAccount,
-      useMock: env.useMock,
-    }),
+  player: () => resolvePlayer({ ...walletDeps(), connect: connectWallet }),
 })
 
 const readAccount = () => getWalletSession()?.accountId ?? null
@@ -33,20 +47,19 @@ const readAccount = () => getWalletSession()?.accountId ?? null
 export default function AppPage() {
   const router = useRouter()
   const account = useSyncExternalStore(subscribeWallet, readAccount, () => null)
+  const owner = currentOwner(walletDeps())
   const [round, setRound] = useState<CurrentRound | null>(null)
   const [samples, setSamples] = useState<Prices['samples'] | null>(null)
   const [error, setError] = useState<Notice | null>(null)
   const [nowMs, setNowMs] = useState<number | null>(null)
-  const [pick, setPick] = useState<PickState | null>(null)
-  const [pickAccount, setPickAccount] = useState(account)
+  const [picks, setPicks] = useState<PickBook>(readLocks)
   const [panels, setPanels] = useState<Panels | null>(null)
   const offset = useRef(0)
+  const roundId = round?.id
 
-  // Adjusting state during render (not in an effect) drops the pick in the same pass as the account change.
-  if (pickAccount !== account) {
-    setPickAccount(account)
-    setPick(null)
-  }
+  useEffect(() => {
+    if (roundId) writeLocks(picks, roundId)
+  }, [picks, roundId])
 
   useEffect(() => {
     let alive = true
@@ -81,8 +94,8 @@ export default function AppPage() {
   }, [])
 
   function onPick(current: CurrentRound, choice: Choice) {
-    // Read the account when each report lands: a wallet connected by this pick is the account that paid.
-    void choose(current, choice, (p) => setPick({ ...p, roundId: current.id, account: readAccount() }))
+    // Each report carries the owner fixed when the player resolved, so a result lands under the account that paid.
+    void choose(current, choice, (picked, view) => setPicks((prev) => recordPick(prev, current.id, picked, view)))
   }
 
   return (
@@ -93,7 +106,7 @@ export default function AppPage() {
         samples={samples}
         nowMs={nowMs}
         error={error}
-        pick={pickView(pick, round, account)}
+        pick={pickView(picks, round, owner)}
         onPick={(choice) => round && onPick(round, choice)}
         onSit={() => router.push('/live')}
         account={account}
