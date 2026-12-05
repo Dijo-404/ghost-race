@@ -70,8 +70,8 @@ function Summary({ loaded }: { loaded: Loaded | null }) {
       </p>
       <ul className="flex flex-col gap-3">
         {picks.slice(0, SHOWN).map((pick) => (
-          <li key={`${pick.roundId}-${pick.paymentTx}`} className="flex items-center justify-between gap-3 text-sm">
-            <RoundLink roundId={pick.roundId} className="text-primary-hover underline underline-offset-4" />
+          <li key={`${pick.roundId}-${pick.paymentTx}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <RoundLink roundId={pick.roundId} className="inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0" />
             <span className="font-mono text-soft">{pick.choice}</span>
             <OutcomePill outcome={pick.outcome} />
           </li>
