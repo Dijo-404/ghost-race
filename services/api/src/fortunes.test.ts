@@ -301,6 +301,7 @@ describe('GET /api/fortunes/:id', () => {
     const res = await request(appWith()).get('/api/fortunes/f-00000000');
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe('FORTUNE_NOT_FOUND');
+    expect(res.body.error.hint).toBe('Check the link you were given, or buy a new fortune.');
   });
 
   it('shows a sealed fortune with null reveal and outcome', async () => {

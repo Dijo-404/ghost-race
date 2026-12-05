@@ -201,7 +201,7 @@ export function fortuneRouter(fortunePaywall: RequestHandler): Router {
     const id = String(req.params.id);
     const row = await getFortune(ctx.pool(), id);
     if (!row) {
-      throw new ApiError(404, 'FORTUNE_NOT_FOUND', `No fortune ${id} exists.`, 'Check the ID returned by POST /api/fortunes.');
+      throw new ApiError(404, 'FORTUNE_NOT_FOUND', `No fortune ${id} exists.`, 'Check the link you were given, or buy a new fortune.');
     }
     const base = {
       id: row.id,
