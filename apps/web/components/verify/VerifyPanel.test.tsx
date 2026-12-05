@@ -18,6 +18,7 @@ vi.mock('./swap', () => ({
 }))
 
 const GRACE = REVEAL_GRACE_SECONDS * 1000
+const STEP = 150
 const roundOf = (f: unknown, unparsed: Round['unparsed'] = []): Round => ({
   input: inputOf(f as RawFixture),
   unparsed,
@@ -41,7 +42,7 @@ async function waitForRun() {
 }
 async function settle() {
   await waitForRun()
-  for (let i = 0; i < 6; i++) await advance(400)
+  for (let i = 0; i < 6; i++) await advance(STEP)
 }
 
 async function render(round: Round, id = round.input.id) {
@@ -71,19 +72,19 @@ afterEach(async () => {
 })
 
 describe('VerifyPanel', () => {
-  it('turns the fortune rows green one per 400 ms and the header only after all settle', async () => {
+  it('turns the fortune rows green one per 150 ms and the header only after all settle', async () => {
     await render(roundOf(fortuneValid))
     expect(rows()).toHaveLength(5)
     expect(okRows()).toBe(0)
     expect(header().textContent).toBe('Checking…')
 
     for (let shown = 1; shown <= 4; shown++) {
-      await advance(400)
+      await advance(STEP)
       expect(okRows()).toBe(shown)
       expect(header().textContent).toBe('Checking…')
       expect(header().className).not.toContain('text-win')
     }
-    await advance(400)
+    await advance(STEP)
     expect(okRows()).toBe(5)
     expect(header().textContent).toBe('Verified: all checks pass')
     expect(header().className).toContain('text-win')

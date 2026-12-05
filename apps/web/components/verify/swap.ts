@@ -86,5 +86,16 @@ export async function swapLookup(
   }
   if (!wallet) return { swapOf: null, missing: 'address_missing' }
   const address = wallet
-  return { swapOf: (hash) => buildSwapObservation(hash, address, deps.client), missing: 'rpc_missing' }
+  const observed = new Map<string, Promise<SwapObservation>>()
+  // Rule 6 re-runs on every tamper toggle; one receipt per hash is enough.
+  const swapOf: SwapOf = (hash) => {
+    let hit = observed.get(hash)
+    if (!hit) {
+      hit = buildSwapObservation(hash, address, deps.client)
+      observed.set(hash, hit)
+      hit.catch(() => observed.delete(hash))
+    }
+    return hit
+  }
+  return { swapOf, missing: 'rpc_missing' }
 }

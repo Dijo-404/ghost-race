@@ -140,4 +140,21 @@ describe('swapLookup', () => {
     expect(obs).toMatchObject({ found: true, direction: 'UP', sizeUsd: 5 })
     expect(client.getTransactionReceipt).toHaveBeenCalledWith({ hash: HASH })
   })
+
+  it('reads each receipt once across repeated checks of the same hash', async () => {
+    const client = clientFor(RECEIPT)
+    const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
+    await lookup.swapOf!(HASH)
+    await lookup.swapOf!(HASH)
+    expect(client.getTransactionReceipt).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not remember a failed receipt read, so a retry asks the RPC again', async () => {
+    const client = clientFor(RECEIPT)
+    client.getTransactionReceipt.mockRejectedValueOnce(new Error('timeout'))
+    const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
+    await expect(lookup.swapOf!(HASH)).rejects.toThrow('timeout')
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: true })
+    expect(client.getTransactionReceipt).toHaveBeenCalledTimes(2)
+  })
 })

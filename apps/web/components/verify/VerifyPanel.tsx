@@ -5,9 +5,9 @@ import { Button } from '../ui/Button'
 import { checkRound, type Check } from './check'
 import { loadRound, type Round } from './input'
 import { buildRows, headerOf, type Row, type RowState } from './model'
-import { swapLookup } from './swap'
+import { swapLookup, type SwapLookup } from './swap'
 
-const STEP_MS = 400
+const STEP_MS = 150
 const TICK_MS = 1000
 
 const MARK: Record<RowState, string> = {
@@ -100,6 +100,7 @@ export function VerifyPanel({ id }: { id: string }) {
   const [round, setRound] = useState<Round | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [tamper, setTamper] = useState(false)
+  const [swap, setSwap] = useState<SwapLookup | null>(null)
   const [run, setRun] = useState<{ n: number; check: Check } | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
@@ -116,15 +117,22 @@ export function VerifyPanel({ id }: { id: string }) {
   useEffect(() => {
     if (!round) return
     let alive = true
-    swapLookup(round.input.ghost).then(({ swapOf, missing }) =>
-      checkRound(round.input, { tamper, swapOf, missing }).then((check) => {
-        if (alive) setRun((prev) => ({ n: (prev?.n ?? 0) + 1, check }))
-      }),
-    )
+    swapLookup(round.input.ghost).then((lookup) => alive && setSwap(lookup))
     return () => {
       alive = false
     }
-  }, [round, tamper])
+  }, [round])
+
+  useEffect(() => {
+    if (!round || !swap) return
+    let alive = true
+    checkRound(round.input, { tamper, swapOf: swap.swapOf, missing: swap.missing }).then((check) => {
+      if (alive) setRun((prev) => ({ n: (prev?.n ?? 0) + 1, check }))
+    })
+    return () => {
+      alive = false
+    }
+  }, [round, swap, tamper])
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), TICK_MS)
