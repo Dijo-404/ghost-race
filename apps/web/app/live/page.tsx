@@ -10,15 +10,6 @@ import type { LiveView } from '@/components/live/race'
 
 const TICK_MS = 1000
 
-// shortcut: the wallet stub throws until #48 lands, drop the catch then
-function accountId(): string | null {
-  try {
-    return getWalletSession()?.accountId ?? null
-  } catch {
-    return null
-  }
-}
-
 export default function LivePage() {
   const router = useRouter()
   const [view, setView] = useState<LiveView | null>(null)
@@ -34,7 +25,13 @@ export default function LivePage() {
   useEffect(
     () =>
       startRacePoll(
-        { getCurrentRound, getRound, getPrices, account: accountId, now: () => Date.now() },
+        {
+          getCurrentRound,
+          getRound,
+          getPrices,
+          account: () => getWalletSession()?.accountId ?? null,
+          now: () => Date.now(),
+        },
         {
           view: setView,
           error: setError,
