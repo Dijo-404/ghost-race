@@ -25,6 +25,13 @@ const roundOf = (f: unknown, unparsed: Round['unparsed'] = []): Round => ({
   input: inputOf(f as RawFixture),
   unparsed,
 })
+const SWAP_TX = '0x' + 'ab'.repeat(32)
+// The valid race fixture with its reveal pointing at a swap, so rule 6 runs.
+const swapRound = (): Round => {
+  const base = roundOf(valid)
+  const reveal = base.input.reveal!
+  return { ...base, input: { ...base.input, reveal: { ...reveal, message: { ...reveal.message, swapTx: SWAP_TX } } as typeof reveal } }
+}
 
 let reduced = false
 let host: HTMLDivElement
@@ -149,10 +156,8 @@ describe('VerifyPanel', () => {
     expect(swapLookup).toHaveBeenCalledTimes(1)
   })
 
-  it('does not check a new round with the swap of the round before', async () => {
-    const base = roundOf(valid)
-    const reveal = base.input.reveal!
-    const round: Round = { ...base, input: { ...base.input, reveal: { ...reveal, message: { ...reveal.message, swapTx: '0x' + 'ab'.repeat(32) } } as typeof reveal } }
+  it('regression guard: does not check a new round with the swap of the round before', async () => {
+    const round = swapRound()
     const swapOf = vi.fn(async () => ({ hash: '0x', found: true, direction: 'UP' as const, sizeUsd: 5 }))
     vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf, missing: 'rpc_missing' }).mockReturnValueOnce(new Promise(() => {}))
     await render(round)
@@ -165,6 +170,58 @@ describe('VerifyPanel', () => {
     await act(async () => root.render(<VerifyPanel id={nextId} />))
     await settle()
     expect(swapOf.mock.calls.length).toBe(before)
+  })
+
+  describe('swap not found yet', () => {
+    const RECHECK = 15_000
+    // Each rule 6 check asks the swap observation again; the observation is found only once `found()` says so.
+    const swapOf = (found: () => boolean) =>
+      vi.fn(async () => ({ hash: SWAP_TX, found: found(), direction: found() ? ('UP' as const) : null, sizeUsd: found() ? 5 : null }))
+    const checks = (fn: { mock: { calls: unknown[] } }) => fn.mock.calls.length
+
+    it('re-checks a swap that is not found every 15 s, at most 8 times', async () => {
+      const lookup = swapOf(() => false)
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      expect(checks(lookup)).toBe(1)
+
+      await advance(RECHECK - 1000)
+      expect(checks(lookup)).toBe(1)
+      await advance(1000)
+      expect(checks(lookup)).toBe(2)
+      for (let i = 3; i <= 9; i++) {
+        await advance(RECHECK)
+        expect(checks(lookup)).toBe(i)
+      }
+      await advance(RECHECK * 5)
+      expect(checks(lookup)).toBe(9)
+    })
+
+    it('stops re-checking once the swap is found', async () => {
+      let found = false
+      const lookup = swapOf(() => found)
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      found = true
+      await advance(RECHECK)
+      expect(checks(lookup)).toBe(2)
+      for (let i = 0; i < 50; i++) await act(() => new Promise<void>((done) => realTimeout(done, 1)))
+      await advance(RECHECK * 5)
+      expect(checks(lookup)).toBe(2)
+    })
+
+    it('stops re-checking when the panel unmounts', async () => {
+      const lookup = swapOf(() => false)
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      await act(async () => root.unmount())
+      root = createRoot(host)
+      await advance(RECHECK * 5)
+      expect(checks(lookup)).toBe(1)
+    })
   })
 
   it('offers no tamper switch when nothing was revealed', async () => {

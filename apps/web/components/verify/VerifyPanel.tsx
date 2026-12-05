@@ -9,6 +9,9 @@ import { swapLookup, type SwapLookup } from './swap'
 
 const STEP_MS = 150
 const TICK_MS = 1000
+// A swap mined after the page loaded shows up on a later check; the budget keeps an unmined one from polling forever.
+const SWAP_RECHECK_MS = 15_000
+const SWAP_RECHECKS = 8
 
 const MARK: Record<RowState, string> = {
   pending: 'border-edge-strong',
@@ -102,7 +105,9 @@ export function VerifyPanel({ id }: { id: string }) {
   const [tamper, setTamper] = useState(false)
   const [swap, setSwap] = useState<{ round: Round; lookup: SwapLookup } | null>(null)
   const [run, setRun] = useState<{ n: number; check: Check } | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [now, setNow] = useState(() => Date.now())
+  const swapPending = run?.check.report.rules.some((r) => r.rule === 'swap_matches_plan' && r.reason === 'swap_not_found') ?? false
 
   useEffect(() => {
     let alive = true
@@ -133,7 +138,17 @@ export function VerifyPanel({ id }: { id: string }) {
     return () => {
       alive = false
     }
-  }, [round, swap, tamper])
+  }, [round, swap, tamper, attempt])
+
+  useEffect(() => {
+    if (!swapPending) return
+    let left = SWAP_RECHECKS
+    const t = setInterval(() => {
+      setAttempt((a) => a + 1)
+      if (--left === 0) clearInterval(t)
+    }, SWAP_RECHECK_MS)
+    return () => clearInterval(t)
+  }, [swapPending])
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), TICK_MS)
