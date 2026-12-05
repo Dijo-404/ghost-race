@@ -4,6 +4,15 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+### Added
+
+- Responsive website: marketing landing page, wallet sign-in, setup stepper, and an app shell with sidebar on desktop and bottom navigation on phones. New dashboard, my picks, and a verify index that opens the latest scored round.
+- `GET /api/rounds?limit=N` for recent rounds and `GET /api/players/:account` for a player's pick history.
+
+### Changed
+
+- Every screen moved to a shared dark UI kit with design tokens. Charts open in a titled window; a round with a single price sample now plots on a one-minute axis instead of a multi-year one.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added
