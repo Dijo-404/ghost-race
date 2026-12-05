@@ -132,7 +132,7 @@ export function PriceChart({ price, player, ghost, unit = 'price', height = 220,
         y: { range: bps ? bpsRange : priceRange },
       },
       axes: [
-        { stroke: muted, grid: { stroke: line }, font: AXIS_FONT },
+        { stroke: muted, grid: { stroke: line }, font: AXIS_FONT, space: 110 },
         {
           stroke: muted,
           grid: { stroke: line },
