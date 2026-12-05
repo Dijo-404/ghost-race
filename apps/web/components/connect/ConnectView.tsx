@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -28,7 +28,6 @@ export function ConnectView({ configured }: { configured: boolean }) {
   const [connecting, setConnecting] = useState(false)
   const [failure, setFailure] = useState<Failure>()
   const [pairing, setPairing] = useState<string>()
-  const attempts = useRef(0)
 
   useEffect(
     () => subscribePairing((uri) => setPairing(uri.startsWith('wc:') ? uri : undefined)),
@@ -36,20 +35,17 @@ export function ConnectView({ configured }: { configured: boolean }) {
   )
 
   async function connect() {
-    const mine = ++attempts.current
-    const current = () => mine === attempts.current
     setFailure(undefined)
     setPairing(undefined)
     setConnecting(true)
     try {
       const { accountId } = await connectWallet()
-      if (current()) router.replace(destinationAfterConnect(accountId))
+      router.replace(destinationAfterConnect(accountId))
     } catch (err) {
-      if (!current()) return
       setPairing(undefined)
       setFailure(failureFor(err))
     } finally {
-      if (current()) setConnecting(false)
+      setConnecting(false)
     }
   }
 

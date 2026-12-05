@@ -140,11 +140,14 @@ describe('ConnectView', () => {
     expect(host.querySelector('code')).toBeNull()
   })
 
-  it('keeps the connect action disabled while an attempt is pending, so attempts cannot overlap', async () => {
+  it('offers no second connect action while an attempt is pending', async () => {
     wallet.connectWallet.mockImplementation(() => new Promise(() => {}))
     await render()
     await click(byText('Connect HashPack'))
-    expect((byText('Connecting') as HTMLButtonElement).disabled).toBe(true)
+    expect(byText('Connect HashPack')).toBeUndefined()
+    const pending = byText('Connecting') as HTMLButtonElement
+    expect(pending.disabled).toBe(true)
+    await click(pending)
     expect(wallet.connectWallet).toHaveBeenCalledTimes(1)
   })
 
