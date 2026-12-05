@@ -66,7 +66,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Link
                   href={link.href}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex min-h-14 items-center justify-center px-0.5 text-[11px] ${
+                  className={`flex min-h-14 items-center justify-center text-[10px] min-[360px]:text-[11px] ${
                     active ? 'font-medium text-paper' : 'text-muted'
                   }`}
                 >
