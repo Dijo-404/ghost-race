@@ -21,7 +21,7 @@ function fakeMirror(opts: { messages: Msg[]; txs: Record<string, Tx>; ledger: Ro
     const url = new URL(String(input))
     const json = (body: unknown, status = 200) =>
       new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
-    const after = Number(url.searchParams.get('sequencenumber')?.replace('gt:', ''))
+    const after = Number(url.searchParams.get('sequencenumber')?.replace('gt:', '') ?? 0)
     if (url.pathname === `/api/v1/topics/${ROUNDS}/messages`) {
       const messages = opts.messages
         .filter((m) => m.seq > after)

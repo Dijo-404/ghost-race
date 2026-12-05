@@ -42,7 +42,6 @@ export function paywall(kind: Kind): RequestHandler {
     const header = req.get('PAYMENT-SIGNATURE');
 
     let paid;
-    let key: string | null = null;
     try {
       fee ??= await feePayer(ctx.fetch, ctx.config.FACILITATOR_URL);
       const requirements = paymentRequirements(kind, ctx.config, fee);
@@ -56,7 +55,7 @@ export function paywall(kind: Kind): RequestHandler {
         res.status(402).set('PAYMENT-REQUIRED', encodeHeader(body)).json(body);
         return;
       }
-      key = replayKey(header);
+      const key = replayKey(header);
       if (key !== null && settledTx.has(key)) {
         res.status(409).json({
           error: {
