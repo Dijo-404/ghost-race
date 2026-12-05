@@ -53,10 +53,39 @@ function zeroBaseline(color: string) {
   }
 }
 
+function formatValue(v: number, unit: 'price' | 'bps'): string {
+  return unit === 'bps' ? `${v} bps` : `$${v.toLocaleString('en-US')}`
+}
+
+// The text alternative for the drawn lines: each series, its point count and its last value.
+export function chartSummary(
+  price: ChartPoint[],
+  player: ChartPoint[] | undefined,
+  ghost: 'hidden' | ChartPoint[] | undefined,
+  unit: 'price' | 'bps',
+): string {
+  const lines: [string, ChartPoint[]][] =
+    unit === 'bps'
+      ? [
+          ...(player ? [['Race', player] as [string, ChartPoint[]]] : []),
+          ...(Array.isArray(ghost) ? [['Ghost', ghost] as [string, ChartPoint[]]] : []),
+        ]
+      : [['Price', price]]
+  return lines
+    .filter(([, pts]) => pts.length > 0)
+    .map(([name, pts]) => {
+      const count = pts.length === 1 ? '1 point' : `${pts.length} points`
+      const latest = pts.reduce((a, b) => (b.t >= a.t ? b : a))
+      return `${name}: ${count}, last ${formatValue(latest.v, unit)}`
+    })
+    .join('. ')
+}
+
 export function PriceChart({ price, player, ghost, unit = 'price', height = 220, ariaLabel }: Props) {
   const box = useRef<HTMLDivElement>(null)
   const plotting = price.length > 0
   const bps = unit === 'bps'
+  const summary = chartSummary(price, player, ghost, unit)
 
   useEffect(() => {
     const el = box.current
@@ -64,7 +93,7 @@ export function PriceChart({ price, player, ghost, unit = 'price', height = 220,
     const paper = cssVar('--color-paper')
     const muted = cssVar('--color-muted')
     const line = cssVar('--color-line')
-    const fmt = bps ? (v: number) => `${v} bps` : (v: number) => `$${v.toLocaleString('en-US')}`
+    const fmt = (v: number) => formatValue(v, unit)
 
     const series: Series[] = []
     const defs: uPlot.Series[] = []
@@ -122,7 +151,7 @@ export function PriceChart({ price, player, ghost, unit = 'price', height = 220,
   return (
     <figure className="w-full">
       <div className="relative w-full" style={{ height }}>
-        <div ref={box} role="img" aria-label={ariaLabel} className="h-full w-full" />
+        <div ref={box} role="img" aria-label={`${ariaLabel}. ${summary}`} className="h-full w-full" />
         {!plotting && (
           <p className="absolute inset-0 flex items-center justify-center text-sm text-muted">No prices yet</p>
         )}
