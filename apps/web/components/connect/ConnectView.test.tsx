@@ -123,6 +123,23 @@ describe('ConnectView', () => {
     expect(router.replace).not.toHaveBeenCalled()
   })
 
+  it('does not show the old pairing link on a new attempt after one timed out', async () => {
+    const uri = 'wc:old@2?relay-protocol=irn&symKey=k'
+    wallet.connectWallet.mockImplementationOnce(async () => {
+      wallet.onPairing?.(uri)
+      throw { code: 'unreachable' }
+    })
+    await render()
+    await click(byText('Connect HashPack'))
+    expect(byText('Open pairing link')).toBeUndefined()
+
+    wallet.connectWallet.mockImplementation(() => new Promise(() => {}))
+    await click(byText('Try again'))
+    expect(host.textContent).toContain('Waiting for HashPack')
+    expect(byText('Open pairing link')).toBeUndefined()
+    expect(host.querySelector('code')).toBeNull()
+  })
+
   it('shows the HashPack not found state when the wallet cannot be reached', async () => {
     wallet.connectWallet.mockRejectedValue({ code: 'unreachable' })
     await render()

@@ -40,6 +40,7 @@ export function OnboardFlow() {
     try {
       await connectWallet()
     } catch {
+      setPairing(undefined)
       setFailed(true)
     }
   }
@@ -113,7 +114,7 @@ export function OnboardFlow() {
                   Wallet connect is not set up on this deployment, so there is nothing to connect yet. Skip this step to look around.
                 </p>
               )}
-              {pairing && (
+              {wallet.status === 'connecting' && pairing && (
                 <div className="flex flex-col gap-2">
                   <p className="text-sm text-muted">
                     Approve the pairing in HashPack. If nothing opened, copy this link into HashPack.

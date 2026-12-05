@@ -36,11 +36,13 @@ export function ConnectView({ configured }: { configured: boolean }) {
 
   async function connect() {
     setFailure(undefined)
+    setPairing(undefined)
     setConnecting(true)
     try {
       const { accountId } = await connectWallet()
       router.replace(destinationAfterConnect(accountId))
     } catch (err) {
+      setPairing(undefined)
       setFailure(failureFor(err))
     } finally {
       setConnecting(false)

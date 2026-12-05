@@ -141,6 +141,7 @@ describe('OnboardFlow', () => {
   it('renders the pairing URI with a link to open it', async () => {
     const uri = 'wc:abc123@2?relay-protocol=irn&symKey=k'
     wallet.connectWallet.mockImplementation(() => {
+      wallet.onState?.({ status: 'connecting' })
       wallet.onPairing?.(uri)
       return new Promise(() => {})
     })
@@ -150,6 +151,33 @@ describe('OnboardFlow', () => {
     expect(host.querySelector('code')?.textContent).toBe(uri)
     expect(byText('Open pairing link')?.getAttribute('href')).toBe(uri)
     expect(byText('Copy pairing link')).toBeDefined()
+  })
+
+  it('removes the pairing link once the connect attempt fails', async () => {
+    const uri = 'wc:abc123@2?relay-protocol=irn&symKey=k'
+    wallet.connectWallet.mockImplementation(async () => {
+      wallet.onState?.({ status: 'connecting' })
+      wallet.onPairing?.(uri)
+      wallet.onState?.({ status: 'disconnected' })
+      throw new Error('unreachable')
+    })
+    await render()
+    await click(byText('Continue'))
+    await click(byText('Connect HashPack'))
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(CONNECT_FAILED)
+    expect(host.querySelector('code')).toBeNull()
+    expect(byText('Open pairing link')).toBeUndefined()
+  })
+
+  it('shows no pairing link when the wallet is no longer connecting', async () => {
+    wallet.connectWallet.mockImplementation(() => {
+      wallet.onPairing?.('wc:late@2?relay-protocol=irn&symKey=k')
+      return new Promise(() => {})
+    })
+    await render()
+    await click(byText('Continue'))
+    await click(byText('Connect HashPack'))
+    expect(byText('Open pairing link')).toBeUndefined()
   })
 
   it('ignores a pairing value that is not a wc: URI', async () => {
