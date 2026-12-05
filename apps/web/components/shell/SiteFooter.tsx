@@ -9,7 +9,7 @@ type Item = { label: string; href: string; external?: boolean }
 
 function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className="rounded-sm text-soft hover:text-paper">
+    <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center rounded-sm text-soft hover:text-paper md:min-h-0">
       {children}
     </a>
   )
@@ -25,7 +25,7 @@ function Column({ title, items }: { title: string; items: Item[] }) {
             {item.external ? (
               <ExternalLink href={item.href}>{item.label}</ExternalLink>
             ) : (
-              <Link href={item.href} className="rounded-sm text-soft hover:text-paper">
+              <Link href={item.href} className="inline-flex min-h-11 items-center rounded-sm text-soft hover:text-paper md:min-h-0">
                 {item.label}
               </Link>
             )}
