@@ -63,6 +63,83 @@ describe('WalletChip when connected', () => {
     expect(signOut()).toBeUndefined()
   })
 
+  it('stays open when focus is lost with no new target, as Safari and Firefox do on a mouse click', async () => {
+    await render()
+    await act(async () => toggle().click())
+    await act(async () => {
+      toggle().dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }))
+    })
+    expect(signOut()).toBeDefined()
+  })
+
+  it('closes when focus moves to an element outside the menu', async () => {
+    await render()
+    await act(async () => toggle().click())
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    await act(async () => {
+      toggle().dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }))
+    })
+    outside.remove()
+    expect(signOut()).toBeUndefined()
+  })
+
+  it('keeps focus inside the menu open', async () => {
+    await render()
+    await act(async () => toggle().click())
+    await act(async () => {
+      toggle().dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: signOut() ?? null }))
+    })
+    expect(signOut()).toBeDefined()
+  })
+
+  it('closes on a pointer press outside, including one that never focused anything', async () => {
+    await render()
+    await act(async () => toggle().click())
+    await act(async () => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    })
+    expect(signOut()).toBeUndefined()
+  })
+
+  it('stays open on a pointer press on the menu itself', async () => {
+    await render()
+    await act(async () => toggle().click())
+    await act(async () => {
+      signOut()?.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    })
+    expect(signOut()).toBeDefined()
+  })
+
+  it('returns focus to the toggle after Escape from inside the menu', async () => {
+    await render()
+    await act(async () => toggle().click())
+    await act(async () => signOut()?.focus())
+    await act(async () => {
+      signOut()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(signOut()).toBeUndefined()
+    expect(document.activeElement).toBe(toggle())
+  })
+
+  it('closes the menu when the account changes', async () => {
+    await render()
+    await act(async () => toggle().click())
+    wallet.session = { accountId: '0.0.99' }
+    await render()
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(signOut()).toBeUndefined()
+  })
+
+  it('moves focus to Sign in after signing out, since the toggle goes away', async () => {
+    await render()
+    await act(async () => toggle().click())
+    await act(async () => signOut()?.click())
+    wallet.session = null
+    await render()
+    expect(document.activeElement).toBe(host.querySelector('a[href="/connect"]'))
+  })
+
   it('signs out through the wallet and closes the menu', async () => {
     await render()
     await act(async () => toggle().click())
