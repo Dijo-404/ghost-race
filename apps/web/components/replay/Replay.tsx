@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { env } from '@/lib/env'
+import { env } from '../../lib/env'
 import { buildTimeline, priceLine, visibleCount, type PriceLine, type ReplayInput } from './timeline'
 
 const BUTTON = 'min-h-11 rounded-md border border-line px-4 text-sm font-semibold text-paper disabled:text-muted'
@@ -64,53 +64,58 @@ export function Replay({ input }: { input: ReplayInput }) {
   }
 
   return (
-    <section aria-label="Round replay" className="flex flex-col gap-6">
-      <p className="text-sm text-muted">{SOURCE}</p>
+    <section aria-label="Round replay" className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)] lg:gap-12">
+      <div className="flex min-w-0 flex-col gap-6">
+        <p className="text-sm text-muted">{SOURCE}</p>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className={BUTTON} onClick={togglePlay}>
-          {running ? 'Pause' : 'Play'}
-        </button>
-        {SPEEDS.map((s) => (
-          <button
-            key={s}
-            type="button"
-            className={BUTTON}
-            aria-pressed={speed === s}
-            onClick={() => setSpeed(s)}
-          >
-            {s}x
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className={BUTTON} onClick={togglePlay}>
+            {running ? 'Pause' : 'Play'}
           </button>
-        ))}
+          {SPEEDS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              className={BUTTON}
+              aria-pressed={speed === s}
+              onClick={() => setSpeed(s)}
+            >
+              {s}x
+            </button>
+          ))}
+        </div>
+
+        <input
+          type="range"
+          aria-label="Replay position"
+          min={0}
+          max={duration}
+          step={1}
+          value={Math.round(shownElapsed)}
+          onChange={(e) => {
+            setPlaying(false)
+            setElapsed(Number(e.target.value))
+          }}
+          className="w-full"
+        />
+
+        {line ? (
+          <RaceLine line={line} now={now} />
+        ) : (
+          <p className="text-sm text-muted">No price path for this round.</p>
+        )}
       </div>
 
-      <input
-        type="range"
-        aria-label="Replay position"
-        min={0}
-        max={duration}
-        step={1}
-        value={Math.round(shownElapsed)}
-        onChange={(e) => {
-          setPlaying(false)
-          setElapsed(Number(e.target.value))
-        }}
-        className="w-full"
-      />
-
-      {line ? (
-        <RaceLine line={line} now={now} />
-      ) : (
-        <p className="text-sm text-muted">No price path for this round.</p>
-      )}
-
-      <ol className="flex flex-col gap-2">
-        {events.map((e, i) => (
-          <li key={`${e.kind}-${e.atMs}`} className={i < shown ? 'text-paper' : 'text-muted'}>
-            {e.label}
-          </li>
-        ))}
-      </ol>
+      <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-line bg-panel p-5">
+        <h2 className="text-lg font-semibold">Timeline</h2>
+        <ol className="flex flex-col gap-3">
+          {events.map((e, i) => (
+            <li key={`${e.kind}-${e.atMs}`} className={`text-sm ${i < shown ? 'text-paper' : 'text-muted'}`}>
+              {e.label}
+            </li>
+          ))}
+        </ol>
+      </div>
     </section>
   )
 }
@@ -127,8 +132,11 @@ function RaceLine({ line, now }: { line: PriceLine; now: number }) {
   const y = (p: number) => 90 - ((p - lo) / range) * 80
   const endY = y(from + (to - from) * f)
   return (
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Race line" className="h-48 w-full">
-      <line x1={0} y1={y(from)} x2={100 * f} y2={endY} stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
-    </svg>
+    <figure className="flex flex-col gap-2">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Race line" className="h-56 w-full lg:h-96">
+        <line x1={0} y1={y(from)} x2={100 * f} y2={endY} stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+      </svg>
+      <figcaption className="text-sm text-muted">{`Open quote ${line.from}, close quote ${line.to}. Line drawn to ${Math.round(f * 100)}% of the round.`}</figcaption>
+    </figure>
   )
 }

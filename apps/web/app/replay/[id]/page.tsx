@@ -33,7 +33,10 @@ export default function ReplayPage() {
   }
   return (
     <div className="flex flex-col gap-6">
-      <h1 className="text-2xl font-semibold tracking-tight">Round replay</h1>
+      <header className="space-y-2 border-b border-line pb-6">
+        <h1 className="text-2xl font-semibold tracking-tight lg:text-4xl">Round replay</h1>
+        <p className="break-all font-mono text-sm text-muted">{roundParam(id)}</p>
+      </header>
       <Replay input={input} />
     </div>
   )
