@@ -11,6 +11,7 @@ import fortuneValid from '@ghost/protocol/fixtures/fortune-valid.json'
 import { checkRound } from './check'
 import { headerOf, buildRows, closesAtMs, plainReason } from './model'
 import { inputOf, type RawFixture } from './input'
+import type { SwapRead } from './swap'
 
 const RULE_ORDER: RuleName[] = [
   'single_commit',
@@ -26,12 +27,9 @@ const raw = (f: unknown) => f as RawFixture
 const GRACE = REVEAL_GRACE_SECONDS * 1000
 const HASH = '0x' + 'cd'.repeat(32)
 const swapOf = (obs: Partial<SwapObservation> = {}) =>
-  vi.fn(async (hash: string): Promise<SwapObservation> => ({
-    hash,
-    found: true,
-    direction: 'DOWN',
-    sizeUsd: 5,
-    ...obs,
+  vi.fn(async (hash: string): Promise<SwapRead> => ({
+    observation: { hash, found: true, direction: 'DOWN', sizeUsd: 5, ...obs },
+    mined: true,
   }))
 
 const withSwapTx = (input: ReturnType<typeof inputOf>, swapTx: string | null) => ({

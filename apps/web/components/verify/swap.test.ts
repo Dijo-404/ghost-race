@@ -147,8 +147,8 @@ describe('swapLookup', () => {
   it('passes the resolved hex address, not the name, to the observation', async () => {
     const client = clientFor(RECEIPT)
     const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
-    const obs = await lookup.swapOf!(HASH)
-    expect(obs).toMatchObject({ found: true, direction: 'UP', sizeUsd: 5 })
+    const read = await lookup.swapOf!(HASH)
+    expect(read.observation).toMatchObject({ found: true, direction: 'UP', sizeUsd: 5 })
     expect(client.getTransactionReceipt).toHaveBeenCalledWith({ hash: HASH })
   })
 
@@ -167,16 +167,16 @@ describe('swapLookup', () => {
       }),
     }
     const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
-    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
-    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ mined: false })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ mined: false })
     expect(client.getTransactionReceipt).toHaveBeenCalledTimes(2)
   })
 
   it('keeps a reverted receipt that is already mined, so a repeat check does not read the RPC again', async () => {
     const client = clientFor({ ...RECEIPT, status: 'reverted' })
     const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
-    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
-    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ mined: true, observation: { found: false } })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ mined: true, observation: { found: false } })
     expect(client.getTransactionReceipt).toHaveBeenCalledTimes(1)
   })
 
@@ -185,7 +185,7 @@ describe('swapLookup', () => {
     client.getTransactionReceipt.mockRejectedValueOnce(new Error('timeout'))
     const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
     await expect(lookup.swapOf!(HASH)).rejects.toThrow('timeout')
-    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: true })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ observation: { found: true } })
     expect(client.getTransactionReceipt).toHaveBeenCalledTimes(2)
   })
 })

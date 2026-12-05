@@ -96,16 +96,15 @@ export async function swapLookup(
   }
   if (!wallet) return { swapOf: null, missing: 'address_missing' }
   const address = wallet
-  const observed = new Map<string, Promise<SwapObservation>>()
+  const observed = new Map<string, Promise<SwapRead>>()
   // Rule 6 re-runs on every tamper toggle. Only a receipt not mined yet is re-read: a mined one, reverted or not, is final.
   const swapOf: SwapOf = (hash) => {
     let hit = observed.get(hash)
     if (!hit) {
-      const read = readSwap(hash, address, deps.client)
-      hit = read.then((r) => r.observation)
+      hit = readSwap(hash, address, deps.client)
       observed.set(hash, hit)
       const forget = () => observed.delete(hash)
-      read.then((r) => r.mined || forget(), forget)
+      hit.then((r) => r.mined || forget(), forget)
     }
     return hit
   }

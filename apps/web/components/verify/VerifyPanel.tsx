@@ -13,6 +13,8 @@ const TICK_MS = 1000
 const SWAP_RECHECK_MS = 15_000
 const SWAP_RECHECKS = 8
 
+type Run = { key: number; round: Round; tamper: boolean; check: Check }
+
 const MARK: Record<RowState, string> = {
   pending: 'border-edge-strong',
   ok: 'border-win bg-win',
@@ -104,10 +106,16 @@ export function VerifyPanel({ id }: { id: string }) {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [tamper, setTamper] = useState(false)
   const [swap, setSwap] = useState<{ round: Round; lookup: SwapLookup } | null>(null)
-  const [run, setRun] = useState<{ n: number; check: Check } | null>(null)
+  const [run, setRun] = useState<Run | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [now, setNow] = useState(() => Date.now())
-  const swapPending = run?.check.report.rules.some((r) => r.rule === 'swap_matches_plan' && r.reason === 'swap_not_found') ?? false
+  const rule6 = run?.check.report.rules.find((r) => r.rule === 'swap_matches_plan')
+  // A mined receipt, reverted or not, is final; a transient RPC error keeps polling within the same budget.
+  const swapPending =
+    !!run &&
+    !!swap?.lookup.swapOf &&
+    ((rule6?.reason === 'swap_not_found' && !run.check.swapMined) ||
+      (rule6?.reason === 'swap_missing' && run.check.swapNote === 'rpc_error'))
 
   useEffect(() => {
     let alive = true
@@ -133,7 +141,12 @@ export function VerifyPanel({ id }: { id: string }) {
     if (!round || swap?.round !== round) return
     let alive = true
     checkRound(round.input, { tamper, swapOf: swap.lookup.swapOf, missing: swap.lookup.missing }).then((check) => {
-      if (alive) setRun((prev) => ({ n: (prev?.n ?? 0) + 1, check }))
+      if (!alive) return
+      // Only a new round or a tamper toggle remounts the rows; a swap re-check updates them in place.
+      setRun((prev) => {
+        const same = prev !== null && prev.round === round && prev.tamper === tamper
+        return { key: same ? prev.key : (prev?.key ?? 0) + 1, round, tamper, check }
+      })
     })
     return () => {
       alive = false
@@ -156,7 +169,6 @@ export function VerifyPanel({ id }: { id: string }) {
   }, [])
 
   function toggleTamper() {
-    setRun(null)
     setTamper((t) => !t)
   }
 
@@ -166,7 +178,7 @@ export function VerifyPanel({ id }: { id: string }) {
 
   return (
     <section className="flex flex-col gap-6">
-      <Checks key={run.n} rows={buildRows(round.input, run.check, now)} tamper={tamper} />
+      <Checks key={run.key} rows={buildRows(round.input, run.check, now)} tamper={tamper} />
       {round.unparsed.length > 0 && (
         <div className="text-sm text-muted">
           <p>

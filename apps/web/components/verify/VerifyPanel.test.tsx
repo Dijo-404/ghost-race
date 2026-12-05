@@ -158,7 +158,7 @@ describe('VerifyPanel', () => {
 
   it('regression guard: does not check a new round with the swap of the round before', async () => {
     const round = swapRound()
-    const swapOf = vi.fn(async () => ({ hash: '0x', found: true, direction: 'UP' as const, sizeUsd: 5 }))
+    const swapOf = vi.fn(async () => ({ observation: { hash: '0x', found: true, direction: 'UP' as const, sizeUsd: 5 }, mined: true }))
     vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf, missing: 'rpc_missing' }).mockReturnValueOnce(new Promise(() => {}))
     await render(round)
     await settle()
@@ -176,8 +176,13 @@ describe('VerifyPanel', () => {
     const RECHECK = 15_000
     // Each rule 6 check asks the swap observation again; the observation is found only once `found()` says so.
     const swapOf = (found: () => boolean) =>
-      vi.fn(async () => ({ hash: SWAP_TX, found: found(), direction: found() ? ('UP' as const) : null, sizeUsd: found() ? 5 : null }))
+      vi.fn(async () => ({
+        observation: { hash: SWAP_TX, found: found(), direction: found() ? ('UP' as const) : null, sizeUsd: found() ? 5 : null },
+        mined: found(),
+      }))
+    const notFound = () => ({ observation: { hash: SWAP_TX, found: false, direction: null, sizeUsd: null }, mined: false })
     const checks = (fn: { mock: { calls: unknown[] } }) => fn.mock.calls.length
+    const flush = () => act(async () => { for (let i = 0; i < 50; i++) await new Promise<void>((done) => realTimeout(done, 1)) })
 
     it('re-checks a swap that is not found every 15 s, at most 8 times', async () => {
       const lookup = swapOf(() => false)
@@ -221,6 +226,58 @@ describe('VerifyPanel', () => {
       root = createRoot(host)
       await advance(RECHECK * 5)
       expect(checks(lookup)).toBe(1)
+    })
+
+    it('keeps the header and an open evidence row when a re-check still says not found', async () => {
+      const lookup = vi.fn(async () => notFound())
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      const first = rows()[0]!
+      await act(async () => first.querySelector('button')!.click())
+      expect(first.querySelector('pre')).not.toBeNull()
+      const headerBefore = header().textContent
+
+      await advance(RECHECK)
+      await flush()
+      expect(checks(lookup)).toBe(2)
+      expect(rows()[0]).toBe(first)
+      expect(first.querySelector('pre')).not.toBeNull()
+      expect(header().textContent).toBe(headerBefore)
+      expect(header().textContent).not.toBe('Checking…')
+    })
+
+    it('does not poll a mined receipt that reverted, and says so', async () => {
+      const lookup = vi.fn(async () => ({ observation: { hash: SWAP_TX, found: false, direction: null, sizeUsd: null }, mined: true }))
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      expect(header().textContent).toBe('Verify failed: The swap was mined and reverted on Sepolia.')
+      await advance(RECHECK * 3)
+      expect(checks(lookup)).toBe(1)
+    })
+
+    it('keeps polling after one transient RPC error, inside the same 8 re-checks', async () => {
+      let n = 0
+      const lookup = vi.fn(async () => {
+        n++
+        if (n === 2) throw new Error('timeout')
+        return notFound()
+      })
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      await advance(RECHECK)
+      await flush()
+      expect(checks(lookup)).toBe(2)
+      expect(host.textContent).toContain('Could not reach the Sepolia RPC.')
+
+      for (let i = 3; i <= 9; i++) {
+        await advance(RECHECK)
+        expect(checks(lookup)).toBe(i)
+      }
+      await advance(RECHECK * 5)
+      expect(checks(lookup)).toBe(9)
     })
   })
 

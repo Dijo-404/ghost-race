@@ -86,13 +86,14 @@ const SWAP_NOTES: Record<Exclude<SwapNote, null>, string> = {
   address_missing: 'The ghost name has no address on ENS.',
 }
 
-function reasonOf(r: RuleResult, state: RowState, note: SwapNote): string {
-  if (state === 'waiting' && r.rule === 'swap_matches_plan') return SWAP_NOTES[note ?? 'rpc_error']
+function reasonOf(r: RuleResult, state: RowState, check: Check): string {
+  if (state === 'waiting' && r.rule === 'swap_matches_plan') return SWAP_NOTES[check.swapNote ?? 'rpc_error']
   if (state === 'waiting') return WAITING_REASONS[r.reason] ?? plainReason(r)
   if (r.rule === 'swap_matches_plan' && typeof r.evidence.slippageBps === 'number') {
     const observed = (r.evidence.observed as SwapObservation).sizeUsd
     return `Swap received ${observed} USDC for a planned ${r.evidence.sizeUsd} USDC: ${r.evidence.slippageBps} bps off, cap ${r.evidence.maxSlipBps} bps.`
   }
+  if (r.rule === 'swap_matches_plan' && r.reason === 'swap_not_found' && check.swapMined) return 'The swap was mined and reverted on Sepolia.'
   if (r.ok && r.rule === 'swap_matches_plan' && r.reason === 'swap_skipped') {
     const error = r.evidence.swapError
     return typeof error === 'string' ? `Swap skipped: ${error}` : 'Swap skipped.'
@@ -131,7 +132,7 @@ export function buildRows(input: VerifyInput, check: Check, now: number): Row[] 
         rule: r.rule,
         title: TITLES[r.rule],
         state,
-        reason: reasonOf(r, state, check.swapNote),
+        reason: reasonOf(r, state, check),
         evidence: r.evidence,
         link: linkOf(r, input),
       }
