@@ -46,7 +46,7 @@ export function RevealCard({ round, accountId, nowMs }: Props) {
   const labels = [moveEvidence(round), swapEvidence(round)].filter((e): e is Evidence => e !== null)
 
   return (
-    <article className="grid gap-6 lg:grid-cols-12">
+    <article className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       <Card variant="panel" className="flex flex-col gap-6 lg:col-span-7">
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap gap-2">
@@ -70,7 +70,7 @@ export function RevealCard({ round, accountId, nowMs }: Props) {
               { label: 'P(up)', value: String(round.reveal.plan.pUp) },
               { label: 'Size USD', value: String(round.reveal.plan.sizeUsd) },
               { label: 'Max slippage', value: `${round.reveal.plan.maxSlipBps} bps` },
-              { label: 'Salt', value: round.reveal.salt },
+              { label: 'Salt', value: <span className="break-all whitespace-normal">{round.reveal.salt}</span> },
             ]}
           />
         )}

@@ -60,6 +60,15 @@ describe('GhostProfile', () => {
     expect(html).not.toContain('Brier score')
   })
 
+  it('shows No data yet for fortune hit when no fortune rounds were scored', () => {
+    const html = renderToString(
+      <GhostProfile name="" identity={ENV} stats={apiStats({ w: 2, l: 2, t: 1, n: 5, brier: 0.234, fortuneHit: '0/0', updated: null })} />,
+    )
+
+    expect(html).not.toContain('0/0')
+    expect(html).toContain('No data yet')
+  })
+
   it('shows the W/L/T record when n > 0 and the API sends updated null', () => {
     const html = renderToString(
       <GhostProfile name="" identity={ENV} stats={apiStats({ w: 2, l: 2, t: 1, n: 5, brier: 0.234, fortuneHit: '7/11', updated: null })} />,
@@ -90,7 +99,7 @@ describe('GhostProfile', () => {
     const html = renderToString(<GhostProfile name="ghost.example.eth" identity={ENS} stats={mockGhostStats()} />)
 
     expect(html).toContain('n = 4 rounds')
-    expect(html).toContain('API differs; updated 2026-12-05T10:45:00Z')
+    expect(html).toContain('The ENS record differs from the API stats; API updated 2026-12-05T10:45:00Z')
     expect(html).not.toContain('Showing API stats')
   })
 

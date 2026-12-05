@@ -66,7 +66,7 @@ export function GhostProfile({ name, identity, stats }: Props) {
       {!ensRecord && stats && <p className="text-sm text-muted">Showing API stats; ENS record not available.</p>}
       {identity.source === 'env' && identity.error && <p className="text-sm text-muted">{identity.error}</p>}
       {ensRecord && stats && !sameRecord(ensRecord, stats.record) && (
-        <p className="text-sm text-muted">{`API differs; updated ${stats.record.updated}`}</p>
+        <p className="text-sm text-muted">{`The ENS record differs from the API stats; API updated ${stats.record.updated}`}</p>
       )}
 
       {!record && !stats && <p className="text-soft">The API did not answer. Try again in a few seconds.</p>}
@@ -89,7 +89,7 @@ export function GhostProfile({ name, identity, stats }: Props) {
             <Card>
               <Stat
                 label="Fortune hit"
-                value={fortune ? `${fortune.hit}/${fortune.n}` : null}
+                value={fortune && fortune.n > 0 ? `${fortune.hit}/${fortune.n}` : null}
                 note={`n = ${fortune?.n ?? 0} rounds`}
               />
             </Card>
