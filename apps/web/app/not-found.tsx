@@ -24,7 +24,7 @@ export default function NotFound() {
             <Button href="/" variant="secondary" size="md">
               Back to home
             </Button>
-            <Button href="/app" variant="primary" size="md">
+            <Button href="/app" variant="inverse" size="md">
               Launch app
             </Button>
           </div>
