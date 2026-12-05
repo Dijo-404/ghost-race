@@ -44,11 +44,12 @@ const switchButton = () => host.querySelector('button[role="switch"]') as HTMLBu
 const realTimeout = globalThis.setTimeout
 const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
 // The WebCrypto digest in checkRound settles on the real event loop, so wait for it in real time.
-async function waitForRun() {
-  for (let i = 0; i < 5000 && !host.querySelector('section'); i++) {
+async function until(cond: () => boolean) {
+  for (let i = 0; i < 5000 && !cond(); i++) {
     await act(() => new Promise<void>((done) => realTimeout(done, 1)))
   }
 }
+const waitForRun = () => until(() => !!host.querySelector('h2'))
 async function settle() {
   await waitForRun()
   for (let i = 0; i < 6; i++) await advance(STEP)
@@ -168,8 +169,30 @@ describe('VerifyPanel', () => {
     const nextId = 'r-2026-12-05T11:00Z'
     vi.mocked(loadRound).mockResolvedValue({ ...round, input: { ...round.input, id: nextId as Round['input']['id'], ghost: 'other.example.eth' } })
     await act(async () => root.render(<VerifyPanel id={nextId} />))
-    await settle()
+    await advance(STEP * 6)
     expect(swapOf.mock.calls.length).toBe(before)
+  })
+
+  it('shows no verdict of the previous run, or its tamper state, while the tamper check is in flight', async () => {
+    const RECHECK = 15_000
+    let calls = 0
+    const lookup = vi.fn(async () => {
+      calls++
+      // Call 2 is a re-check and call 3 the tamper check; neither settles, so the panel stays in flight.
+      if (calls >= 2) return new Promise<never>(() => {})
+      return { observation: { hash: SWAP_TX, found: false, direction: null, sizeUsd: null }, mined: false }
+    })
+    vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+    await render(swapRound())
+    await settle()
+    await advance(RECHECK)
+    expect(calls).toBe(2)
+
+    await act(async () => switchButton()!.click())
+    expect(calls).toBe(3)
+    expect(host.querySelector('h2')).toBeNull()
+    expect(host.textContent).not.toContain('Tampered copy')
+    expect(host.textContent).not.toContain('Verified: all checks pass')
   })
 
   describe('swap not found yet', () => {
@@ -278,6 +301,68 @@ describe('VerifyPanel', () => {
       }
       await advance(RECHECK * 5)
       expect(checks(lookup)).toBe(9)
+    })
+
+    it('retries a failed ENS lookup on each re-check', async () => {
+      const lookup = swapOf(() => true)
+      vi.mocked(swapLookup)
+        .mockResolvedValueOnce({ swapOf: null, missing: 'rpc_error' })
+        .mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      expect(swapLookup).toHaveBeenCalledTimes(1)
+      expect(host.textContent).toContain('Could not reach the Sepolia RPC.')
+
+      await advance(RECHECK)
+      expect(swapLookup).toHaveBeenCalledTimes(2)
+      await until(() => !host.textContent.includes('Could not reach the Sepolia RPC.'))
+      expect(host.textContent).not.toContain('Could not reach the Sepolia RPC.')
+      expect(checks(lookup)).toBe(1)
+    })
+
+    it('gives up a failing ENS lookup after the same 8 re-checks', async () => {
+      for (let i = 0; i < 9; i++) vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: null, missing: 'rpc_error' })
+      await render(swapRound())
+      await settle()
+      // One act per tick: React applies each tick's state change before the next one fires.
+      for (let i = 0; i < 20; i++) await advance(RECHECK)
+      expect(swapLookup).toHaveBeenCalledTimes(9)
+    })
+
+    it('retries a swap read that fails on the first check', async () => {
+      let n = 0
+      const lookup = vi.fn(async () => {
+        n++
+        if (n === 1) throw new Error('timeout')
+        return { observation: { hash: SWAP_TX, found: true, direction: 'UP' as const, sizeUsd: 5 }, mined: true }
+      })
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      expect(host.textContent).toContain('Could not reach the Sepolia RPC.')
+
+      await advance(RECHECK)
+      expect(checks(lookup)).toBe(2)
+      await until(() => !host.textContent.includes('Could not reach the Sepolia RPC.'))
+      expect(host.textContent).not.toContain('Could not reach the Sepolia RPC.')
+    })
+
+    it('keeps the 8-check budget across tamper toggles', async () => {
+      const lookup = swapOf(() => false)
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      for (let i = 0; i < 3; i++) await advance(RECHECK)
+      expect(checks(lookup)).toBe(4)
+
+      for (let i = 0; i < 2; i++) {
+        await act(async () => switchButton()!.click())
+        await settle()
+      }
+      expect(checks(lookup)).toBe(6)
+
+      for (let i = 0; i < 20; i++) await advance(RECHECK)
+      expect(checks(lookup)).toBe(11)
     })
   })
 

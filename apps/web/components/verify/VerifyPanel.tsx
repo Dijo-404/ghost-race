@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '../ui/Button'
 import { checkRound, type Check } from './check'
 import { loadRound, type Round } from './input'
@@ -108,14 +108,16 @@ export function VerifyPanel({ id }: { id: string }) {
   const [swap, setSwap] = useState<{ round: Round; lookup: SwapLookup } | null>(null)
   const [run, setRun] = useState<Run | null>(null)
   const [attempt, setAttempt] = useState(0)
+  const [lookupTry, setLookupTry] = useState(0)
   const [now, setNow] = useState(() => Date.now())
+  const budget = useRef(SWAP_RECHECKS)
   const rule6 = run?.check.report.rules.find((r) => r.rule === 'swap_matches_plan')
-  // A mined receipt, reverted or not, is final; a transient RPC error keeps polling within the same budget.
+  // A mined receipt, reverted or not, is final; a transient RPC error or a failed ENS lookup keeps polling within the same budget.
   const swapPending =
     !!run &&
-    !!swap?.lookup.swapOf &&
-    ((rule6?.reason === 'swap_not_found' && !run.check.swapMined) ||
+    ((!!swap?.lookup.swapOf && rule6?.reason === 'swap_not_found' && !run.check.swapMined) ||
       (rule6?.reason === 'swap_missing' && run.check.swapNote === 'rpc_error'))
+  const lookupFailed = swap?.lookup.missing === 'rpc_error'
 
   useEffect(() => {
     let alive = true
@@ -134,7 +136,7 @@ export function VerifyPanel({ id }: { id: string }) {
     return () => {
       alive = false
     }
-  }, [round])
+  }, [round, lookupTry])
 
   useEffect(() => {
     // The swap belongs to the round it was looked up for, so the first render after a round change never checks with the old one.
@@ -153,15 +155,21 @@ export function VerifyPanel({ id }: { id: string }) {
     }
   }, [round, swap, tamper, attempt])
 
+  // The budget belongs to the round: a tamper toggle or a lookup retry never refills it.
   useEffect(() => {
-    if (!swapPending) return
-    let left = SWAP_RECHECKS
+    budget.current = SWAP_RECHECKS
+  }, [round])
+
+  useEffect(() => {
+    if (!swapPending || budget.current === 0) return
     const t = setInterval(() => {
+      budget.current--
       setAttempt((a) => a + 1)
-      if (--left === 0) clearInterval(t)
+      if (lookupFailed) setLookupTry((a) => a + 1)
+      if (budget.current === 0) clearInterval(t)
     }, SWAP_RECHECK_MS)
     return () => clearInterval(t)
-  }, [swapPending])
+  }, [swapPending, lookupFailed])
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), TICK_MS)
@@ -175,10 +183,16 @@ export function VerifyPanel({ id }: { id: string }) {
   if (loadError) return <p className="text-sm text-muted">{loadError}</p>
   if (!round) return <p className="text-sm text-muted">Waiting for Mirror Node.</p>
   if (!run) return <p className="text-sm text-muted">Checking the round.</p>
+  // A run from before a round or tamper change is never shown under the new state.
+  const shown = run.round === round && run.tamper === tamper ? run : null
 
   return (
     <section className="flex flex-col gap-6">
-      <Checks key={run.key} rows={buildRows(round.input, run.check, now)} tamper={tamper} />
+      {shown ? (
+        <Checks key={shown.key} rows={buildRows(shown.round.input, shown.check, now)} tamper={shown.tamper} />
+      ) : (
+        <p className="text-sm text-muted">Checking the round.</p>
+      )}
       {round.unparsed.length > 0 && (
         <div className="text-sm text-muted">
           <p>
