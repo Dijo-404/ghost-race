@@ -50,7 +50,7 @@ flowchart LR
     end
 
     UNI["Uniswap Trading API"]
-    ENS["ENSv2 on Sepolia<br/>moth.parent.eth"]
+    ENS["ENSv2 on Sepolia<br/>ghost name under the parent"]
     BLK["Blocky402<br/>x402 facilitator"]
 
     WEB -->|"pick and fortune calls with x402 payment"| API
