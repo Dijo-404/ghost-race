@@ -6,6 +6,7 @@ import type { ReactNode } from 'react'
 import { Container } from '@/components/ui/Container'
 import { UtcClock } from '@/components/ui/UtcClock'
 import { RoundStatusPill } from './RoundStatusPill'
+import { TabBar } from './TabBar'
 import { WalletChip } from './WalletChip'
 import { Wordmark } from './Wordmark'
 import { APP_LINKS, isActive } from './nav'
@@ -46,37 +47,18 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
             <div className="ml-auto flex min-w-0 items-center gap-2 md:gap-4">
               <RoundStatusPill />
-              <UtcClock className="hidden md:inline" />
+              <UtcClock className="hidden md:inline-flex md:min-h-11 md:items-center" />
               <WalletChip />
             </div>
           </div>
         </header>
 
-        <main id="main" className="pb-24 pt-8 lg:pb-16">
+        <main id="main" className="scroll-mt-16 pb-24 pt-8 lg:pb-16">
           <Container>{children}</Container>
         </main>
       </div>
 
-      <nav aria-label="App" className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-ink/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden">
-        <ul className="flex">
-          {APP_LINKS.map((link) => {
-            const active = isActive(pathname, link.href)
-            return (
-              <li key={link.href} className="min-w-0 flex-1">
-                <Link
-                  href={link.href}
-                  aria-current={active ? 'page' : undefined}
-                  className={`flex min-h-14 items-center justify-center text-[10px] min-[360px]:text-[11px] ${
-                    active ? 'font-medium text-paper' : 'text-muted'
-                  }`}
-                >
-                  {link.short}
-                </Link>
-              </li>
-            )
-          })}
-        </ul>
-      </nav>
+      <TabBar />
     </div>
   )
 }

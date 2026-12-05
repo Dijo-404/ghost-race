@@ -43,7 +43,7 @@ This is the plan for the website. It replaces the phone-only layout with a respo
 ## Layout shells
 
 - **Marketing shell** (`/`, `/connect`): sticky top bar, 64 px, hairline bottom border, with the wordmark, text links (How it works, Ghost, Ledger, Docs), a thin divider, **Sign in** as a text link and **Launch app** as the near-white pill. Footer with the same links, the live IDs and the testnet notice.
-- **App shell** (`/app`, `/live`, `/picks`, `/fortune`, `/ghost`, `/ledger`, `/verify`, `/replay`, `/reveal`, `/onboarding`): at 1024 px and wider a fixed left sidebar (Overview, Live, Fortune, My picks, Ghost, Ledger, Setup) and a top bar with the round status pill and the wallet chip. Below 1024 px a top bar and the existing bottom tab bar.
+- **App shell** (`/app`, `/live`, `/picks`, `/fortune`, `/ghost`, `/ledger`, `/verify`, `/replay`, `/reveal`, `/onboarding`): at 1024 px and wider a fixed left sidebar (Overview, Live, Fortune, My picks, Ghost, Ledger, Setup) and a top bar with the round status pill and the wallet chip. Below 1024 px a top bar and a bottom tab bar with five items (Overview, Live, Fortune, My picks, More); More opens a sheet with Ghost, Ledger, Verify and Setup.
 - Content width: pages sit in a container of at most 1280 px. Cards are 3-up at 1280, 2-up at 1024 and 1-up on a phone.
 
 ## Design rules

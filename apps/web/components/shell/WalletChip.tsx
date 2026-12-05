@@ -68,7 +68,7 @@ export function WalletChip() {
         aria-expanded={open}
         aria-controls="account-menu"
         onClick={() => setOpen((o) => !o)}
-        className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-edge-strong bg-surface-2 px-3 font-mono text-xs text-soft hover:bg-surface-3 md:min-h-10"
+        className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-edge-strong bg-surface-2 px-3 font-mono text-xs text-soft hover:bg-surface-3"
       >
         <span aria-hidden="true" className="size-1.5 rounded-full bg-win" />
         <span className="tnum">{account}</span>

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SiteNav } from './SiteNav'
 
 let host: HTMLDivElement
@@ -43,6 +43,32 @@ describe('SiteNav mobile menu', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
     await flush()
+    expect(host.querySelector('#site-menu')).toBeNull()
+    expect(document.body.style.overflow).toBe('')
+  })
+})
+
+describe('SiteNav resize', () => {
+  it('closes the phone panel and releases the body scroll lock when the viewport reaches tablet width', () => {
+    let wide: (() => void) | null = null
+    let matches = false
+    window.matchMedia = vi.fn(() => ({
+      get matches() {
+        return matches
+      },
+      addEventListener: (_: string, fn: () => void) => {
+        wide = fn
+      },
+      removeEventListener: () => {
+        wide = null
+      },
+    })) as unknown as typeof window.matchMedia
+    act(() => root.render(<SiteNav />))
+    const toggle = host.querySelector('button[aria-controls="site-menu"]') as HTMLButtonElement
+    act(() => toggle.click())
+    expect(document.body.style.overflow).toBe('hidden')
+    matches = true
+    act(() => wide?.())
     expect(host.querySelector('#site-menu')).toBeNull()
     expect(document.body.style.overflow).toBe('')
   })

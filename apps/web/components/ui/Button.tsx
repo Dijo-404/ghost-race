@@ -25,7 +25,7 @@ const BASE =
   'inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm font-medium transition-colors disabled:pointer-events-none disabled:opacity-50'
 
 const SIZE: Record<ButtonSize, string> = {
-  md: 'min-h-11 px-4 md:min-h-10',
+  md: 'min-h-11 px-4',
   lg: 'min-h-11 px-5 md:min-h-12 md:text-[15px]',
 }
 

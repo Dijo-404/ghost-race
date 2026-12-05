@@ -6,7 +6,7 @@ export default function MarketingLayout({ children }: Readonly<{ children: React
   return (
     <div className="flex min-h-dvh flex-col bg-ink">
       <SiteNav />
-      <main id="main" className="flex flex-1 flex-col">
+      <main id="main" className="flex flex-1 scroll-mt-16 flex-col">
         {children}
       </main>
       <SiteFooter />

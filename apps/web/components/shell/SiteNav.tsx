@@ -8,7 +8,7 @@ import { siteLinks } from '@/lib/site'
 import { MARKETING_LINKS } from './nav'
 import { Wordmark } from './Wordmark'
 
-const LINK = 'rounded-sm text-soft transition-colors hover:text-paper'
+const LINK = 'inline-flex min-h-11 items-center rounded-sm text-soft transition-colors hover:text-paper'
 
 export function SiteNav() {
   const [open, setOpen] = useState(false)
@@ -20,9 +20,15 @@ export function SiteNav() {
     }
     const previous = document.body.style.overflow
     document.body.style.overflow = 'hidden'
+    const wide = window.matchMedia('(min-width: 768px)')
+    const closeWhenWide = () => {
+      if (wide.matches) setOpen(false)
+    }
+    wide.addEventListener('change', closeWhenWide)
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('keydown', onKey)
+      wide.removeEventListener('change', closeWhenWide)
       document.body.style.overflow = previous
     }
   }, [open])
@@ -49,7 +55,7 @@ export function SiteNav() {
         </nav>
         <div className="hidden items-center gap-4 md:flex">
           <span aria-hidden="true" className="h-5 w-px bg-line" />
-          <Link href="/connect" className="rounded-sm text-[13px] text-soft transition-colors hover:text-paper">
+          <Link href="/connect" className="inline-flex min-h-11 items-center rounded-sm text-[13px] text-soft transition-colors hover:text-paper">
             Sign in
           </Link>
           <Button href="/app" variant="inverse" size="md">
@@ -74,7 +80,7 @@ export function SiteNav() {
         </button>
       </Container>
       {open ? (
-        <div id="site-menu" className="border-t border-edge bg-ink md:hidden">
+        <div id="site-menu" className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-edge bg-ink md:hidden">
           <Container className="flex flex-col py-4">
             <nav aria-label="Mobile">
               <ul className="flex flex-col">
