@@ -133,6 +133,7 @@ describe('PicksScreen', () => {
     expect(totals?.textContent).toContain('0.5 HBAR')
     expect(totals?.textContent).toContain('1 HBAR')
     expect(totals?.textContent).toContain('n = 2')
+    expect(text(el)).toMatch(/Data as of \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/)
 
     const table = el.querySelector('table')
     expect(table).not.toBeNull()

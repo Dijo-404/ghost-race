@@ -9,13 +9,14 @@ import { subscribeWallet } from '../../lib/wallet'
 import { PickCards } from './PickCards'
 import { PickTable } from './PickTable'
 import { FOCUS } from './PickParts'
+import { utcText } from './format'
 import { Totals } from './Totals'
 
 type View =
   | { status: 'loading' }
   | { status: 'no-wallet' }
   | { status: 'error'; message: string; hint: string }
-  | { status: 'ready'; data: PlayerPicks }
+  | { status: 'ready'; data: PlayerPicks; asOf: string }
 
 const BUTTON = `inline-flex min-h-11 items-center justify-center rounded-lg px-4 text-sm font-medium ${FOCUS}`
 const PRIMARY = `${BUTTON} bg-[#5e6ad2] text-white hover:bg-[#828fff]`
@@ -50,7 +51,10 @@ export function PicksScreen() {
     const settle = (view: View) => {
       if (!stopped) setResult({ key: `${account}#${attempt}`, view })
     }
-    getPlayerPicks(account).then((data) => settle({ status: 'ready', data }), (err: unknown) => settle(failure(err)))
+    getPlayerPicks(account).then(
+      (data) => settle({ status: 'ready', data, asOf: utcText(new Date().toISOString()) }),
+      (err: unknown) => settle(failure(err)),
+    )
     return () => {
       stopped = true
     }
@@ -111,6 +115,9 @@ function Body({ view, onRetry }: { view: View; onRetry: () => void }) {
   return (
     <div className="space-y-6">
       <Totals totals={data.totals} />
+      <p className="text-xs text-muted">
+        Data as of {view.asOf}. Outcomes and refunds are read from the shared cache of the public Hedera topics. n is the number of picks.
+      </p>
       {data.picks.length === 0 ? (
         <div className={PANEL}>
           <h2 className="text-lg font-semibold">No picks yet</h2>
