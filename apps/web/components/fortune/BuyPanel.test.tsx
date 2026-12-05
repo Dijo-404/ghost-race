@@ -47,4 +47,18 @@ describe('BuyPanel', () => {
   it('names the paying account when connected', () => {
     expect(renderToString(<BuyPanel {...base} />)).toContain('0.0.1234')
   })
+
+  it('ties the disabled button to the reason it is disabled', () => {
+    const html = renderToString(<BuyPanel {...base} configured={false} />)
+    expect(html).toContain('aria-describedby="buy-reason"')
+    expect(html).toContain('id="buy-reason"')
+  })
+
+  it('says the server pays, not the wallet, in server payer mode', () => {
+    const html = renderToString(<BuyPanel {...base} serverPayer />)
+    expect(html).toContain('by the server payer')
+    expect(html).not.toContain('from your wallet')
+    expect(html).not.toContain('HashPack asks you to approve')
+    expect(html).not.toContain('disabled=""')
+  })
 })

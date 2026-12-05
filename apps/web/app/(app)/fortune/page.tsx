@@ -6,7 +6,7 @@ import { buyFortune } from '@/components/fortune/buy'
 import { BuyPanel } from '@/components/fortune/BuyPanel'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { env } from '@/lib/env'
-import { payFortune, type PayStep } from '@/lib/pay'
+import { payFortune, SERVER_PAYER_FALLBACK, type PayStep } from '@/lib/pay'
 import { subscribeWallet } from '@/lib/wallet'
 
 const STAGES = [
@@ -53,7 +53,8 @@ export default function FortunePage() {
             error={error}
             onBuy={buy}
             account={account}
-            configured={Boolean(env.walletConnectProjectId)}
+            configured={SERVER_PAYER_FALLBACK || Boolean(env.walletConnectProjectId)}
+            serverPayer={SERVER_PAYER_FALLBACK}
           />
         </div>
         <section aria-labelledby="stages" className="lg:col-span-7">

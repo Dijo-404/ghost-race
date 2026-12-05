@@ -72,7 +72,7 @@ export function FortuneCard({ fortune, stage, nowMs }: Props) {
             <Card variant="panel" className="space-y-3 text-sm">
               <p className="text-lg text-paper">{shown.plan.text}</p>
               <p className="text-muted">
-                {shown.plan.asset}/USD closed at {outcome.price}. The threshold was {shown.plan.threshold}.
+                {shown.plan.asset}/USD closed at {outcome.price}, quoted in USDC. The threshold was {shown.plan.threshold}.
               </p>
             </Card>
           )}
