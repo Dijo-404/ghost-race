@@ -166,7 +166,7 @@ export function VerifyPanel({ id }: { id: string }) {
           role="switch"
           aria-checked={tamper}
           onClick={toggleTamper}
-          className="self-start rounded-md border border-line px-3 py-2 text-sm text-paper"
+          className="min-h-11 self-start rounded-md border border-line px-4 text-sm text-paper"
         >
           Tamper test: {tamper ? 'on' : 'off'}
         </button>
