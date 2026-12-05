@@ -86,6 +86,7 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
                   className="ml-6 mt-2 inline-flex min-h-11 items-center text-xs text-ghost underline underline-offset-4 md:min-h-0"
                 >
                   Open source
+                  <span className="sr-only"> (opens in a new tab)</span>
                 </a>
               )}
               {expanded && state !== 'pending' && (
@@ -201,8 +202,9 @@ export function VerifyPanel({ id }: { id: string }) {
           <ul className="ml-4 list-disc">
             {round.unparsed.map((u) => (
               <li key={`${u.ref.topicId}-${u.ref.sequence}`}>
-                <a href={u.ref.url} target="_blank" rel="noopener noreferrer" className="text-primary-hover underline underline-offset-4">
+                <a href={u.ref.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0">
                   {u.ref.topicId} #{u.ref.sequence}
+                  <span className="sr-only"> (opens in a new tab)</span>
                 </a>{' '}
                 {u.reason}
               </li>

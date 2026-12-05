@@ -24,8 +24,9 @@ export function SealedCard({ deadline, commit }: Props) {
           </dd>
         </dl>
         {commitUrl && (
-          <a className="text-sm text-ghost underline" href={commitUrl} target="_blank" rel="noreferrer">
+          <a className="inline-flex min-h-11 items-center text-sm text-ghost underline md:min-h-0" href={commitUrl} target="_blank" rel="noreferrer">
             Commit on HCS
+            <span className="sr-only"> (opens in a new tab)</span>
           </a>
         )}
         <CopyLink />

@@ -33,8 +33,9 @@ export function RevealedCard({ fortune }: Props) {
           </div>
         )}
         {revealUrl && (
-          <a className="text-sm text-ghost underline" href={revealUrl} target="_blank" rel="noreferrer">
+          <a className="inline-flex min-h-11 items-center text-sm text-ghost underline md:min-h-0" href={revealUrl} target="_blank" rel="noreferrer">
             Reveal on HCS
+            <span className="sr-only"> (opens in a new tab)</span>
           </a>
         )}
         <CopyLink />

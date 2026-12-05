@@ -40,6 +40,20 @@ describe('GhostProfile', () => {
     expect(html).toContain('n = 5 rounds')
   })
 
+  it('marks every external link as opening in a new tab', () => {
+    const html = renderToString(
+      <GhostProfile name="ghost.example.eth" identity={{ ...ENS, accountId: '0.0.99999', topics: { commits: '0.0.1', rounds: '0.0.2', ledger: '0.0.3' } }} stats={mockGhostStats()} />,
+    )
+    const external = html.split('<a ').slice(1).filter((chunk) => chunk.includes('target="_blank"'))
+
+    expect(external.length).toBeGreaterThanOrEqual(5)
+    for (const chunk of external) {
+      expect(chunk).toContain('rel="noopener noreferrer"')
+      expect(chunk.slice(0, chunk.indexOf('</a>'))).toContain('(opens in a new tab)')
+      expect(chunk).toContain('min-h-11')
+    }
+  })
+
   it('links the ENS account id in preference to the API ghost account', () => {
     const stats = mockGhostStats()
     const html = renderToString(

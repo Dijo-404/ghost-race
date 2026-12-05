@@ -83,6 +83,7 @@ describe('/replay/[id] page', () => {
     render()
     await act(() => new Promise<void>((done) => setTimeout(done, 5)))
     expect(host.textContent).toContain('Loading the round from the Mirror Node')
+    expect(host.querySelector('h1')?.textContent).toBe('Round replay')
   })
 
   it('says the round has no result yet when no result message is on HCS', async () => {
@@ -90,7 +91,7 @@ describe('/replay/[id] page', () => {
     render()
     await waitFor(() => host.textContent?.includes('no result on HCS') === true)
     expect(host.textContent).toContain('This round has no result on HCS yet.')
-    expect(host.textContent).not.toContain('Round replay')
+    expect(host.textContent).toContain('Round replay')
   })
 
   it('shows the Mirror error when the topic is not found', async () => {
@@ -98,6 +99,6 @@ describe('/replay/[id] page', () => {
     render()
     await waitFor(() => host.querySelector('[role="alert"]') !== null)
     expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/topic 0\.0\.100[12] not found/)
-    expect(host.textContent).not.toContain('Round replay')
+    expect(host.textContent).toContain('Round replay')
   })
 })

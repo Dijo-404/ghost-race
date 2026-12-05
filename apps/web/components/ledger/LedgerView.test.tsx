@@ -66,6 +66,31 @@ describe('LedgerView', () => {
     }
   })
 
+  it('opens only external HashScan links in a new tab and keeps round links in the app', () => {
+    const ledger = copy()
+    const entry = firstEntry(ledger)
+    entry.ref = 'r-2026-12-05T10:05Z'
+    const html = render(ledger)
+
+    expect(html).toContain('href="/reveal/r-2026-12-05T10:05Z"')
+    expect(html).not.toMatch(/href="\/[^"]*"[^>]*target=/)
+    expect(html).toContain(`href="${entry.url}" target="_blank" rel="noopener noreferrer"`)
+    expect(html).toContain('<span class="sr-only"> (opens in a new tab)</span>')
+  })
+
+  it('renders one stacked card per entry for phones, next to the table from md up', () => {
+    const ledger = copy()
+    const html = render(ledger)
+    const cards = html.split('<li class="rounded-xl').slice(1)
+
+    expect(html).toContain('aria-label="Ledger entries" class="flex flex-col gap-3 md:hidden"')
+    expect(html).toContain('class="hidden md:block"')
+    expect(cards).toHaveLength(ledger.entries.length)
+    for (const entry of ledger.entries) {
+      expect(cards.some((card) => card.includes(`href="${entry.url}"`) && card.includes(entry.counterparty))).toBe(true)
+    }
+  })
+
   it('does not link a HashScan url that is not https', () => {
     const ledger = copy()
     firstEntry(ledger).url = 'javascript:alert(1)'

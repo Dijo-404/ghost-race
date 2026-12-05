@@ -17,6 +17,8 @@ type Props = {
   nowMs: number | null
 }
 
+const EXTERNAL = 'inline-flex min-h-11 items-center text-ghost underline md:min-h-0'
+
 const EVIDENCE_TONE: Record<Evidence, Tone> = {
   verified: 'success',
   'not-measured': 'neutral',
@@ -70,7 +72,7 @@ export function RevealCard({ round, accountId, nowMs }: Props) {
               { label: 'P(up)', value: String(round.reveal.plan.pUp) },
               { label: 'Size USD', value: String(round.reveal.plan.sizeUsd) },
               { label: 'Max slippage', value: `${round.reveal.plan.maxSlipBps} bps` },
-              { label: 'Salt', value: <span className="break-all whitespace-normal">{round.reveal.salt}</span> },
+              { label: 'Salt', value: round.reveal.salt },
             ]}
           />
         )}
@@ -87,8 +89,9 @@ export function RevealCard({ round, accountId, nowMs }: Props) {
           <Card variant="flat" className="flex flex-col gap-2 text-sm">
             <p className="text-paper">Refunded</p>
             {refundHref && (
-              <a className="text-ghost underline" href={refundHref} target="_blank" rel="noreferrer">
+              <a className={EXTERNAL} href={refundHref} target="_blank" rel="noreferrer">
                 View on HashScan
+                <span className="sr-only"> (opens in a new tab)</span>
               </a>
             )}
           </Card>
@@ -126,8 +129,9 @@ function SwapLine({ swap }: { swap: Round['swap'] }) {
         {href && (
           <>
             {' · '}
-            <a className="text-ghost underline" href={href} target="_blank" rel="noreferrer">
+            <a className={EXTERNAL} href={href} target="_blank" rel="noreferrer">
               View on Sepolia
+              <span className="sr-only"> (opens in a new tab)</span>
             </a>
           </>
         )}

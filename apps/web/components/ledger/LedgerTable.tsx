@@ -71,6 +71,51 @@ export function filterEntries(entries: LedgerEntry[], kind: Kind, account: Accou
   )
 }
 
+const LINK = 'inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0'
+
+function RefLink({ target }: { target: string }) {
+  const href = refHref(target)
+  if (!href) return <span className="text-muted">{target}</span>
+  return <a className={LINK} href={href}>{target}</a>
+}
+
+function HashscanLink({ url }: { url: string }) {
+  const href = hashscanHref(url)
+  if (!href) return null
+  return (
+    <a className={LINK} href={href} target="_blank" rel="noopener noreferrer">
+      HashScan
+      <span className="sr-only"> (opens in a new tab)</span>
+    </a>
+  )
+}
+
+function EntryCard({ entry }: { entry: LedgerEntry }) {
+  const when = consensusToDate(entry.consensusTimestamp)
+  return (
+    <li className={`rounded-xl border border-edge bg-surface-1 p-4 ${entry.isTeam ? 'opacity-50' : ''}`}>
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-sm text-paper">
+          {entry.kind} · {entry.source}
+          {entry.isTeam && <Badge className="ml-2">Team, excluded</Badge>}
+        </p>
+        <p className="whitespace-nowrap text-right font-mono text-sm text-paper">{amountText(entry)}</p>
+      </div>
+      <time dateTime={when.toISOString()} className="mt-1 block font-mono text-xs text-muted">
+        {when.toISOString().slice(0, 16).replace('T', ' ')}
+      </time>
+      <p className="mt-3 break-all font-mono text-xs text-soft">
+        {entry.counterparty}
+        {entry.kind === 'cost' && entry.payee && <span className="block text-muted">Paid to {entry.payee}</span>}
+      </p>
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 font-mono text-xs">
+        <RefLink target={entry.ref} />
+        <HashscanLink url={entry.url} />
+      </div>
+    </li>
+  )
+}
+
 export function LedgerTable({ entries }: { entries: LedgerEntry[] }) {
   const [kind, setKind] = useState<Kind>('all')
   const [account, setAccount] = useState<Account>('all')
@@ -87,62 +132,60 @@ export function LedgerTable({ entries }: { entries: LedgerEntry[] }) {
       {shown.length === 0 ? (
         <p className="text-sm text-muted">No entries match these filters.</p>
       ) : (
-        <Table caption="Ledger entries, each with its HashScan link where one is valid">
-            <thead>
-              <tr>
-                <th scope="col">When (UTC)</th>
-                <th scope="col">Kind and source</th>
-                <th scope="col">Counterparty</th>
-                <th scope="col" className="text-right">Amount</th>
-                <th scope="col">Round or fortune</th>
-                <th scope="col" className="text-right">Chain</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((entry) => {
-                const when = consensusToDate(entry.consensusTimestamp)
-                const ref = refHref(entry.ref)
-                const hashscan = hashscanHref(entry.url)
-                return (
-                  <tr
-                    key={`${entry.sequence}-${entry.tx}`}
-                    className={entry.isTeam ? 'opacity-50' : undefined}
-                  >
-                    <td>
-                      <time dateTime={when.toISOString()} className="whitespace-nowrap font-mono text-xs text-muted">
-                        {when.toISOString().slice(0, 16).replace('T', ' ')}
-                      </time>
-                    </td>
-                    <td>
-                      {entry.kind} · {entry.source}
-                      {entry.isTeam && <Badge className="ml-2">Team, excluded</Badge>}
-                    </td>
-                    <td className="font-mono text-xs">
-                      <div className="max-w-56 break-all">
-                        {entry.counterparty}
-                        {entry.kind === 'cost' && entry.payee && (
-                          <span className="block text-muted">Paid to {entry.payee}</span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="text-right font-mono whitespace-nowrap">{amountText(entry)}</td>
-                    <td className="font-mono text-xs">
-                      {ref ? (
-                        <a className="inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0" href={ref} target="_blank" rel="noopener noreferrer">{entry.ref}</a>
-                      ) : (
-                        <span className="text-muted">{entry.ref}</span>
-                      )}
-                    </td>
-                    <td className="text-right text-xs">
-                      {hashscan && (
-                        <a className="inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0" href={hashscan} target="_blank" rel="noopener noreferrer">HashScan</a>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-        </Table>
+        <>
+          <ul aria-label="Ledger entries" className="flex flex-col gap-3 md:hidden">
+            {shown.map((entry) => (
+              <EntryCard key={`${entry.sequence}-${entry.tx}`} entry={entry} />
+            ))}
+          </ul>
+          <div className="hidden md:block">
+            <Table caption="Ledger entries, each with its HashScan link where one is valid">
+              <thead>
+                <tr>
+                  <th scope="col">When (UTC)</th>
+                  <th scope="col">Kind and source</th>
+                  <th scope="col">Counterparty</th>
+                  <th scope="col" className="text-right">Amount</th>
+                  <th scope="col">Round or fortune</th>
+                  <th scope="col" className="text-right">Chain</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shown.map((entry) => {
+                  const when = consensusToDate(entry.consensusTimestamp)
+                  return (
+                    <tr key={`${entry.sequence}-${entry.tx}`} className={entry.isTeam ? 'opacity-50' : undefined}>
+                      <td>
+                        <time dateTime={when.toISOString()} className="whitespace-nowrap font-mono text-xs text-muted">
+                          {when.toISOString().slice(0, 16).replace('T', ' ')}
+                        </time>
+                      </td>
+                      <td>
+                        {entry.kind} · {entry.source}
+                        {entry.isTeam && <Badge className="ml-2">Team, excluded</Badge>}
+                      </td>
+                      <td className="font-mono text-xs">
+                        <div className="max-w-56 break-all">
+                          {entry.counterparty}
+                          {entry.kind === 'cost' && entry.payee && (
+                            <span className="block text-muted">Paid to {entry.payee}</span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="text-right font-mono whitespace-nowrap">{amountText(entry)}</td>
+                      <td className="font-mono text-xs">
+                        <RefLink target={entry.ref} />
+                      </td>
+                      <td className="text-right text-xs">
+                        <HashscanLink url={entry.url} />
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </Table>
+          </div>
+        </>
       )}
     </div>
   )

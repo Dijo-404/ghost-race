@@ -104,6 +104,14 @@ describe('RevealCard', () => {
 })
 
 describe('RevealCard result layout', () => {
+  it('renders a 64-character salt in full and lets it wrap', () => {
+    const salt = 'cd'.repeat(32)
+    const html = render(round({ reveal: { plan: { dir: 'UP', pUp: 0.5, sizeUsd: 5, maxSlipBps: 50 }, salt, ref: REF } }))
+    expect(html).toContain(salt)
+    expect(html).toMatch(/<dd class="[^"]*break-all[^"]*">[^<]*cdcd/)
+    expect(html).not.toMatch(/<dd class="[^"]*truncate/)
+  })
+
   it('shows the ghost plan and salt once revealed', () => {
     const html = render(round())
     expect(html).toContain('Ghost plan and salt')

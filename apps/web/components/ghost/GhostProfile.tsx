@@ -19,6 +19,7 @@ function sameRecord(a: GhostRecord, b: GhostStats['record']): boolean {
 }
 
 const LINK = 'inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0'
+const NEW_TAB = <span className="sr-only"> (opens in a new tab)</span>
 
 export function GhostProfile({ name, identity, stats }: Props) {
   const ensRecord = identity.source === 'ens' && identity.record && validRecord(identity.record) ? identity.record : null
@@ -38,15 +39,17 @@ export function GhostProfile({ name, identity, stats }: Props) {
         description={
           <span className="flex flex-col gap-2">
             {shownName && (
-              <a className="font-mono text-ghost underline underline-offset-4" href={ensApp(shownName)} target="_blank" rel="noopener noreferrer">
+              <a className="inline-flex min-h-11 items-center font-mono text-ghost underline underline-offset-4 md:min-h-0" href={ensApp(shownName)} target="_blank" rel="noopener noreferrer">
                 {shownName}
+                {NEW_TAB}
               </a>
             )}
             {account && (
               <span>
                 Ghost account{' '}
-                <a className="font-mono text-soft underline underline-offset-4" href={`https://hashscan.io/testnet/account/${account}`} target="_blank" rel="noopener noreferrer">
+                <a className="inline-flex min-h-11 items-center font-mono text-soft underline underline-offset-4 md:min-h-0" href={`https://hashscan.io/testnet/account/${account}`} target="_blank" rel="noopener noreferrer">
                   {account}
+                  {NEW_TAB}
                 </a>
               </span>
             )}
@@ -55,9 +58,9 @@ export function GhostProfile({ name, identity, stats }: Props) {
         actions={
           topics && (
             <ul className="flex flex-col gap-2 font-mono text-xs md:items-end">
-              <li><a className={LINK} href={hashscanTopic(topics.commits)} target="_blank" rel="noopener noreferrer">Commits {topics.commits}</a></li>
-              <li><a className={LINK} href={hashscanTopic(topics.rounds)} target="_blank" rel="noopener noreferrer">Rounds {topics.rounds}</a></li>
-              <li><a className={LINK} href={hashscanTopic(topics.ledger)} target="_blank" rel="noopener noreferrer">Ledger {topics.ledger}</a></li>
+              <li><a className={LINK} href={hashscanTopic(topics.commits)} target="_blank" rel="noopener noreferrer">Commits {topics.commits}{NEW_TAB}</a></li>
+              <li><a className={LINK} href={hashscanTopic(topics.rounds)} target="_blank" rel="noopener noreferrer">Rounds {topics.rounds}{NEW_TAB}</a></li>
+              <li><a className={LINK} href={hashscanTopic(topics.ledger)} target="_blank" rel="noopener noreferrer">Ledger {topics.ledger}{NEW_TAB}</a></li>
             </ul>
           )
         }
