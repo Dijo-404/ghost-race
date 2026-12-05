@@ -364,6 +364,34 @@ describe('VerifyPanel', () => {
       for (let i = 0; i < 20; i++) await advance(RECHECK)
       expect(checks(lookup)).toBe(11)
     })
+
+    it('does not poll again after the 8 re-checks, when tamper toggles flip the swap to pending', async () => {
+      let tampered = false
+      const lookup = vi.fn(async () =>
+        tampered
+          ? { observation: { hash: SWAP_TX, found: false, direction: null, sizeUsd: null }, mined: true }
+          : notFound(),
+      )
+      vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf: lookup, missing: 'rpc_missing' })
+      await render(swapRound())
+      await settle()
+      for (let i = 0; i < 8; i++) await advance(RECHECK)
+      expect(checks(lookup)).toBe(9)
+
+      tampered = true
+      await act(async () => switchButton()!.click())
+      await flush()
+      await settle()
+      expect(checks(lookup)).toBe(10)
+
+      tampered = false
+      await act(async () => switchButton()!.click())
+      await flush()
+      await settle()
+      expect(checks(lookup)).toBe(11)
+      await advance(RECHECK * 3)
+      expect(checks(lookup)).toBe(11)
+    })
   })
 
   it('offers no tamper switch when nothing was revealed', async () => {

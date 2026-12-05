@@ -161,12 +161,12 @@ export function VerifyPanel({ id }: { id: string }) {
   }, [round])
 
   useEffect(() => {
-    if (!swapPending || budget.current === 0) return
+    if (!swapPending || budget.current <= 0) return
     const t = setInterval(() => {
       budget.current--
       setAttempt((a) => a + 1)
       if (lookupFailed) setLookupTry((a) => a + 1)
-      if (budget.current === 0) clearInterval(t)
+      if (budget.current <= 0) clearInterval(t)
     }, SWAP_RECHECK_MS)
     return () => clearInterval(t)
   }, [swapPending, lookupFailed])
