@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError, getCurrentRound, getFortune } from '@/lib/api'
 import type { Fortune } from '@/lib/api.types'
 import { FortuneCard } from '@/components/fortune/FortuneCard'
+import { PageHeader } from '@/components/ui/PageHeader'
 import { cookieStage, pollDelay } from '@/components/fortune/stage'
 import { roundParam } from '@/components/verify/input'
 
@@ -64,10 +65,21 @@ export default function FortuneCookiePage() {
     }
   }, [id])
 
+  if (fortune) {
+    return (
+      <FortuneCard
+        fortune={fortune}
+        stage={cookieStage(fortune.state, fortune.outcome?.hit ?? null, Date.parse(fortune.deadline), nowMs ?? 0)}
+        nowMs={nowMs}
+      />
+    )
+  }
+
   return (
-    <>
-      {error && (
-        <div className="mb-4 space-y-3">
+    <section className="space-y-8">
+      <PageHeader eyebrow="Fortune" title="Fortune cookie" />
+      {error ? (
+        <div className="space-y-3">
           <p role="alert" className="text-sm text-muted">
             {error.message} {error.hint}
           </p>
@@ -77,16 +89,9 @@ export default function FortuneCookiePage() {
             </Link>
           )}
         </div>
-      )}
-      {fortune ? (
-        <FortuneCard
-          fortune={fortune}
-          stage={cookieStage(fortune.state, fortune.outcome?.hit ?? null, Date.parse(fortune.deadline), nowMs ?? 0)}
-          nowMs={nowMs}
-        />
       ) : (
-        !error && <p className="text-sm text-muted">Loading the fortune.</p>
+        <p className="text-sm text-muted">Loading the fortune.</p>
       )}
-    </>
+    </section>
   )
 }
