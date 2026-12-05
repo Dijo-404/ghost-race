@@ -149,6 +149,18 @@ describe('swapLookup', () => {
     expect(client.getTransactionReceipt).toHaveBeenCalledTimes(1)
   })
 
+  it('asks the RPC again for a receipt that is not mined yet, so a later check sees the swap', async () => {
+    const client = {
+      getTransactionReceipt: vi.fn(async () => {
+        throw new TransactionReceiptNotFoundError({ hash: HASH as `0x${string}` })
+      }),
+    }
+    const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
+    expect(client.getTransactionReceipt).toHaveBeenCalledTimes(2)
+  })
+
   it('does not remember a failed receipt read, so a retry asks the RPC again', async () => {
     const client = clientFor(RECEIPT)
     client.getTransactionReceipt.mockRejectedValueOnce(new Error('timeout'))

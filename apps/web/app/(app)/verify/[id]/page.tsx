@@ -10,7 +10,7 @@ export default function VerifyPage() {
   return (
     <div className="flex flex-col gap-8">
       <PageHeader eyebrow="Verify" title="Verify" description={<span className="break-all font-mono text-sm">{roundParam(id)}</span>} />
-      <VerifyPanel id={roundParam(id)} />
+      <VerifyPanel key={id} id={roundParam(id)} />
     </div>
   )
 }

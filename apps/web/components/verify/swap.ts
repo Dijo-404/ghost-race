@@ -87,13 +87,14 @@ export async function swapLookup(
   if (!wallet) return { swapOf: null, missing: 'address_missing' }
   const address = wallet
   const observed = new Map<string, Promise<SwapObservation>>()
-  // Rule 6 re-runs on every tamper toggle; one receipt per hash is enough.
+  // Rule 6 re-runs on every tamper toggle. Only a found swap is kept: a receipt that is not mined yet may be later.
   const swapOf: SwapOf = (hash) => {
     let hit = observed.get(hash)
     if (!hit) {
       hit = buildSwapObservation(hash, address, deps.client)
       observed.set(hash, hit)
-      hit.catch(() => observed.delete(hash))
+      const forget = () => observed.delete(hash)
+      hit.then((obs) => obs.found || forget(), forget)
     }
     return hit
   }

@@ -100,7 +100,7 @@ export function VerifyPanel({ id }: { id: string }) {
   const [round, setRound] = useState<Round | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [tamper, setTamper] = useState(false)
-  const [swap, setSwap] = useState<SwapLookup | null>(null)
+  const [swap, setSwap] = useState<{ round: Round; lookup: SwapLookup } | null>(null)
   const [run, setRun] = useState<{ n: number; check: Check } | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
@@ -117,16 +117,17 @@ export function VerifyPanel({ id }: { id: string }) {
   useEffect(() => {
     if (!round) return
     let alive = true
-    swapLookup(round.input.ghost).then((lookup) => alive && setSwap(lookup))
+    swapLookup(round.input.ghost).then((lookup) => alive && setSwap({ round, lookup }))
     return () => {
       alive = false
     }
   }, [round])
 
   useEffect(() => {
-    if (!round || !swap) return
+    // The swap belongs to the round it was looked up for, so the first render after a round change never checks with the old one.
+    if (!round || swap?.round !== round) return
     let alive = true
-    checkRound(round.input, { tamper, swapOf: swap.swapOf, missing: swap.missing }).then((check) => {
+    checkRound(round.input, { tamper, swapOf: swap.lookup.swapOf, missing: swap.lookup.missing }).then((check) => {
       if (alive) setRun((prev) => ({ n: (prev?.n ?? 0) + 1, check }))
     })
     return () => {

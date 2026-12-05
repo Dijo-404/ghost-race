@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { REVEAL_GRACE_SECONDS } from '@ghost/protocol/constants'
 import fortuneValid from '@ghost/protocol/fixtures/fortune-valid.json'
 import missingReveal from '@ghost/protocol/fixtures/missing-reveal.json'
+import valid from '@ghost/protocol/fixtures/valid.json'
 import { loadRound, inputOf, type RawFixture, type Round } from './input'
 import { closesAtMs } from './model'
+import { swapLookup } from './swap'
 import { VerifyPanel } from './VerifyPanel'
 
 vi.mock('./input', async (importOriginal) => ({
@@ -135,6 +137,34 @@ describe('VerifyPanel', () => {
     expect(header().className).toContain('text-fail')
     expect(header().className).toContain('border-fail')
     expect(host.textContent).toContain('Tampered copy: salt changed')
+  })
+
+  it('looks up the swap once for the round, not again on each tamper toggle', async () => {
+    await render(roundOf(fortuneValid))
+    await settle()
+    await act(async () => switchButton()!.click())
+    await settle()
+    await act(async () => switchButton()!.click())
+    await settle()
+    expect(swapLookup).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not check a new round with the swap of the round before', async () => {
+    const base = roundOf(valid)
+    const reveal = base.input.reveal!
+    const round: Round = { ...base, input: { ...base.input, reveal: { ...reveal, message: { ...reveal.message, swapTx: '0x' + 'ab'.repeat(32) } } as typeof reveal } }
+    const swapOf = vi.fn(async () => ({ hash: '0x', found: true, direction: 'UP' as const, sizeUsd: 5 }))
+    vi.mocked(swapLookup).mockResolvedValueOnce({ swapOf, missing: 'rpc_missing' }).mockReturnValueOnce(new Promise(() => {}))
+    await render(round)
+    await settle()
+    const before = swapOf.mock.calls.length
+    expect(before).toBeGreaterThan(0)
+
+    const nextId = 'r-2026-12-05T11:00Z'
+    vi.mocked(loadRound).mockResolvedValue({ ...round, input: { ...round.input, id: nextId as Round['input']['id'], ghost: 'other.example.eth' } })
+    await act(async () => root.render(<VerifyPanel id={nextId} />))
+    await settle()
+    expect(swapOf.mock.calls.length).toBe(before)
   })
 
   it('offers no tamper switch when nothing was revealed', async () => {

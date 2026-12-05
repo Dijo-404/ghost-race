@@ -55,8 +55,9 @@ beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   clearMirrorCache()
   route.id = ENCODED
-  window.matchMedia = vi.fn(
-    () => ({ matches: true, media: '', addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn(() => ({ matches: true, media: '', addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList),
   )
   host = document.createElement('div')
   document.body.appendChild(host)
