@@ -86,8 +86,14 @@ describe('fetchTopicMessages', () => {
     expect(messages.map((m) => (m.body as { type: string }).type)).toEqual(['commit', 'reveal'])
     expect(urls).toHaveLength(2)
     expect(urls[0]).toContain('order=asc')
-    expect(urls[0]).toContain('sequencenumber=gt:0')
+    expect(urls[0]).not.toContain('sequencenumber')
     expect(urls[1]).toBe(`${MIRROR}/api/v1/topics/${COMMITS}/messages?order=asc&sequencenumber=gt:1&limit=100`)
+  })
+
+  it('sends sequencenumber only after a positive cursor', async () => {
+    const { fetch, urls } = fakeFetch([{ status: 200, body: load('commits-page-2.json') }])
+    await fetchTopicMessages(MIRROR, COMMITS, { fetch, afterSequence: 1 })
+    expect(urls[0]).toBe(`${MIRROR}/api/v1/topics/${COMMITS}/messages?order=asc&sequencenumber=gt:1&limit=100`)
   })
 
   it('truncates to limit and stops fetching', async () => {

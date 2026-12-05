@@ -91,7 +91,9 @@ class MirrorReader:
 
     def messages(self, topic_id: str, after_seq: int = 0) -> list[TopicMessage]:
         url: str | None = f"{self._base_url}/api/v1/topics/{topic_id}/messages"
-        params: dict[str, str] | None = {"sequencenumber": f"gt:{after_seq}", "order": "asc"}
+        params: dict[str, str] | None = {"order": "asc"}
+        if after_seq > 0:
+            params["sequencenumber"] = f"gt:{after_seq}"
         out: list[TopicMessage] = []
         seen: set[str] = set()
         last_seq = after_seq

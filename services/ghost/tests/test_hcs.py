@@ -112,7 +112,7 @@ def test_mirror_reader_decodes_follows_next_and_skips_non_json() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(str(request.url))
         assert request.url.path == f"/api/v1/topics/{TOPIC}/messages"
-        return httpx.Response(200, json=pages[request.url.params["sequencenumber"]])
+        return httpx.Response(200, json=pages[request.url.params.get("sequencenumber", "gt:0")])
 
     reader = MirrorReader(BASE, http=httpx.Client(transport=httpx.MockTransport(handler)))
     out = reader.messages(TOPIC)
@@ -185,7 +185,7 @@ def test_mirror_reader_rejects_sequence_that_does_not_increase() -> None:
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=pages[request.url.params["sequencenumber"]])
+        return httpx.Response(200, json=pages[request.url.params.get("sequencenumber", "gt:0")])
 
     with pytest.raises(HcsError, match="bad_response"):
         _reader(handler).messages(TOPIC)

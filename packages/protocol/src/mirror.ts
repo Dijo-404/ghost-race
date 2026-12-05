@@ -59,10 +59,12 @@ export async function fetchTopicMessages(
   checkTopic(topicId)
   const fetchFn = opts.fetch ?? fetch
   const afterSequence = opts.afterSequence ?? 0
+  // The Mirror Node answers 400 to sequencenumber=gt:0, so a first read sends no sequencenumber.
   const limit = opts.limit ?? Infinity
   const out: MirrorMessage[] = []
   const seen = new Set<string>()
-  let url: string | null = `${base(mirrorUrl)}/api/v1/topics/${topicId}/messages?order=asc&sequencenumber=gt:${afterSequence}&limit=${PAGE_SIZE}`
+  const after = afterSequence > 0 ? `&sequencenumber=gt:${afterSequence}` : ''
+  let url: string | null = `${base(mirrorUrl)}/api/v1/topics/${topicId}/messages?order=asc${after}&limit=${PAGE_SIZE}`
   while (url !== null && out.length < limit) {
     if (seen.has(url)) throw new MirrorError('bad_response', 'links.next repeats a page')
     seen.add(url)
