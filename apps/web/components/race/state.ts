@@ -227,6 +227,9 @@ export function createPicker(deps: PickDeps) {
       // A settled payment already reported its own failure with paid, so only a refusal before payment gets the calm view.
       if (err instanceof ApiError && err.code === 'ALREADY_PICKED') {
         if (!paid) report(owner, ALREADY_PICKED_VIEW)
+      } else if (err instanceof ApiError && err.code === 'PICK_IN_PROGRESS') {
+        // Not transient: a report for this owner also clears the null-owner sending lock, which a busy notice would leave behind.
+        if (!paid) report(owner, { status: 'failed', message: err.message, hint: err.hint })
       } else if (!failed) report(owner, { status: 'failed', message: 'Could not send your pick.', hint: 'Try again.', paid })
     } finally {
       busy = false

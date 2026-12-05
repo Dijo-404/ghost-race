@@ -40,6 +40,7 @@ const KNOWN_CODES: Record<ErrorCode, true> = {
   INVALID_CHOICE: true,
   INVALID_PLAYER: true,
   ALREADY_PICKED: true,
+  PICK_IN_PROGRESS: true,
   INVALID_HORIZON: true,
   PAYMENT_REPLAYED: true,
   PAYMENT_NOT_SETTLED: true,

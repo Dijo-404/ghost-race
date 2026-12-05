@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CurrentRound, PickResponse, Prices } from '@/lib/api.types'
 import { ApiError } from '@/lib/api'
 import type { Panels } from '@/lib/dashboard'
-import { payEntry } from '@/lib/pay'
+import { payEntry, type PayState } from '@/lib/pay'
 import { MOCK_PLAYER } from '@/components/race/state'
 import { resetBook } from '@/components/race/book'
 
@@ -48,6 +48,8 @@ import AppPage from './page'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const ROUND_ID = 'r-2026-12-05T10:55Z'
+// Matches BUSY_MS in page.tsx.
+const BUSY_MS = 5000
 const A = '0.0.111'
 
 function round(state: CurrentRound['state'] = 'entry'): CurrentRound {
@@ -141,6 +143,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   act(() => root.unmount())
   host.remove()
 })
@@ -502,6 +505,26 @@ describe('pick view after a payment', () => {
     expect(button('DOWN').disabled).toBe(true)
   })
 
+  it('shows the in-progress refusal with its hint, leaves both picks open and writes no lock', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    const message = 'A pick for this account is already being processed.'
+    const hint = 'No payment was taken. Wait a few seconds, then check My picks before trying again.'
+    vi.mocked(payEntry).mockRejectedValue(new ApiError({ status: 409, code: 'PICK_IN_PROGRESS', message, hint, body: null }))
+    await clickUp()
+    expect(host.textContent).toContain(`${message} ${hint}`)
+    expect(host.textContent).not.toContain('You already picked this round')
+    expect(button('UP').disabled).toBe(false)
+    expect(button('DOWN').disabled).toBe(false)
+    expect(JSON.parse(sessionStorage.getItem('ghost-race:picks') ?? '{}')).toEqual({})
+    reload()
+    wallet.session = { accountId: A }
+    await mount()
+    expect(host.textContent).not.toContain(message)
+    expect(button('UP').disabled).toBe(false)
+  })
+
   it('asks for a wallet, not a check, after sign-out with a lock held', async () => {
     flags.walletConnectProjectId = 'wc-test'
     await mount()
@@ -517,7 +540,7 @@ describe('pick view after a payment', () => {
     expect(button('UP').disabled).toBe(true)
   })
 
-  it('shows the busy notice to the tapping account only, and never over the paying account view', async () => {
+  it('shows the busy notice to the tapping account only, and clears it once the paying account finishes', async () => {
     await mount()
     setSession(A)
     await settle()
@@ -537,6 +560,66 @@ describe('pick view after a payment', () => {
     setSession(A)
     await settle()
     expect(host.textContent).toContain('Confirm the payment in HashPack.')
+    expect(host.textContent).not.toContain('A payment is already in progress')
+    setSession('0.0.222')
+    await settle()
+    expect(host.textContent).toContain('A payment is already in progress')
+    await act(async () => finish())
+    await settle()
+    expect(host.textContent).not.toContain('A payment is already in progress')
+    setSession(A)
+    await settle()
+    expect(host.textContent).toContain('Pick received, settling.')
+    expect(host.textContent).not.toContain('A payment is already in progress')
+  })
+
+  it('clears the busy notice after BUSY_MS while the paying account is still in flight', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    let finish: () => void = () => {}
+    vi.mocked(payEntry).mockImplementationOnce(
+      (_r, _b, onState) =>
+        new Promise<PickResponse>((resolve) => {
+          onState?.({ step: 'signing', message: null })
+          finish = () => resolve({} as PickResponse)
+        }),
+    )
+    await clickUp()
+    setSession('0.0.222')
+    await settle()
+    vi.useFakeTimers()
+    await clickUp()
+    expect(host.textContent).toContain('A payment is already in progress')
+    await act(async () => {
+      vi.advanceTimersByTime(BUSY_MS)
+    })
+    expect(host.textContent).not.toContain('A payment is already in progress')
+    vi.useRealTimers()
+    await act(async () => finish())
+    await settle()
+  })
+
+  it('clears the busy notice on the next report from the paying account, before the timer runs out', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    let finish: () => void = () => {}
+    let progress: (s: PayState) => void = () => {}
+    vi.mocked(payEntry).mockImplementationOnce(
+      (_r, _b, onState) =>
+        new Promise<PickResponse>((resolve) => {
+          progress = onState ?? (() => {})
+          onState?.({ step: 'signing', message: null })
+          finish = () => resolve({} as PickResponse)
+        }),
+    )
+    await clickUp()
+    setSession('0.0.222')
+    await settle()
+    await clickUp()
+    expect(host.textContent).toContain('A payment is already in progress')
+    await act(async () => progress({ step: 'settling', message: null }))
     expect(host.textContent).not.toContain('A payment is already in progress')
     await act(async () => finish())
     await settle()

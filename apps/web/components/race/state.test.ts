@@ -7,6 +7,7 @@ import type { PickView } from './RaceHome'
 import {
   createPicker,
   currentOwner,
+  lockedPicks,
   loadRound,
   MOCK_PLAYER,
   noticeOf,
@@ -17,6 +18,7 @@ import {
   recordPick,
   resolvePlayer,
   writeLocks,
+  type PickBook,
 } from './state'
 
 const ROUND_ID = 'r-2026-12-05T10:55Z'
@@ -570,6 +572,35 @@ describe('pick locks', () => {
     const { seen, report } = recorder()
     await choose(round(), 'UP', report)
     expect(seen.at(-1)).toEqual({ status: 'failed', message: 'You already picked this round. Nothing was charged.', locked: true })
+  })
+
+  it('shows the in-progress refusal with the API message and hint, unpaid and unlocked, never as already picked', async () => {
+    const message = 'A pick for this account is already being processed.'
+    const hint = 'No payment was taken. Wait a few seconds, then check My picks before trying again.'
+    const payEntry = vi.fn(async (): Promise<PickResponse> => {
+      throw apiError(409, 'PICK_IN_PROGRESS', message, hint)
+    })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(seen).toEqual([{ status: 'sending' }, { status: 'failed', message, hint }])
+    expect(seen.some((p) => p.locked || p.paid)).toBe(false)
+    expect(seen.some((p) => p.message?.includes('Nothing was charged'))).toBe(false)
+  })
+
+  it('clears the sending lock on the null owner when the in-progress refusal comes back, so the buttons open again', async () => {
+    const message = 'A pick for this account is already being processed.'
+    const hint = 'No payment was taken. Wait a few seconds, then check My picks before trying again.'
+    let book: PickBook = {}
+    const payEntry = vi.fn(async (): Promise<PickResponse> => {
+      throw apiError(409, 'PICK_IN_PROGRESS', message, hint)
+    })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1', book: () => book })
+    await choose(round(), 'UP', (owner, view) => {
+      book = recordPick(book, ROUND_ID, owner, view)
+    })
+    expect(pickView(book, round(), '0.0.1')).toMatchObject({ status: 'failed', message, hint })
+    expect(lockedPicks(book, ROUND_ID)).toEqual({})
   })
 
   it('keeps the paid message for an ALREADY_PICKED after the payment settled', async () => {
