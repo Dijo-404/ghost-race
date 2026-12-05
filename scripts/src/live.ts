@@ -68,6 +68,7 @@ export async function runLive(over: Partial<LiveDeps> = {}): Promise<string> {
     if (id) messages.set(t.name, await fetchTopicMessages(mirror, id, { fetch: deps.fetch }))
   }
   const ghost = val('GHOST_ACCOUNT_ID')
+  const operator = val('OPERATOR_ACCOUNT_ID')
   const ens = val('ENS_NAME')
   const chain = val('SWAP_CHAIN_ID')
   const negative = val('NEGATIVE_TX_HASH')
@@ -82,6 +83,7 @@ export async function runLive(over: Partial<LiveDeps> = {}): Promise<string> {
     lines.push(`| ${t.name} | ${shown(t.envVar, id)} | ${count ?? '-'} | ${link} |`)
   }
   lines.push('', '## Ghost account', '', ghost ? hashscanAccount(network, ghost) : shown('GHOST_ACCOUNT_ID', ghost))
+  lines.push('', '## Operator account', '', operator ? hashscanAccount(network, operator) : shown('OPERATOR_ACCOUNT_ID', operator))
   lines.push('', '## ENS name', '', shown('ENS_NAME', ens))
 
   const rounds = messages.get('rounds')

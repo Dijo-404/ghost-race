@@ -2,19 +2,23 @@
 
 Written by `npm run run -w @ghost/scripts -- live` from Mirror Node and the repo-root `.env`. Do not edit by hand.
 
-Data as of consensus timestamp 1796459758.033660686.
+Data as of consensus timestamp 1796460665.750115443.
 
 ## Hedera topics
 
 | Topic | ID | Messages | HashScan |
 | --- | --- | --- | --- |
-| commits | 0.0.11729595 | 31 | https://hashscan.io/testnet/topic/0.0.11729595 |
-| rounds | 0.0.11729596 | 63 | https://hashscan.io/testnet/topic/0.0.11729596 |
-| ledger | 0.0.11729597 | 72 | https://hashscan.io/testnet/topic/0.0.11729597 |
+| commits | 0.0.11729595 | 37 | https://hashscan.io/testnet/topic/0.0.11729595 |
+| rounds | 0.0.11729596 | 75 | https://hashscan.io/testnet/topic/0.0.11729596 |
+| ledger | 0.0.11729597 | 86 | https://hashscan.io/testnet/topic/0.0.11729597 |
 
 ## Ghost account
 
 https://hashscan.io/testnet/account/0.0.11729591
+
+## Operator account
+
+https://hashscan.io/testnet/account/0.0.11717277
 
 ## ENS name
 
@@ -24,9 +28,9 @@ moth.ghost-run.eth
 
 | Round | Phase | Quote ID | Amount out |
 | --- | --- | --- | --- |
-| f-5b859949 | close | 01a24554-6ce2-8000-a5dc-c73f77dc0100 | 1406719181 |
-| r-2026-12-05T08:30Z | close | 01a24557-a1d0-8000-9a04-c73f77dc0100 | 1405591006 |
-| r-2026-12-05T08:35Z | open | 01a24557-a1d7-8000-ae84-c73f77dc0100 | 1405591006 |
+| r-2026-12-05T08:45Z | open | 01a24560-cc39-8000-8019-c73f77dc0100 | 1410372864 |
+| r-2026-12-05T08:45Z | close | 01a24565-5b65-8000-a4d6-c73f77dc0100 | 1408692785 |
+| r-2026-12-05T08:50Z | open | 01a24565-5cf1-8000-96a1-c73f77dc0100 | 1408948277 |
 
 ## Latest swap transactions
 
