@@ -78,13 +78,13 @@ describe('LedgerView', () => {
     expect(html).toContain('<span class="sr-only"> (opens in a new tab)</span>')
   })
 
-  it('renders one stacked card per entry for phones, next to the table from md up', () => {
+  it('renders one stacked card per entry for phones, next to the table from xl up', () => {
     const ledger = copy()
     const html = render(ledger)
     const cards = html.split('<li class="rounded-xl').slice(1)
 
-    expect(html).toContain('aria-label="Ledger entries" class="flex flex-col gap-3 md:hidden"')
-    expect(html).toContain('class="hidden md:block"')
+    expect(html).toContain('aria-label="Ledger entries" class="flex flex-col gap-3 xl:hidden"')
+    expect(html).toContain('class="hidden xl:block"')
     expect(cards).toHaveLength(ledger.entries.length)
     for (const entry of ledger.entries) {
       expect(cards.some((card) => card.includes(`href="${entry.url}"`) && card.includes(entry.counterparty))).toBe(true)

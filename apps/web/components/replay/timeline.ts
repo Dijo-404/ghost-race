@@ -93,3 +93,13 @@ export function priceLine(input: ReplayInput): PriceLine | null {
 export function visibleCount(events: TimelineEvent[], atMs: number): number {
   return events.filter((e) => e.atMs <= atMs).length
 }
+
+export function seek(elapsed: number, by: number, duration: number): number {
+  return Math.min(duration, Math.max(0, elapsed + by))
+}
+
+export function clock(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000))
+  const s = String(total % 60).padStart(2, '0')
+  return `${Math.floor(total / 60)}:${s}`
+}

@@ -5,7 +5,10 @@ import { env } from '../../lib/env'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { ChartWindow } from '../ui/ChartWindow'
-import { buildTimeline, priceLine, visibleCount, type PriceLine, type ReplayInput } from './timeline'
+import { buildTimeline, clock, priceLine, seek, visibleCount, type PriceLine, type ReplayInput } from './timeline'
+
+const KEY_STEP_MS = 1000
+const KEY_STEP: Record<string, number> = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }
 
 const SPEEDS = [1, 4] as const
 
@@ -93,9 +96,17 @@ export function Replay({ input }: { input: ReplayInput }) {
           max={duration}
           step={1}
           value={Math.round(shownElapsed)}
+          aria-valuetext={`${clock(shownElapsed)} of ${clock(duration)}`}
           onChange={(e) => {
             setPlaying(false)
             setElapsed(Number(e.target.value))
+          }}
+          onKeyDown={(e) => {
+            const dir = KEY_STEP[e.key]
+            if (!dir) return
+            e.preventDefault()
+            setPlaying(false)
+            setElapsed((at) => seek(at, dir * KEY_STEP_MS, duration))
           }}
           className="h-11 w-full accent-primary"
         />

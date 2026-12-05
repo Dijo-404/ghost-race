@@ -133,12 +133,12 @@ export function LedgerTable({ entries }: { entries: LedgerEntry[] }) {
         <p className="text-sm text-muted">No entries match these filters.</p>
       ) : (
         <>
-          <ul aria-label="Ledger entries" className="flex flex-col gap-3 md:hidden">
+          <ul aria-label="Ledger entries" className="flex flex-col gap-3 xl:hidden">
             {shown.map((entry) => (
               <EntryCard key={`${entry.sequence}-${entry.tx}`} entry={entry} />
             ))}
           </ul>
-          <div className="hidden md:block">
+          <div className="hidden xl:block">
             <Table caption="Ledger entries, each with its HashScan link where one is valid">
               <thead>
                 <tr>

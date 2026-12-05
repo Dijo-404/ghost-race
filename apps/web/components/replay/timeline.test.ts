@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HcsRef } from '@/lib/api.types'
-import { buildTimeline, consensusMs, priceLine, visibleCount, type ReplayInput } from './timeline'
+import { buildTimeline, clock, consensusMs, priceLine, seek, visibleCount, type ReplayInput } from './timeline'
 
 const ref = (ts: string, seq = 1): HcsRef => ({
   topicId: '0.0.2',
@@ -111,5 +111,20 @@ describe('priceLine and visibleCount', () => {
     expect(visibleCount(events, 0)).toBe(0)
     expect(visibleCount(events, 1010000)).toBe(2)
     expect(visibleCount(events, Number.MAX_SAFE_INTEGER)).toBe(events.length)
+  })
+})
+
+describe('seek and clock', () => {
+  it('moves the position by a step and stops at both ends', () => {
+    expect(seek(5000, 1000, 60000)).toBe(6000)
+    expect(seek(5000, -1000, 60000)).toBe(4000)
+    expect(seek(500, -1000, 60000)).toBe(0)
+    expect(seek(59500, 1000, 60000)).toBe(60000)
+  })
+
+  it('formats milliseconds as minutes and seconds', () => {
+    expect(clock(0)).toBe('0:00')
+    expect(clock(65400)).toBe('1:05')
+    expect(clock(600000)).toBe('10:00')
   })
 })
