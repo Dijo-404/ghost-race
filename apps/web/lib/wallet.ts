@@ -35,8 +35,6 @@ const DISCONNECT_REASON = { code: 6000, message: 'User disconnected' }
 
 let state: WalletState = { status: 'disconnected' }
 let client: Promise<SignClient> | undefined
-// Client inits that have resolved; an init still pending at the deadline is abandoned so the next tap starts a new one.
-const initialized = new WeakSet<Promise<SignClient>>()
 // Topics being disconnected; storedAccount skips them so a Connect during the relay call pairs again.
 const dropping = new Set<string>()
 let topic: string | undefined
@@ -98,12 +96,12 @@ function storedAccount(sc: SignClient): { session: Session; accountId: string } 
   return null
 }
 
-// Removes what the SDK's deleteSession removes, for when the relay refused the disconnect.
+// Removes what the SDK's deleteSession removes, for when the relay refused the disconnect. Storage first: a stalled unsubscribe must not keep the user signed in.
 async function deleteLocal(sc: SignClient, t: string): Promise<void> {
   const { core } = sc
   const publicKey = sessionExists(sc, t) ? sc.session.get(t).self.publicKey : undefined
-  await core.relayer.unsubscribe(t).catch(() => {})
   await sc.session.delete(t, DISCONNECT_REASON).catch(() => {})
+  void core.relayer.unsubscribe(t).catch(() => {})
   try {
     core.expirer.del(t)
     if (core.crypto.keychain.has(t)) await core.crypto.deleteSymKey(t)
@@ -130,6 +128,7 @@ export function subscribePairing(listener: (uri: string) => void): () => void {
   }
 }
 
+// One init for the page lifetime: a second SignClient.init reuses the same core, so retrying a hung init gains nothing.
 function getClient(): Promise<SignClient> {
   if (!client) {
     const init: Promise<SignClient> = SignClient.init({
@@ -143,7 +142,6 @@ function getClient(): Promise<SignClient> {
     }).then((sc) => {
       sc.on('session_delete', (e) => forget(e.topic))
       sc.on('session_expire', (e) => forget(e.topic))
-      initialized.add(init)
       return sc
     }, (err: unknown) => {
       if (client === init) client = undefined
@@ -212,7 +210,6 @@ async function pair(): Promise<WalletSession> {
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       deadlinePassed = true
-      if (client && !initialized.has(client)) client = undefined
       reject(new WalletError('unreachable'))
       // A late approval would leave a session no one tracks.
       void opening.then(({ sc, session, fresh }) => (fresh ? dropSession(sc, session.topic) : undefined), () => {})
@@ -313,6 +310,8 @@ export function checkTransfer(signed: Uint8Array, payer: string, accepted: Accep
 export type TransferDeps = {
   sign(transactionBody: string): Promise<unknown>
   payerKey(): Promise<PublicKey>
+  // Asked once the wallet has replied: a sign-out or account switch during the request must not return its signature.
+  stillPayer?(): boolean
 }
 
 // The wallet signs one node's TransactionBody (base64). Its signature is checked against the payer key before the transfer is returned.
@@ -323,6 +322,9 @@ export async function signWith(req: PaymentRequirements, payer: string, deps: Tr
     reply = await deps.sign(toBase64(body))
   } catch (err) {
     throw toWalletError(err)
+  }
+  if (deps.stillPayer && !deps.stillPayer()) {
+    throw new Error('The wallet changed the account while signing. No payment was sent.')
   }
   const { sigPair } = signatureMapFrom(reply)
   const key = await deps.payerKey()
@@ -355,6 +357,7 @@ export async function signTransfer(req: PaymentRequirements, payer: string): Pro
         request: { method: SIGN_METHOD, params: { signerAccountId: `${CHAIN}:${payer}`, transactionBody: body } },
       }),
     payerKey: () => fetchPayerKey(payer),
+    stillPayer: () => state.status === 'connected' && state.accountId === payer && topic === current && sessionExists(sc, current),
   })
 }
 

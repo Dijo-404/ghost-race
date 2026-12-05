@@ -25,7 +25,8 @@ const fake = vi.hoisted(() => {
     failDisconnect: false,
     holdDisconnect: undefined as Promise<unknown> | undefined,
     holdConnect: undefined as Promise<unknown> | undefined,
-    hangInit: false,
+    holdInit: undefined as Promise<unknown> | undefined,
+    holdUnsubscribe: undefined as Promise<unknown> | undefined,
     requests: [] as { method: string; body: string }[],
     reply: async (_body: string): Promise<unknown> => ({}),
     unsubscribed: [] as string[],
@@ -38,6 +39,7 @@ const fake = vi.hoisted(() => {
       relayer: {
         unsubscribe: async (t: string) => {
           state.unsubscribed.push(t)
+          if (state.holdUnsubscribe) await state.holdUnsubscribe
         },
       },
       expirer: {
@@ -89,7 +91,7 @@ vi.mock('@walletconnect/sign-client', () => ({
   default: {
     init: async () => {
       fake.state.initCalls += 1
-      if (fake.state.hangInit) return new Promise(() => {})
+      if (fake.state.holdInit) return fake.state.holdInit
       return fake.client
     },
   },
@@ -163,7 +165,8 @@ beforeEach(() => {
   fake.state.failDisconnect = false
   fake.state.holdDisconnect = undefined
   fake.state.holdConnect = undefined
-  fake.state.hangInit = false
+  fake.state.holdInit = undefined
+  fake.state.holdUnsubscribe = undefined
   fake.state.requests = []
   fake.state.unsubscribed = []
   fake.state.expired = []
@@ -236,8 +239,9 @@ describe('wallet pairing', () => {
     expect(wallet.getWalletSession()).toBeNull()
   })
 
-  it('gives up when the relay never starts, and a later tap opens a fresh attempt', async () => {
-    fake.state.hangInit = true
+  it('gives up when the relay never starts, and a later tap reuses the same init once it resolves', async () => {
+    let release!: (client: unknown) => void
+    fake.state.holdInit = new Promise((r) => (release = r))
     vi.useFakeTimers()
     const wallet = await load()
     const seen: string[] = []
@@ -251,10 +255,10 @@ describe('wallet pairing', () => {
     expect(seen.at(-1)).toBe('disconnected')
     expect(wallet.getWalletSession()).toBeNull()
 
-    fake.state.hangInit = false
+    release(fake.client)
     vi.useRealTimers()
     await expect(pairAndConnect(wallet)).resolves.toEqual({ accountId: PAYER })
-    expect(fake.state.initCalls).toBe(2)
+    expect(fake.state.initCalls).toBe(1)
     expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
   })
 
@@ -410,6 +414,63 @@ describe('wallet session restore and disconnect', () => {
     expect(fake.state.topics.has('t1')).toBe(false)
   })
 
+  it('signs out a session restored after a slow init even when the init finishes late', async () => {
+    fake.state.topics.set('t1', session())
+    let release!: (client: unknown) => void
+    fake.state.holdInit = new Promise((r) => (release = r))
+    vi.useFakeTimers()
+    const wallet = await load()
+    wallet.subscribeWallet(() => {})
+    const p = wallet.connectWallet()
+    const failed = expect(p).rejects.toMatchObject({ code: 'unreachable' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    await failed
+
+    release(fake.client)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+
+    await wallet.disconnectWallet()
+    expect(wallet.getWalletSession()).toBeNull()
+    expect(fake.state.topics.has('t1')).toBe(false)
+  })
+
+  it('signs out when the relay refuses the disconnect and the unsubscribe never resolves', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.failDisconnect = true
+    fake.state.holdUnsubscribe = new Promise(() => {})
+
+    await wallet.disconnectWallet()
+    expect(wallet.getWalletSession()).toBeNull()
+    expect(fake.state.topics.has('t1')).toBe(false)
+
+    const reloaded = await load()
+    reloaded.subscribeWallet(() => {})
+    await settle()
+    expect(reloaded.getWalletSession()).toBeNull()
+  })
+
+  it('signs on the client that restored the session, without starting a second init', async () => {
+    fake.state.topics.set('t1', session())
+    let release!: (client: unknown) => void
+    fake.state.holdInit = new Promise((r) => (release = r))
+    vi.useFakeTimers()
+    const wallet = await load()
+    wallet.subscribeWallet(() => {})
+    const failed = expect(wallet.connectWallet()).rejects.toMatchObject({ code: 'unreachable' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    await failed
+
+    release(fake.client)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+
+    vi.useRealTimers()
+    await expect(wallet.signTransfer(REQ, PAYER)).resolves.toEqual(expect.any(String))
+    expect(fake.state.initCalls).toBe(1)
+  })
+
   it('does not reuse the session being dropped when connect is pressed during the relay call', async () => {
     fake.state.topics.set('t1', session())
     const wallet = await load()
@@ -536,6 +597,36 @@ describe('signing the entry fee', () => {
     }
 
     await expect(wallet.signTransfer(REQ, PAYER)).rejects.toThrow('expired while it waited for HashPack')
+  })
+
+  it('refuses to return a signature when the user signs out while HashPack is open', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.reply = async (b64) => {
+      await wallet.disconnectWallet()
+      return signing()(b64)
+    }
+
+    await expect(wallet.signTransfer(REQ, PAYER)).rejects.toThrow('The wallet changed the account while signing')
+    expect(fake.state.requests).toHaveLength(1)
+  })
+
+  it('refuses to return a signature when the wallet switches to another account while HashPack is open', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    const other = `hedera:testnet:0.0.5555`
+    fake.state.reply = async (b64) => {
+      await wallet.disconnectWallet()
+      const next = wallet.connectWallet()
+      await settle()
+      fake.state.topics.set('t2', session([other], undefined, 't2'))
+      fake.state.approval.resolve(session([other], undefined, 't2'))
+      await expect(next).resolves.toEqual({ accountId: '0.0.5555' })
+      return signing()(b64)
+    }
+
+    await expect(wallet.signTransfer(REQ, PAYER)).rejects.toThrow('The wallet changed the account while signing')
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.5555' })
   })
 
   it('refuses to sign for an account other than the connected one', async () => {
