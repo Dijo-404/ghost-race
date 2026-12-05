@@ -1,10 +1,13 @@
 import type { Metadata, Viewport } from 'next'
+import { Inter, JetBrains_Mono } from 'next/font/google'
 import type { ReactNode } from 'react'
-import { Nav } from '@/components/Nav'
 import './globals.css'
 
+const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' })
+const jetbrainsMono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-jetbrains-mono', display: 'swap' })
+
 export const metadata: Metadata = {
-  title: 'Ghost Race',
+  title: { default: 'Ghost Race', template: '%s | Ghost Race' },
   description: 'Race an AI ghost whose move was sealed on Hedera before the round opened.',
 }
 
@@ -12,21 +15,13 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
-  themeColor: '#0c0d10',
+  themeColor: '#08090a',
 }
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <html lang="en">
-      <body className="min-h-dvh antialiased">
-        <header className="mx-auto flex w-full max-w-md items-center px-5 pt-5">
-          <span className="text-sm font-semibold tracking-tight">
-            ghost<span className="text-ghost">/</span>race
-          </span>
-        </header>
-        <main className="mx-auto w-full max-w-md px-5 pt-6 pb-28">{children}</main>
-        <Nav />
-      </body>
+    <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
+      <body className="min-h-dvh font-sans antialiased">{children}</body>
     </html>
   )
 }
