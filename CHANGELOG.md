@@ -24,3 +24,17 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 - Swap executor handles both plan directions (WETH to USDC and USDC to WETH) with a symmetric size band, an independent reference-price cap, an exact-amount Permit2 permit and a locally built capped approval.
 - Durable pending-refund record and retry job for fortunes whose seal failed after payment.
 - Docs: `docs/run.md`, `docs/demo.md`, `docs/x402.md`, `docs/deploy.md`, `docs/architecture.md`, `docs/prompts/`.
+
+### Verified live (2026-12-05, Hedera testnet and Ethereum Sepolia)
+
+- ENS records for `moth.ghost-run.eth` written, the ghost hot key scoped to `setText` on `ghostrace.record` only, and a recorded failed `setAddress` (`EACUnauthorizedAccountRoles`). The hot key then updated `ghostrace.record` after scored rounds.
+- Full race loop on HCS: commit, open quote, close quote, reveal, result, and the verify page passing all six checks on the live round.
+- Paid entries through the Blocky402 facilitator on `hedera:testnet`, scoring, and a refund to a player who beat the ghost, confirmed on the Mirror Node.
+- Paid Ghost's Fortune purchase with a committed forecast.
+
+### Fixed
+
+- Mirror Node reads sent `sequencenumber=gt:0`, which the live node rejects with a 400; a first read now omits the parameter (protocol and ghost readers).
+- The results job read the reveal time from the rounds topic instead of the commits topic, so no round ever scored.
+- Ghost could not load DER-encoded Hedera keys, and concurrent first requests collided while creating the vault schema on Postgres.
+- `seed` paid before the Mirror Node had indexed the new account, which the facilitator reports as an invalid signature; it now waits for the account.
