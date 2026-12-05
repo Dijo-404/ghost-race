@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { HcsRef, Round } from '@/lib/api.types'
-import { buildTimeline, consensusMs, priceLine, visibleCount } from './timeline'
+import type { HcsRef } from '@/lib/api.types'
+import { buildTimeline, consensusMs, priceLine, visibleCount, type ReplayInput } from './timeline'
 
 const ref = (ts: string, seq = 1): HcsRef => ({
   topicId: '0.0.2',
@@ -9,27 +9,16 @@ const ref = (ts: string, seq = 1): HcsRef => ({
   url: 'https://hashscan.io/testnet/topic/0.0.2',
 })
 
-function race(over: Partial<Round> = {}): Round {
+const ONE_ETH = '1000000000000000000'
+
+function race(over: Partial<ReplayInput> = {}): ReplayInput {
   return {
-    id: 'r1',
-    state: 'revealed',
-    opensAt: '2026-12-05T10:00:00Z',
-    closesAt: '2026-12-05T10:05:00Z',
     commit: ref('1000.000000000', 1),
-    openQuote: { price: '3412.55', quoteId: 'q1', ref: ref('1010.000000000', 2) },
-    closeQuote: { price: '3408.40', quoteId: 'q2', ref: ref('1300.000000000', 5) },
-    picks: [{ player: '0.0.9', choice: 'UP', paymentTx: 'tx', ref: ref('1020.500000000', 3), outcome: null, refundTx: null }],
-    reveal: { plan: { dir: 'DOWN', pUp: 0.4, sizeUsd: 10, maxSlipBps: 30 }, salt: 's', ref: ref('1310.000000000', 6) },
-    result: {
-      status: 'ok',
-      moveBps: -12,
-      flat: false,
-      ghostDir: 'DOWN',
-      ghostCorrect: true,
-      brier: 0.36,
-      ref: ref('1320.000000000', 7),
-    },
-    swap: null,
+    openQuote: { amountIn: ONE_ETH, amountOut: '3412550000', ref: ref('1010.000000000', 2) },
+    closeQuote: { amountIn: ONE_ETH, amountOut: '3408400000', ref: ref('1300.000000000', 5) },
+    picks: [ref('1020.500000000', 3)],
+    reveal: ref('1310.000000000', 6),
+    result: { status: 'ok', ghostDir: 'DOWN', ref: ref('1320.000000000', 7) },
     ...over,
   }
 }
@@ -48,11 +37,15 @@ describe('consensusMs', () => {
 
 describe('buildTimeline', () => {
   it('sorts events by consensus time', () => {
-    const pick = { player: '0.0.9', choice: 'UP' as const, paymentTx: 'tx', ref: ref('0500.000000000'), outcome: null, refundTx: null }
-    const events = buildTimeline(race({ picks: [pick] }))
+    const events = buildTimeline(race({ picks: [ref('0500.000000000')] }))
     const times = events.map((e) => e.atMs)
     expect(times).toEqual([...times].sort((a, b) => a - b))
     expect(events[0]?.kind).toBe('pick')
+  })
+
+  it('shows the seven events of a finished race in order', () => {
+    const events = buildTimeline(race({ picks: [ref('1020.500000000')] }))
+    expect(events.map((e) => e.kind)).toEqual(['seal', 'open', 'pick', 'close', 'reveal', 'result'])
   })
 
   it('shows no direction before the reveal', () => {
@@ -64,9 +57,7 @@ describe('buildTimeline', () => {
   })
 
   it('does not show a direction on a result published before the reveal', () => {
-    const early = race({
-      result: { status: 'ok', moveBps: 0, flat: true, ghostDir: 'FLAT', ghostCorrect: false, brier: 0.5, ref: ref('1100.000000000', 8) },
-    })
+    const early = race({ result: { status: 'ok', ghostDir: 'FLAT', ref: ref('1100.000000000', 8) } })
     const result = buildTimeline(early).find((e) => e.kind === 'result')!
     expect(result.label).toBe('Result published, direction hidden')
   })
@@ -86,16 +77,33 @@ describe('buildTimeline', () => {
     expect(last.kind).toBe('result')
     expect(last.label).toBe('Round void: quote_unavailable')
   })
+
+  it('labels quotes with their exact price', () => {
+    const labels = buildTimeline(race()).filter((e) => e.kind === 'open' || e.kind === 'close').map((e) => e.label)
+    expect(labels).toEqual(['Open quote 3412.55', 'Close quote 3408.4'])
+  })
 })
 
 describe('priceLine and visibleCount', () => {
-  it('takes the open and close quotes as the race line', () => {
-    expect(priceLine(race())).toEqual({ from: 3412.55, to: 3408.4, openAtMs: 1010000, closeAtMs: 1300000 })
+  it('takes the open and close quotes as the race line, as exact decimal strings', () => {
+    expect(priceLine(race())).toEqual({ from: '3412.55', to: '3408.4', openAtMs: 1010000, closeAtMs: 1300000 })
   })
 
-  it('has no race line when a quote is missing or not a number', () => {
+  it('keeps every digit of an amount beyond double precision', () => {
+    const big = race({ openQuote: { amountIn: ONE_ETH, amountOut: '123456789012345678901', ref: ref('1010.000000000', 2) } })
+    expect(priceLine(big)?.from).toBe('123456789012345.678901')
+  })
+
+  it('has no race line when a quote is missing', () => {
     expect(priceLine(race({ closeQuote: null }))).toBeNull()
-    expect(priceLine(race({ openQuote: { price: 'abc', quoteId: 'q', ref: ref('1.0') } }))).toBeNull()
+  })
+
+  it('has no race line and no price for a malformed quote amount', () => {
+    const decimal = race({ openQuote: { amountIn: ONE_ETH, amountOut: '3412.55', ref: ref('1.0') } })
+    expect(priceLine(decimal)).toBeNull()
+    expect(buildTimeline(decimal).find((e) => e.kind === 'open')?.label).toBe('Open quote unavailable')
+    const zeroIn = race({ closeQuote: { amountIn: '0', amountOut: '3408400000', ref: ref('1300.0') } })
+    expect(priceLine(zeroIn)).toBeNull()
   })
 
   it('counts the events visible at a time', () => {
