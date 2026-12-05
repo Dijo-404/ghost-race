@@ -25,7 +25,14 @@ function bpsRange(_u: uPlot, min: number | null, max: number | null): [number, n
   return [lo - pad, hi + pad]
 }
 
-const AXIS_FONT = '12px ui-monospace, monospace'
+function priceRange(_u: uPlot, min: number | null, max: number | null): [number, number] {
+  const lo = min ?? 0
+  const hi = max ?? 0
+  const pad = (hi - lo) * 0.1 || Math.abs(lo) * 0.001 || 1
+  return [lo - pad, hi + pad]
+}
+
+const AXIS_FONT ='12px ui-monospace, monospace'
 
 export function yAxisSize(u: Pick<uPlot, 'ctx'>, values: string[] | null) {
   const { ctx } = u
@@ -112,12 +119,18 @@ export function PriceChart({ price, player, ghost, unit = 'price', height = 220,
     }
     if (series.length === 0) return
 
+    const data = alignSeries(series)
+    const xs = data[0] ?? []
+    const x0 = xs.length === 1 ? (xs[0] as number) : undefined
     const opts: uPlot.Options = {
       width: el.clientWidth,
       height,
       legend: { show: false },
       cursor: { drag: { x: false, y: false } },
-      scales: { x: { time: true }, y: bps ? { range: bpsRange } : {} },
+      scales: {
+        x: { time: true, ...(x0 === undefined ? {} : { range: [x0 - 150, x0 + 150] as [number, number] }) },
+        y: { range: bps ? bpsRange : priceRange },
+      },
       axes: [
         { stroke: muted, grid: { stroke: line }, font: AXIS_FONT },
         {
@@ -132,7 +145,7 @@ export function PriceChart({ price, player, ghost, unit = 'price', height = 220,
       hooks: { draw: ghost === 'hidden' ? [zeroBaseline(muted)] : [] },
     }
 
-    const plot = new uPlot(opts, alignSeries(series) as uPlot.AlignedData, el)
+    const plot = new uPlot(opts, data as uPlot.AlignedData, el)
     const ro = new ResizeObserver(() => plot.setSize({ width: el.clientWidth, height }))
     ro.observe(el)
     return () => {
