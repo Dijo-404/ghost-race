@@ -37,12 +37,15 @@ export function sepoliaClient(rpcUrl: string): ReceiptClient {
   return createPublicClient({ chain: sepolia, transport: http(rpcUrl) }) as unknown as ReceiptClient
 }
 
+// `mined` is false only when the RPC has no receipt yet, the one answer that can change later.
+export type SwapRead = { observation: SwapObservation; mined: boolean }
+
 // The wallet must be a hex address: Transfer topics carry addresses, never ENS names.
-export async function buildSwapObservation(
+export async function readSwap(
   hash: string,
   wallet: string,
   client: ReceiptClient = sepoliaClient(env.sepoliaRpcUrl),
-): Promise<SwapObservation> {
+): Promise<SwapRead> {
   if (!HASH.test(hash)) throw new TypeError(`not a transaction hash: ${hash}`)
   if (!ADDRESS.test(wallet)) throw new TypeError(`not an address: ${wallet}`)
   const addr = wallet.toLowerCase()
@@ -51,7 +54,7 @@ export async function buildSwapObservation(
     receipt = await client.getTransactionReceipt({ hash: hash as `0x${string}` })
   } catch (err) {
     if (err instanceof TransactionReceiptNotFoundError) {
-      return { hash, found: false, direction: null, sizeUsd: null }
+      return { observation: { hash, found: false, direction: null, sizeUsd: null }, mined: false }
     }
     throw err
   }
@@ -62,7 +65,14 @@ export async function buildSwapObservation(
   // The USD size is the USDC the ghost spent on UP and the USDC it received on DOWN.
   const usdc = transfers.find((t) => t.token === USDC && (direction === 'UP' ? t.from === addr : t.to === addr))
   const sizeUsd = usdc ? Number(usdc.value) / 1e6 : null
-  return { hash, found, direction: found ? direction : null, sizeUsd: found ? sizeUsd : null }
+  return {
+    observation: { hash, found, direction: found ? direction : null, sizeUsd: found ? sizeUsd : null },
+    mined: true,
+  }
+}
+
+export async function buildSwapObservation(hash: string, wallet: string, client?: ReceiptClient): Promise<SwapObservation> {
+  return (await readSwap(hash, wallet, client)).observation
 }
 
 export type SwapLookup = { swapOf: SwapOf | null; missing: Exclude<SwapNote, null> }
@@ -87,14 +97,15 @@ export async function swapLookup(
   if (!wallet) return { swapOf: null, missing: 'address_missing' }
   const address = wallet
   const observed = new Map<string, Promise<SwapObservation>>()
-  // Rule 6 re-runs on every tamper toggle. Only a found swap is kept: a receipt that is not mined yet may be later.
+  // Rule 6 re-runs on every tamper toggle. Only a receipt not mined yet is re-read: a mined one, reverted or not, is final.
   const swapOf: SwapOf = (hash) => {
     let hit = observed.get(hash)
     if (!hit) {
-      hit = buildSwapObservation(hash, address, deps.client)
+      const read = readSwap(hash, address, deps.client)
+      hit = read.then((r) => r.observation)
       observed.set(hash, hit)
       const forget = () => observed.delete(hash)
-      hit.then((obs) => obs.found || forget(), forget)
+      read.then((r) => r.mined || forget(), forget)
     }
     return hit
   }

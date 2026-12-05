@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { TransactionReceiptNotFoundError } from 'viem'
-import { buildSwapObservation, swapLookup } from './swap'
+import { buildSwapObservation, readSwap, swapLookup } from './swap'
 
 const GHOST = '0x1111111111111111111111111111111111111111'
 const POOL = '0x2222222222222222222222222222222222222222'
@@ -82,6 +82,17 @@ describe('buildSwapObservation', () => {
     expect(obs).toEqual({ hash: HASH, found: false, direction: null, sizeUsd: null })
   })
 
+  it('marks only a missing receipt as not mined, so only it is read again', async () => {
+    const missing = {
+      getTransactionReceipt: vi.fn(async () => {
+        throw new TransactionReceiptNotFoundError({ hash: HASH as `0x${string}` })
+      }),
+    }
+    expect((await readSwap(HASH, GHOST, missing)).mined).toBe(false)
+    expect((await readSwap(HASH, GHOST, clientFor({ ...RECEIPT, status: 'reverted' }))).mined).toBe(true)
+    expect((await readSwap(HASH, GHOST, clientFor(RECEIPT))).mined).toBe(true)
+  })
+
   it('rethrows RPC failures instead of reporting not found', async () => {
     const client = {
       getTransactionReceipt: vi.fn(async () => {
@@ -159,6 +170,14 @@ describe('swapLookup', () => {
     await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
     await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
     expect(client.getTransactionReceipt).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a reverted receipt that is already mined, so a repeat check does not read the RPC again', async () => {
+    const client = clientFor({ ...RECEIPT, status: 'reverted' })
+    const lookup = await swapLookup('moth.example.eth', { rpcUrl: RPC, resolve: async () => GHOST, client })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
+    await expect(lookup.swapOf!(HASH)).resolves.toMatchObject({ found: false })
+    expect(client.getTransactionReceipt).toHaveBeenCalledTimes(1)
   })
 
   it('does not remember a failed receipt read, so a retry asks the RPC again', async () => {
