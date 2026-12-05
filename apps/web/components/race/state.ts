@@ -7,7 +7,7 @@ import { clockOffset } from './format'
 import type { PickView } from './RaceHome'
 
 export type Notice = { message: string; hint: string }
-export type PickState = PickView & { roundId: string }
+export type PickState = PickView & { roundId: string; account: string | null }
 export type Samples = Prices['samples']
 
 export function noticeOf(err: unknown, fallback: Notice): Notice {
@@ -62,8 +62,9 @@ export async function resolvePlayer(deps: PlayerDeps): Promise<string | null> {
   return deps.devAccount || (deps.useMock ? MOCK_PLAYER : null)
 }
 
-export function pickView(pick: PickState | null, round: CurrentRound | null): PickView {
-  return pick && round && pick.roundId === round.id ? pick : { status: 'idle' }
+// A pick belongs to the account that paid it, so another account or a disconnected view never shows it.
+export function pickView(pick: PickState | null, round: CurrentRound | null, account: string | null): PickView {
+  return pick && round && pick.roundId === round.id && pick.account === account ? pick : { status: 'idle' }
 }
 
 export type PickDeps = {

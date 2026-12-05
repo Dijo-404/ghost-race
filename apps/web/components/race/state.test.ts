@@ -143,14 +143,25 @@ describe('resolvePlayer', () => {
 
 describe('pickView', () => {
   it('drops a pick status when the round ID changes', () => {
-    const pick = { roundId: 'r-old', status: 'sent' as const }
-    expect(pickView(pick, round({ id: 'r-new' }))).toEqual({ status: 'idle' })
-    expect(pickView(pick, round({ id: 'r-old' }))).toEqual(pick)
+    const pick = { roundId: 'r-old', account: '0.0.1', status: 'sent' as const }
+    expect(pickView(pick, round({ id: 'r-new' }), '0.0.1')).toEqual({ status: 'idle' })
+    expect(pickView(pick, round({ id: 'r-old' }), '0.0.1')).toEqual(pick)
+  })
+
+  it('never shows account A pick to account B, or to no account', () => {
+    const pick = { roundId: 'r-2026-12-05T10:55Z', account: '0.0.1', status: 'sent' as const }
+    expect(pickView(pick, round(), '0.0.2')).toEqual({ status: 'idle' })
+    expect(pickView(pick, round(), null)).toEqual({ status: 'idle' })
+  })
+
+  it('does not show a pick made with no account to a connected account', () => {
+    const pick = { roundId: 'r-2026-12-05T10:55Z', account: null, status: 'failed' as const }
+    expect(pickView(pick, round(), '0.0.2')).toEqual({ status: 'idle' })
   })
 
   it('is idle with no pick or no round', () => {
-    expect(pickView(null, round())).toEqual({ status: 'idle' })
-    expect(pickView({ roundId: 'r', status: 'sent' }, null)).toEqual({ status: 'idle' })
+    expect(pickView(null, round(), '0.0.1')).toEqual({ status: 'idle' })
+    expect(pickView({ roundId: 'r', account: '0.0.1', status: 'sent' }, null, '0.0.1')).toEqual({ status: 'idle' })
   })
 })
 

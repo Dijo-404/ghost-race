@@ -38,8 +38,15 @@ export default function AppPage() {
   const [error, setError] = useState<Notice | null>(null)
   const [nowMs, setNowMs] = useState<number | null>(null)
   const [pick, setPick] = useState<PickState | null>(null)
+  const [pickAccount, setPickAccount] = useState(account)
   const [panels, setPanels] = useState<Panels | null>(null)
   const offset = useRef(0)
+
+  // Adjusting state during render (not in an effect) drops the pick in the same pass as the account change.
+  if (pickAccount !== account) {
+    setPickAccount(account)
+    setPick(null)
+  }
 
   useEffect(() => {
     let alive = true
@@ -74,7 +81,8 @@ export default function AppPage() {
   }, [])
 
   function onPick(current: CurrentRound, choice: Choice) {
-    void choose(current, choice, (p) => setPick({ ...p, roundId: current.id }))
+    // Read the account when each report lands: a wallet connected by this pick is the account that paid.
+    void choose(current, choice, (p) => setPick({ ...p, roundId: current.id, account: readAccount() }))
   }
 
   return (
@@ -85,7 +93,7 @@ export default function AppPage() {
         samples={samples}
         nowMs={nowMs}
         error={error}
-        pick={pickView(pick, round)}
+        pick={pickView(pick, round, account)}
         onPick={(choice) => round && onPick(round, choice)}
         onSit={() => router.push('/live')}
         account={account}
