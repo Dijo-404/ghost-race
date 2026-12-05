@@ -255,3 +255,4 @@ Verify reads ENS, but ENS is not trusted. The owner key writes `hedera.topics` o
 - `docs/spec.md` (Hedera accounts table) says the operator holds the topic submit keys. The Topics table in `docs/contracts/protocol.md` wins: `ledger` uses a 1-of-2 threshold of ghost and operator keys. Flag the spec for amendment.
 - `docs/spec.md` says `ledger` is written by the settlement worker and ghost service. This matches `docs/contracts/internal.md` (Ledger writers).
 - A change to a message or endpoint in this file's diagrams lands in the same PR as the contract change.
+- Hedera Agent Kit is not used. The Python `hedera-agent-kit` 3.0.0 pins `hiero-sdk-python==0.1.9`, and `services/ghost` needs `>=0.3.0`, so both cannot install together. The ghost pays its fees through its own `Transferer` in `services/ghost/src/ghost/identity.py`. HCS-14 and ERC-8004 registration are not built, and the signed registration needs the ghost key on testnet (a person step, issue #70).
