@@ -169,8 +169,13 @@ sequenceDiagram
         P->>A: retry with PAYMENT-SIGNATURE
         A->>F: verify and settle payment
         F-->>A: settled, paymentTx
-        A->>DB: insert picks row, hcs_seq null
-        A-->>P: 200 pick, pending
+        alt payment settled after window closed
+            A->>DB: save pick, outcome late
+            A-->>P: 409 ENTRY_CLOSED with refund hint
+        else still inside entry window
+            A->>DB: insert picks row, hcs_seq null
+            A-->>P: 200 pick, pending
+        end
     end
 
     loop poll picks where hcs_seq is null
