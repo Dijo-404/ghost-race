@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { RevealCard } from '@/components/reveal/RevealCard'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { needsPoll } from '@/components/reveal/verdict'
+import { roundParam } from '@/components/verify/input'
 import { ApiError, getRound } from '@/lib/api'
 import type { Round } from '@/lib/api.types'
 import { subscribeWallet } from '@/lib/wallet'
@@ -12,7 +13,8 @@ import { subscribeWallet } from '@/lib/wallet'
 const POLL_MS = 5000
 
 export default function RevealPage() {
-  const { id } = useParams<{ id: string }>()
+  const { id: rawId } = useParams<{ id: string }>()
+  const id = roundParam(rawId)
   const [round, setRound] = useState<Round | null>(null)
   const [error, setError] = useState<{ message: string; hint: string } | null>(null)
   const [nowMs, setNowMs] = useState<number | null>(null)

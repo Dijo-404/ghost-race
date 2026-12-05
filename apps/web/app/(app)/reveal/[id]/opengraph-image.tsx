@@ -1,5 +1,6 @@
 import { ImageResponse } from 'next/og'
 import { ogText } from '@/components/reveal/verdict'
+import { roundParam } from '@/components/verify/input'
 import { getRound } from '@/lib/api'
 
 export const alt = 'Ghost Race round result'
@@ -8,7 +9,7 @@ export const contentType = 'image/png'
 
 export default async function Image({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
-  const text = await getRound(id).then(ogText, () => 'Ghost Race')
+  const text = await getRound(roundParam(id)).then(ogText, () => 'Ghost Race')
   return new ImageResponse(
     (
       <div
