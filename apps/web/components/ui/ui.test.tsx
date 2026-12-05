@@ -209,6 +209,7 @@ describe('UtcClock', () => {
     expect(renderToStaticMarkup(<UtcClock />)).toContain('--:--:-- UTC')
     const root = createRoot(host)
     act(() => root.render(<UtcClock />))
+    act(() => vi.advanceTimersByTime(0))
     expect(host.textContent).toBe('10:20:30 UTC')
     act(() => vi.advanceTimersByTime(1000))
     expect(host.textContent).toBe('10:20:31 UTC')

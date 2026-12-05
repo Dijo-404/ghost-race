@@ -32,7 +32,9 @@ export function sparkline(samples: PortraitSample[] | null | undefined): { d: st
       return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`
     })
     .join(' ')
-  return { d, count: points.length, first: points[0], last: points[points.length - 1] }
+  const first = points[0] ?? 0
+  const last = points[points.length - 1] ?? 0
+  return { d, count: points.length, first, last }
 }
 
 const LINK = 'rounded-sm font-mono text-xs text-primary-hover underline-offset-4 hover:underline'
