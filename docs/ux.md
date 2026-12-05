@@ -42,7 +42,7 @@ This is the plan for the website. It replaces the phone-only layout with a respo
 
 ## Layout shells
 
-- **Marketing shell** (`/`, `/connect`): sticky top bar with the wordmark, links (How it works, Ghost, Ledger, Verify, Docs), **Sign in** (secondary) and **Launch app** (primary). Footer with the same links, the live IDs and the testnet notice.
+- **Marketing shell** (`/`, `/connect`): sticky top bar, 64 px, hairline bottom border, with the wordmark, text links (How it works, Ghost, Ledger, Docs), a thin divider, **Sign in** as a text link and **Launch app** as the near-white pill. Footer with the same links, the live IDs and the testnet notice.
 - **App shell** (`/app`, `/live`, `/picks`, `/fortune`, `/ghost`, `/ledger`, `/verify`, `/replay`, `/reveal`, `/onboarding`): at 1024 px and wider a fixed left sidebar (Overview, Live, Fortune, My picks, Ghost, Ledger, Setup) and a top bar with the round status pill and the wallet chip. Below 1024 px a top bar and the existing bottom tab bar.
 - Content width: pages sit in a container of at most 1280 px. Cards are 3-up at 1280, 2-up at 1024 and 1-up on a phone.
 
@@ -50,14 +50,20 @@ This is the plan for the website. It replaces the phone-only layout with a respo
 
 The look follows Linear's dark system, tuned for a verification product.
 
-- **Canvas and surfaces.** Page `#08090a`. Surface ladder: `#0f1011`, `#151618`, `#1c1d20`, `#232428`. Hairlines `#23252a`, strong `#34363c`. No drop shadows; depth comes from the surface ladder and 1 px borders.
+- **Canvas and surfaces.** Page `#08090a`. Surface ladder: `#0f1011`, `#161718`, `#1c1d20`, `#232428`. Borders are 1 px white at 8 percent (`rgba(255,255,255,0.08)`), 12 percent for raised panels and inputs. Hairlines `#23252a`, strong `#34363c`. No drop shadows; depth comes from the surface ladder and 1 px borders.
 - **Text.** Ink `#f7f8f8`, muted `#d0d6e0`, subtle `#8a8f98`, disabled `#62666d`.
 - **One accent.** Lavender-blue `#5e6ad2` (hover `#828fff`) for the primary button, focus rings, the brand mark and link emphasis. Nothing else is purple. The ghost keeps its own pale blue (`#9fb6d9`), the player amber (`#e9a65a`), win green and fail red, and only inside charts and results.
-- **Type.** Inter (variable), weights 400 to 600, negative tracking on large sizes (about -3 px at 80 px, -1.8 px at 56 px, -1 px at 40 px, 0 at body). JetBrains Mono for IDs, hashes, topic numbers and status tokens. Section eyebrows are 13 px, weight 500, upper case, +0.4 px tracking.
+- **Type.** Inter (variable), weights 400 to 600. Measured on the live Linear site: hero h1 64 px, weight 510 to 600, line height 1.0, letter spacing -1.4 px; section h2 48 px in the **muted grey** (`#8a8f98`) with only the key phrase in white; h3 20 px weight 590; body 15 px with a 24 px line height and -0.17 px tracking. Scale down on narrow screens (h1 36 px at 390 px). JetBrains Mono for IDs, hashes, topic numbers, counters and status tokens. Eyebrows are 12 to 13 px, weight 500, upper case, +0.4 px to +1.5 px tracking.
 - **Shapes.** Buttons and inputs 8 px radius, cards 12 px, product panels 16 px, pills fully round only for status pills and tabs. Never pill-round the main buttons.
-- **Buttons.** Primary lavender, secondary surface with hairline, tertiary text, 14 px label at weight 500, at least 40 px tall (44 px on touch).
+- **Buttons.** Two families. In the **top bar and the hero**: a near-white pill (`#e5e5e6` fill, `#08090a` text) as the one solid call to action, and a 5 percent white pill with a hairline as the secondary, as on the live Linear site. **Inside the app** (Pick, Connect, Buy): lavender with 8 px corners, secondary surface with hairline, tertiary text. Labels 14 px weight 500, at least 40 px tall (44 px on touch).
 - **Rhythm.** 4 px base unit. 96 px between sections on desktop, 64 px on a phone. Card padding 24 px.
-- **Patterns borrowed from the research:**
+- **Patterns borrowed from the research** (details in [ux-research.md](ux-research.md)):
+  - Round portrait tile: a small price chart above a one-line mono result (ghost move, verdict) with Verify and Replay links, in a 4-up grid on desktop. Used on the landing page and the dashboard.
+  - Chart window: a chart panel with a mono title bar and tag-style series labels.
+  - Spec bar under the hero: three cells separated by vertical hairlines (network, commit lead time, verification rules).
+  - Label-left, content-right layout (a 4 of 12 column label, 8 of 12 content) for method, ledger and ghost sections.
+  - Live UTC clock in the hero panel and the app top bar; bracketed side notes for method remarks.
+  - A "How we work" section stating the principles in plain words.
   - From Linear: the real product screen is the hero. The landing hero frames the live dashboard, built from live data, not a picture.
   - From BenchLM: evidence labels on results ("Verified", "Not measured", "Swap skipped"), a visible data snapshot time, a method line under every table.
   - From Ausdata: an instrument panel of key-value rows with a status token (round, topics, ghost status, last commit) and small corner marks.
