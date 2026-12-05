@@ -1,18 +1,22 @@
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PrivateKey } from '@hashgraph/sdk';
+import { payerSigner } from '@ghost/pay';
 import { setKv } from '@ghost/store/kv';
 import { upsertRound } from '@ghost/store/rounds';
 import { startTestDb, type TestDb } from '@ghost/store/testing';
 import { loadConfig } from './config.js';
 import type { Ctx } from './ctx.js';
-import { errorHandler } from './errors.js';
+import { ApiError, errorHandler } from './errors.js';
 import { pickRouter } from './routes/pick.js';
+import { paymentRequirements } from './x402.js';
 
 const ID = 'r-2026-12-05T10:05Z';
 const OPEN = new Date('2026-12-05T10:05:00Z');
 const PAYMENT = '0.0.1@1764929110.000000000';
 const PAYMENT2 = '0.0.1@1764929111.000000000';
+const FEE = '0.0.7162784';
 const NEXT = 'r-2026-12-05T10:10Z';
 
 let db: TestDb;
@@ -45,12 +49,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function appWith(pay: RequestHandler = paywall) {
+function appWith(pay: RequestHandler = paywall, x402 = false) {
   const ctx: Ctx = { config: loadConfig({}), pool: () => db.pool, fetch: (() => Promise.reject(new Error('no network'))) as typeof fetch };
   const app = express();
   app.use(express.json());
   app.locals.ctx = ctx;
-  app.use('/api', pickRouter(pay, { clock: () => now }));
+  app.use('/api', pickRouter(pay, { clock: () => now, x402 }));
   app.use(errorHandler);
   return app;
 }
@@ -77,6 +81,18 @@ function racingPick(tx: string, beforeSettle: () => void = () => {}): RequestHan
     beforeSettle();
     paywall(req, res, next);
   };
+}
+
+const signedBy = (payer: string) =>
+  payerSigner({ payer, key: PrivateKey.generateECDSA().toStringDer() })({
+    ...paymentRequirements('entry', loadConfig({}), FEE),
+    x402Version: 2,
+    resource: { url: 'http://api.test/api/rounds/x/pick' },
+  });
+
+async function kvValue(key: string) {
+  const { rows } = await db.pool.query<{ value: unknown }>('select value from kv where key = $1', [key]);
+  return rows[0]?.value;
 }
 
 async function rows() {
@@ -148,7 +164,7 @@ describe('POST /rounds/:id/pick', () => {
     await post(ID, { choice: 'UP', player: '0.0.123456' });
     const late: RequestHandler = (req, res, next) => {
       now = new Date(OPEN.getTime() + 62_000);
-      paywall(req, res, next);
+      payingAs('0.0.555555', PAYMENT)(req, res, next);
     };
     const res = await request(appWith(late)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.555555' });
     expect(res.status).toBe(409);
@@ -223,34 +239,61 @@ describe('POST /rounds/:id/pick', () => {
     expect(await rows()).toHaveLength(2);
   });
 
-  it('records no second paid pick when a racing request already picked, and asks for a refund', async () => {
+  it('records no second paid pick when a racing request already picked, and keeps the payment for an operator', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = await request(appWith(racingPick(PAYMENT2))).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('ALREADY_PICKED');
-    expect(res.body.error.message).toBe('You already picked in this round.');
-    expect(res.body.error.hint).toMatch(/The payment settled, so a refund is requested/);
+    expect(res.body.error.paid).toBe(true);
+    expect(res.body.error.message).toBe('The payment settled, but you already picked in this round.');
+    expect(res.body.error.hint).toMatch(/no refund is automatic.*paid-duplicate record/);
     expect((await rows()).map((r) => r.payment_tx)).toEqual([PAYMENT2]);
-    expect(log).toHaveBeenCalledWith(
-      JSON.stringify({ event: 'paid_duplicate', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456', recorded: false }),
-    );
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'paid_duplicate', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456' }));
+    expect(await kvValue(`paid-duplicate:${PAYMENT}`)).toEqual({ round_id: ID, payer: '0.0.123456', amountTinybar: '50000000' });
   });
 
-  it('records a late paid duplicate as the late path does, and logs it', async () => {
+  it('answers a late paid duplicate as a duplicate and stores no pick for it', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = await request(appWith(racingPick(PAYMENT2, () => (now = new Date(OPEN.getTime() + 62_000)))))
       .post(`/api/rounds/${ID}/pick`)
       .send({ choice: 'UP', player: '0.0.123456' });
     expect(res.status).toBe(409);
-    expect(res.body.error.code).toBe('ENTRY_CLOSED');
-    expect(res.body.error.hint).toBe('Payment received after the window closed. A refund is requested.');
-    expect((await rows()).map((r) => r.payment_tx)).toEqual([PAYMENT2, PAYMENT]);
-    expect(log).toHaveBeenCalledWith(
-      JSON.stringify({ event: 'paid_duplicate', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456', recorded: true }),
-    );
-    expect(log).toHaveBeenCalledWith(
-      JSON.stringify({ event: 'late_payment', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456' }),
-    );
+    expect(res.body.error.code).toBe('ALREADY_PICKED');
+    expect(res.body.error.paid).toBe(true);
+    expect((await rows()).map((r) => r.payment_tx)).toEqual([PAYMENT2]);
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'paid_duplicate', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456' }));
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('late_payment'));
+    expect(await kvValue(`paid-duplicate:${PAYMENT}`)).toEqual({ round_id: ID, payer: '0.0.123456', amountTinybar: '50000000' });
+  });
+
+  it('logs paid_unrecorded when the paid-duplicate record cannot be written', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const real = db.pool.query.bind(db.pool);
+    vi.spyOn(db.pool, 'query').mockImplementation(((sql: string, params?: unknown[]) =>
+      sql.startsWith('insert into kv') ? Promise.reject(new Error('disk full')) : real(sql, params)) as never);
+    const res = await request(appWith(racingPick(PAYMENT2))).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe('INTERNAL');
+    expect(res.body.error.paid).toBeUndefined();
+    expect(res.body.error.hint).toMatch(/Do not retry/);
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'paid_unrecorded', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456' }));
+  });
+
+  it('logs paid_unrecorded and says do not retry when the post-settlement check fails after payment', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const real = db.pool.query.bind(db.pool);
+    let picksChecks = 0;
+    vi.spyOn(db.pool, 'query').mockImplementation(((sql: string, params?: unknown[]) => {
+      if (sql.startsWith('select 1 from picks') && ++picksChecks === 2) return Promise.reject(new Error('connection reset'));
+      return real(sql, params);
+    }) as never);
+    const res = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe('INTERNAL');
+    expect(res.body.error.paid).toBeUndefined();
+    expect(res.body.error.hint).toMatch(/Do not retry/);
+    expect(log).toHaveBeenCalledWith(JSON.stringify({ event: 'paid_unrecorded', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456' }));
+    expect(await rows()).toEqual([]);
   });
 
   it('refuses a round voided by the indexer before taking payment', async () => {
@@ -313,5 +356,90 @@ describe('POST /rounds/:id/pick', () => {
     const res = await request(appWith(free)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
     expect(res.status).toBe(200);
     expect(res.body.pick.player).toBe('0.0.123456');
+  });
+
+  it('refuses a second request for the same account while the first is in flight, before any payment', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: RequestHandler = async (req, res, next) => {
+      calls += 1;
+      await gate;
+      payingAs('0.0.123456', PAYMENT)(req, res, next);
+    };
+    const first = request(appWith(slow)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' }).then((r) => r);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    let secondPaid = 0;
+    const counted: RequestHandler = (req, res, next) => {
+      secondPaid += 1;
+      payingAs('0.0.123456', PAYMENT2)(req, res, next);
+    };
+    const second = await request(appWith(counted)).post(`/api/rounds/${ID}/pick`).send({ choice: 'DOWN', player: '0.0.123456' });
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('ALREADY_PICKED');
+    expect(second.body.error.message).toBe('A pick for this account is already being processed. No payment was taken.');
+    expect(second.body.error.paid).toBeUndefined();
+    expect(secondPaid).toBe(0);
+    release();
+    expect((await first).status).toBe(200);
+    expect(await rows()).toEqual([{ payment_tx: PAYMENT, hcs_seq: null, outcome: null }]);
+  });
+
+  it('releases the in-flight key when the first request fails, so a retry can pay', async () => {
+    const failing: RequestHandler = (_req, _res, next) => next(new ApiError(503, 'UPSTREAM_UNAVAILABLE', 'The facilitator is down.', 'Retry.'));
+    expect((await request(appWith(failing)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' })).status).toBe(503);
+    await new Promise((r) => setTimeout(r, 20));
+    const retry = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    expect(retry.status).toBe(200);
+  });
+
+  it('x402: refuses before payment when the signed payer already picked, whatever the body player', async () => {
+    await db.pool.query("insert into picks (round_id, player_account, choice, payment_tx, paid_at) values ($1,'0.0.123456','UP',$2,$3)", [ID, PAYMENT, now.toISOString()]);
+    const payer = await signedBy('0.0.123456');
+    const res = await request(appWith(paywall, true)).post(`/api/rounds/${ID}/pick`).set('PAYMENT-SIGNATURE', payer).send({ choice: 'UP', player: '0.0.555555' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ALREADY_PICKED');
+    expect(res.body.error.paid).toBeUndefined();
+    expect(calls).toBe(0);
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it('x402: checks the payer, not the body player, so a picked body player does not block a new payer', async () => {
+    await db.pool.query("insert into picks (round_id, player_account, choice, payment_tx, paid_at) values ($1,'0.0.555555','UP',$2,$3)", [ID, PAYMENT2, now.toISOString()]);
+    const payer = await signedBy('0.0.123456');
+    const res = await request(appWith(paywall, true)).post(`/api/rounds/${ID}/pick`).set('PAYMENT-SIGNATURE', payer).send({ choice: 'UP', player: '0.0.555555' });
+    expect(res.status).toBe(200);
+    expect(res.body.pick.player).toBe('0.0.123456');
+    expect(calls).toBe(1);
+  });
+
+  it('x402: a racing payer is refused before payment while the first request for that payer is in flight', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const slow: RequestHandler = async (req, res, next) => {
+      calls += 1;
+      await gate;
+      payingAs('0.0.123456', PAYMENT)(req, res, next);
+    };
+    const payer = await signedBy('0.0.123456');
+    const first = request(appWith(slow, true)).post(`/api/rounds/${ID}/pick`).set('PAYMENT-SIGNATURE', payer).send({ choice: 'UP', player: '0.0.123456' }).then((r) => r);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    const second = await request(appWith(paywall, true)).post(`/api/rounds/${ID}/pick`).set('PAYMENT-SIGNATURE', payer).send({ choice: 'UP', player: '0.0.777777' });
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('ALREADY_PICKED');
+    expect(calls).toBe(1);
+    release();
+    expect((await first).status).toBe(200);
+  });
+
+  it('free mode ignores a PAYMENT-SIGNATURE header and checks the body player', async () => {
+    await db.pool.query("insert into picks (round_id, player_account, choice, payment_tx, paid_at) values ($1,'0.0.123456','UP',$2,$3)", [ID, PAYMENT, now.toISOString()]);
+    const payer = await signedBy('0.0.123456');
+    const free: RequestHandler = (_req, res, next) => {
+      res.locals.payment = { id: 'free-1', payer: '0.0.777777', amountTinybar: '0', mode: 'free' };
+      next();
+    };
+    const res = await request(appWith(free)).post(`/api/rounds/${ID}/pick`).set('PAYMENT-SIGNATURE', payer).send({ choice: 'UP', player: '0.0.777777' });
+    expect(res.status).toBe(200);
+    expect(res.body.pick.player).toBe('0.0.777777');
   });
 });

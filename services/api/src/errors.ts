@@ -25,6 +25,7 @@ export class ApiError extends Error {
     readonly code: ErrorCode,
     message: string,
     readonly hint: string,
+    readonly paid: boolean = false,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -37,7 +38,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, next) => {
     return;
   }
   if (err instanceof ApiError) {
-    res.status(err.status).json({ error: { code: err.code, message: err.message, hint: err.hint } });
+    res.status(err.status).json({ error: { code: err.code, message: err.message, hint: err.hint, ...(err.paid ? { paid: true } : {}) } });
     return;
   }
   const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 500 ? err.status : 500;

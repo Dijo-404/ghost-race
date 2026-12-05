@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { ENTRY_WINDOW_SECONDS } from '@ghost/protocol/constants';
+import { decodePayment } from '@ghost/pay';
 import type { Pool } from 'pg';
 import { getKv, setKv } from '@ghost/store/kv';
 import { insertPick, PaymentReplayedError, type NewPick } from '@ghost/store/picks';
@@ -7,12 +8,16 @@ import { getRound } from '@ghost/store/rounds';
 import type { RoundsRow } from '@ghost/store';
 import { ctxOf } from '../ctx.js';
 import { ApiError } from '../errors.js';
+import { parseX402Enabled } from '../x402.js';
 import { paywall } from '../paywall.js';
 
 const WINDOW_MS = ENTRY_WINDOW_SECONDS * 1000;
 const PLAYER = /^0\.0\.\d+$/;
 
 type Clock = () => Date;
+
+// shortcut: single API instance, use a unique index on picks (round_id, player_account) with a migration when scaling out
+const inFlight = new Set<string>();
 
 // Settlement sets refund-needed as soon as it voids a round, before the indexer mirrors the result.
 export async function isVoid(pool: Pool, round: { id: string; void_reason: string | null }): Promise<boolean> {
@@ -44,9 +49,31 @@ async function hasPick(pool: Pool, roundId: string, account: string): Promise<bo
   return rows.length > 0;
 }
 
-export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock } = {}): Router {
+// The payment settled, so the log line and the hint are the only record unless the caller saves one first.
+function paidUnrecorded(pick: NewPick): ApiError {
+  console.error(JSON.stringify({ event: 'paid_unrecorded', round_id: pick.round_id, payment_tx: pick.payment_tx, payer: pick.player_account }));
+  return new ApiError(
+    500,
+    'INTERNAL',
+    'The payment settled but the pick was not saved.',
+    'Do not retry: the payment settled. An operator must match the paid_unrecorded log entry.',
+  );
+}
+
+export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock; x402?: boolean } = {}): Router {
   const clock = opts.clock ?? (() => new Date());
+  const x402 = opts.x402 ?? parseX402Enabled(process.env);
   const router = Router();
+
+  // With x402 the signed payer is the account that will be charged and recorded, so it is the one checked before payment.
+  const accountOf = (header: string | undefined): string | null => {
+    if (!x402 || !header) return null;
+    try {
+      return decodePayment(header).payer;
+    } catch {
+      return null;
+    }
+  };
 
   router.post(
     '/rounds/:id/pick',
@@ -74,10 +101,23 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
           'Send the paying account as "player".',
         );
       }
+      // Claimed synchronously, so two requests for one account cannot both reach payment.
+      const account = accountOf(req.get('PAYMENT-SIGNATURE')) ?? body.player;
+      const key = `${round.id}:${account}`;
+      if (inFlight.has(key)) {
+        throw new ApiError(
+          409,
+          'ALREADY_PICKED',
+          'A pick for this account is already being processed. No payment was taken.',
+          'Wait for the first request to finish, then check whether its pick was saved.',
+        );
+      }
+      inFlight.add(key);
+      res.on('close', () => inFlight.delete(key));
       const closed = windowError(round.opens_at, clock());
       if (closed) throw closed;
       if (await isVoid(ctx.pool(), round)) throw voidError();
-      if (await hasPick(ctx.pool(), round.id, body.player)) {
+      if (await hasPick(ctx.pool(), round.id, account)) {
         throw new ApiError(409, 'ALREADY_PICKED', 'You already picked in this round.', 'No payment was taken. Wait for the next round.');
       }
       res.locals.round = round;
@@ -89,7 +129,7 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
       const ctx = ctxOf(req);
       const round = res.locals.round as RoundsRow;
       const { choice, player } = res.locals.pick as { choice: 'UP' | 'DOWN'; player: string };
-      const payment = res.locals.payment as { id: string; payer: string | null; mode: string };
+      const payment = res.locals.payment as { id: string; payer: string | null; mode: string; amountTinybar: string };
       // With x402 the body player is never used: a settled payment with no valid payer cannot be attributed.
       const account = payment.mode === 'x402' ? payment.payer : player;
       const now = clock();
@@ -106,17 +146,26 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
       }
       const pick = { round_id: round.id, player_account: account, choice, payment_tx: payment.id, paid_at: now.toISOString() };
 
-      // Two requests can pass the pre-payment check together; the second is a paid duplicate. Only a late one is recorded, as the late path does, so settlement refunds it.
-      if (await hasPick(ctx.pool(), round.id, account)) {
-        console.error(JSON.stringify({ event: 'paid_duplicate', round_id: round.id, payment_tx: payment.id, payer: account, recorded: Boolean(late) }));
-        if (!late) {
-          throw new ApiError(
-            409,
-            'ALREADY_PICKED',
-            'You already picked in this round.',
-            'The payment settled, so a refund is requested. Do not retry: an operator refunds it from the paid_duplicate log entry.',
-          );
+      let duplicate: boolean;
+      try {
+        duplicate = await hasPick(ctx.pool(), round.id, account);
+      } catch {
+        throw paidUnrecorded(pick);
+      }
+      if (duplicate) {
+        console.error(JSON.stringify({ event: 'paid_duplicate', round_id: round.id, payment_tx: payment.id, payer: account }));
+        try {
+          await setKv(ctx.pool(), `paid-duplicate:${payment.id}`, { round_id: round.id, payer: account, amountTinybar: payment.amountTinybar });
+        } catch {
+          throw paidUnrecorded(pick);
         }
+        throw new ApiError(
+          409,
+          'ALREADY_PICKED',
+          'The payment settled, but you already picked in this round.',
+          'No pick was saved, and no refund is automatic. Do not retry: an operator refunds the payment from the paid-duplicate record.',
+          true,
+        );
       }
 
       if (late) {
@@ -140,13 +189,7 @@ async function save(pool: Pool, pick: NewPick): Promise<void> {
     if (err instanceof PaymentReplayedError) {
       throw new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
     }
-    console.error(JSON.stringify({ event: 'paid_unrecorded', round_id: pick.round_id, payment_tx: pick.payment_tx, payer: pick.player_account }));
-    throw new ApiError(
-      500,
-      'INTERNAL',
-      'The payment settled but the pick was not saved.',
-      'Do not retry: the payment settled. An operator must match the paid_unrecorded log entry.',
-    );
+    throw paidUnrecorded(pick);
   }
 }
 
