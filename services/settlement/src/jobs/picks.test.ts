@@ -136,7 +136,7 @@ const validating = (fake: Fake): Pick<HcsPublisher, 'publish'> => ({
 })
 
 describe('picks job', () => {
-  it('publishes a free pick once, without verifying payment or writing the ledger', async () => {
+  it('never publishes a free dev pick, which has no transaction id to cite, and writes no ledger entry', async () => {
     const h = harness({ rows: [row({ payment_tx: 'free-abc' })] })
     await h.engine.tick()
     await h.engine.tick()
