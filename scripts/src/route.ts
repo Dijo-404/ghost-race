@@ -8,7 +8,8 @@ const TESTNETS = [11155111, 1301]
 const BAND_USD = { min: 500, max: 20000 }
 
 // Source: Uniswap token list for each chain (mainnet WETH9 and Circle USDC; Sepolia testnet WETH and
-// Circle USDC; Unichain Sepolia OP-stack WETH predeploy and Circle USDC). Not yet checked against the live list.
+// Circle USDC; Unichain Sepolia OP-stack WETH predeploy and Circle USDC). The Trading API returned
+// usable quotes for these addresses on all three chains on 2026-12-04.
 const TOKENS: Record<number, { WETH: string; USDC: string }> = {
   1: { WETH: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2', USDC: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48' },
   11155111: { WETH: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14', USDC: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238' },
