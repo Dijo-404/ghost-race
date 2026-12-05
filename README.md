@@ -138,12 +138,13 @@ Which parts are live today: the three topics and the two accounts exist on Heder
 - **Scoring is quote-based.** Swap profit and loss is never presented as performance. Performance comes only from the two Uniswap quotes per round.
 - **Thin pools.** Sepolia pools are thin, so testnet swaps can be skipped or fail. A skipped swap is shown as "Swap skipped." in Verify; it is not hidden.
 - **Free picks are not public.** With `X402_ENABLED=false`, entries get a `free-` payment ID. Settlement does not write them to HCS and books no ledger entry. Those picks are for playtesting only.
-- **Browser payment is not x402 yet.** The web app pays by a direct HashPack transfer. It does not match the facilitator contract in [docs/x402.md](docs/x402.md), so a browser payment cannot settle through the facilitator until that changes.
-- **Some live runs are pending.** Not yet run: a live Uniswap swap on Sepolia, a browser HashPack payment, and a hosted deploy. Nothing in this README is a live result unless its row or [docs/live.md](docs/live.md) says so.
-- **Unverified links.** HashScan pages were not checked from our build environment (see the prize map note).
-- **Ledger rules.** Revenue and cost are in tinybar. Sepolia gas is shown separately and never added to tinybar. Team accounts are listed and excluded from revenue.
+- **Browser payment is untested with a real wallet.** The web app builds a partially signed x402 v2 transfer for HashPack to sign, the same payload the CLI payer sends, and that payload settles through the facilitator (see [docs/x402.md](docs/x402.md)). No one has run it with a real HashPack wallet and a WalletConnect project yet.
+- **Some live runs are pending.** Verified live on 2026-12-05: the race loop on HCS, paid entries through the facilitator, a refund, a paid fortune, the ENS records and a recorded failed `setAddr` (see [docs/live.md](docs/live.md)). Not yet run: a live Uniswap swap on Sepolia, a browser HashPack payment, and a hosted deploy.
+- **The ghost does not trade yet.** Its momentum model still has placeholder coefficients (`a=0`, `b=0`), so it seals FLAT every round. In the 12-round live run every row shows Rule 6 as `swap_skipped` (`not_planned`) and a Brier score of 0.25. The Verify page shows this plainly; it is not hidden. An UP swap would also be vetoed on the current Sepolia pool, which prices ETH about 33 times above mainnet.
+- **HashScan links.** HashScan pages render in a browser but answer HTTP 404 to curl, so a script cannot check them; they were opened in a browser on 2026-12-05.
+- **Ledger rules.** Revenue and cost are in tinybar. Sepolia gas is shown separately and never added to tinybar. Team accounts are excluded from revenue: the operator 0.0.11717277 and the seeded test players 0.0.11741824, 0.0.11741879, 0.0.11741920, 0.0.11741996, 0.0.11742112, 0.0.11742113 and 0.0.11742114.
 - **Prize claims need evidence.** We claim the Hedera Most Profitable Agent prize only with 15 or more distinct outside payers in `/api/ledger`.
-- **Open ENS scope.** The `ghostrace.record` key scope (per key or per record type) is still to be confirmed at the ENSv2 workshop. Until then the README describes the scope as the code writes it.
+- **ENS scope.** Confirmed live: the ghost hot key holds `setText` on `ghostrace.record` only (a per-key grant) and cannot write `addr`; its `setAddress` call reverted with `EACUnauthorizedAccountRoles` (see the failed `setAddr` transaction in [docs/live.md](docs/live.md)).
 
 ## License
 
