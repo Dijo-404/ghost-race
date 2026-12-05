@@ -2,6 +2,7 @@
 
 import { useParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
+import { ApiError } from '@/lib/api'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { Replay } from '@/components/replay/Replay'
 import { loadReplay } from '@/components/replay/source'
@@ -20,7 +21,10 @@ export default function ReplayPage() {
         if (!stopped) setInput(r)
       })
       .catch((err) => {
-        if (!stopped) setError(err instanceof Error ? err.message : 'Could not load the round.')
+        if (!stopped) {
+          const message = err instanceof Error ? err.message : 'Could not load the round.'
+          setError(`${message} ${err instanceof ApiError ? err.hint : 'Try again in a few seconds.'}`)
+        }
       })
     return () => {
       stopped = true
