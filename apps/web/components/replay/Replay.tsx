@@ -2,9 +2,11 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { env } from '../../lib/env'
+import { Button } from '../ui/Button'
+import { Card } from '../ui/Card'
+import { ChartWindow } from '../ui/ChartWindow'
 import { buildTimeline, priceLine, visibleCount, type PriceLine, type ReplayInput } from './timeline'
 
-const BUTTON = 'min-h-11 rounded-md border border-line px-4 text-sm font-semibold text-paper disabled:text-muted'
 const SPEEDS = [1, 4] as const
 
 function subscribeMotion(onChange: () => void) {
@@ -69,19 +71,18 @@ export function Replay({ input }: { input: ReplayInput }) {
         <p className="text-sm text-muted">{SOURCE}</p>
 
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className={BUTTON} onClick={togglePlay}>
+          <Button variant="primary" onClick={togglePlay}>
             {running ? 'Pause' : 'Play'}
-          </button>
+          </Button>
           {SPEEDS.map((s) => (
-            <button
+            <Button
               key={s}
-              type="button"
-              className={BUTTON}
+              variant={speed === s ? 'secondary' : 'tertiary'}
               aria-pressed={speed === s}
               onClick={() => setSpeed(s)}
             >
               {s}x
-            </button>
+            </Button>
           ))}
         </div>
 
@@ -96,7 +97,7 @@ export function Replay({ input }: { input: ReplayInput }) {
             setPlaying(false)
             setElapsed(Number(e.target.value))
           }}
-          className="w-full"
+          className="w-full accent-primary"
         />
 
         {line ? (
@@ -106,8 +107,8 @@ export function Replay({ input }: { input: ReplayInput }) {
         )}
       </div>
 
-      <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-line bg-panel p-5">
-        <h2 className="text-lg font-semibold">Timeline</h2>
+      <Card className="flex min-w-0 flex-col gap-4 p-5">
+        <h2 className="text-headline text-paper">Timeline</h2>
         <ol className="flex flex-col gap-3">
           {events.map((e, i) => (
             <li key={`${e.kind}-${e.atMs}`} className={`text-sm ${i < shown ? 'text-paper' : 'text-muted'}`}>
@@ -115,7 +116,7 @@ export function Replay({ input }: { input: ReplayInput }) {
             </li>
           ))}
         </ol>
-      </div>
+      </Card>
     </section>
   )
 }
@@ -131,12 +132,13 @@ function RaceLine({ line, now }: { line: PriceLine; now: number }) {
   const range = Math.max(hi - lo, 1e-9)
   const y = (p: number) => 90 - ((p - lo) / range) * 80
   const endY = y(from + (to - from) * f)
+  const summary = `Open quote ${line.from}, close quote ${line.to}. Line drawn to ${Math.round(f * 100)}% of the round.`
   return (
-    <figure className="flex flex-col gap-2">
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Race line" className="h-56 w-full lg:h-96">
+    <ChartWindow title="price.window" summary={summary}>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Race line" className="h-56 w-full text-ghost lg:h-96">
         <line x1={0} y1={y(from)} x2={100 * f} y2={endY} stroke="currentColor" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
       </svg>
-      <figcaption className="text-sm text-muted">{`Open quote ${line.from}, close quote ${line.to}. Line drawn to ${Math.round(f * 100)}% of the round.`}</figcaption>
-    </figure>
+      <p className="mt-2 text-sm text-muted">{summary}</p>
+    </ChartWindow>
   )
 }

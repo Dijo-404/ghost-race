@@ -2,6 +2,7 @@
 
 import { useParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
+import { PageHeader } from '@/components/ui/PageHeader'
 import { Replay } from '@/components/replay/Replay'
 import { loadReplay } from '@/components/replay/source'
 import type { ReplayInput } from '@/components/replay/timeline'
@@ -26,17 +27,18 @@ export default function ReplayPage() {
     }
   }, [id])
 
-  if (error) return <p role="alert" className="text-sm">{error}</p>
+  if (error) return <p role="alert" className="text-sm text-paper">{error}</p>
   if (!input) return <p className="text-sm text-muted">Loading the round from the Mirror Node…</p>
   if (input.result === null) {
     return <p className="text-sm text-muted">This round has no result on HCS yet. The replay opens when it finishes.</p>
   }
   return (
     <div className="flex flex-col gap-6">
-      <header className="space-y-2 border-b border-line pb-6">
-        <h1 className="text-2xl font-semibold tracking-tight lg:text-4xl">Round replay</h1>
-        <p className="break-all font-mono text-sm text-muted">{roundParam(id)}</p>
-      </header>
+      <PageHeader
+        eyebrow="Replay"
+        title="Round replay"
+        description={<span className="break-all font-mono text-sm">{roundParam(id)}</span>}
+      />
       <Replay input={input} />
     </div>
   )

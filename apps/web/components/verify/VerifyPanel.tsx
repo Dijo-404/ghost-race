@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { Button } from '../ui/Button'
 import { checkRound, type Check } from './check'
 import { loadRound, type Round } from './input'
 import { buildRows, headerOf, type Row, type RowState } from './model'
@@ -10,7 +11,7 @@ const STEP_MS = 400
 const TICK_MS = 1000
 
 const MARK: Record<RowState, string> = {
-  pending: 'border-line',
+  pending: 'border-edge-strong',
   ok: 'border-win bg-win',
   fail: 'border-fail bg-fail',
   waiting: 'border-muted',
@@ -42,13 +43,13 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
   const settled = shown >= rows.length
   const header = settled ? headerOf(rows) : { tone: 'neutral' as const, text: 'Checking…' }
   const tone = header.tone === 'fail' ? 'text-fail' : header.tone === 'ok' ? 'text-win' : 'text-muted'
-  const edge = header.tone === 'fail' ? 'border-fail' : header.tone === 'ok' ? 'border-win' : 'border-line'
+  const edge = header.tone === 'fail' ? 'border-fail' : header.tone === 'ok' ? 'border-win' : 'border-edge-strong'
 
   return (
     <>
-      <h2 className={`w-fit rounded-md border px-3 py-1.5 text-base font-semibold ${tone} ${edge}`}>{header.text}</h2>
+      <h2 className={`w-fit rounded-md border px-3 py-1.5 text-headline font-semibold ${tone} ${edge}`}>{header.text}</h2>
       {tamper && (
-        <p className="rounded-md border border-fail px-3 py-2 text-sm text-fail">
+        <p className="rounded-xl border border-fail px-4 py-3 text-sm text-fail">
           Tampered copy: salt changed. Only this copy is checked; nothing is sent.
         </p>
       )}
@@ -57,7 +58,7 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
           const state: RowState = i < shown ? row.state : 'pending'
           const expanded = open === i
           return (
-            <li key={row.rule} className={`rounded-xl border border-line bg-panel p-4 ${expanded ? 'md:col-span-2' : ''}`}>
+            <li key={row.rule} className={`rounded-xl border border-edge bg-surface-1 p-4 ${expanded ? 'md:col-span-2' : ''}`}>
               <div className="flex items-start gap-3">
                 <span aria-hidden className={`mt-1 size-3 shrink-0 rounded-full border-2 ${MARK[state]}`} />
                 <button
@@ -77,13 +78,13 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
                   href={row.link}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="ml-6 mt-2 inline-block text-xs text-ghost underline"
+                  className="ml-6 mt-2 inline-block text-xs text-ghost underline underline-offset-4"
                 >
                   Open source
                 </a>
               )}
               {expanded && state !== 'pending' && (
-                <pre className="ml-6 mt-2 max-h-96 overflow-auto rounded-md bg-ink p-3 font-mono text-xs text-muted">
+                <pre className="ml-6 mt-2 max-h-96 overflow-auto rounded-lg bg-ink p-3 font-mono text-xs text-muted">
                   {JSON.stringify(row.evidence, null, 2)}
                 </pre>
               )}
@@ -150,7 +151,7 @@ export function VerifyPanel({ id }: { id: string }) {
           <ul className="ml-4 list-disc">
             {round.unparsed.map((u) => (
               <li key={`${u.ref.topicId}-${u.ref.sequence}`}>
-                <a href={u.ref.url} target="_blank" rel="noopener noreferrer" className="underline">
+                <a href={u.ref.url} target="_blank" rel="noopener noreferrer" className="text-primary-hover underline underline-offset-4">
                   {u.ref.topicId} #{u.ref.sequence}
                 </a>{' '}
                 {u.reason}
@@ -161,15 +162,9 @@ export function VerifyPanel({ id }: { id: string }) {
       )}
       <p className="text-xs text-muted">Rule 6 is evidence, not scoring: the round still scores.</p>
       {round.input.reveal ? (
-        <button
-          type="button"
-          role="switch"
-          aria-checked={tamper}
-          onClick={toggleTamper}
-          className="min-h-11 self-start rounded-md border border-line px-4 text-sm text-paper"
-        >
+        <Button variant="secondary" role="switch" aria-checked={tamper} onClick={toggleTamper} className="self-start">
           Tamper test: {tamper ? 'on' : 'off'}
-        </button>
+        </Button>
       ) : (
         <p className="text-sm text-muted">Nothing revealed to tamper with.</p>
       )}
