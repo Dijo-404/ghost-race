@@ -37,15 +37,27 @@ Smartest DeFi Agent does not depend on payer count.
 
 ## Hedera
 
-Ghost Race's ghost is a Hedera testnet account (account ID: fill from #57). It takes x402 entry fees and fortune sales from outside players, and pays its own refunds and its own commit and reveal HCS fees; the operator account pays `rounds` and `ledger` fees. Sealed commits and reveals go to the `commits` topic; quotes, picks, results and settlements to `rounds`; ledger entries to `ledger`. `GET /api/ledger` counts `totals.distinctOutsidePayers`, the distinct outside accounts with settled payments (`isTeam: false`); revenue sums into `revenueTinybar`. Gas (`gasCostWei`) stays in wei and is never added to tinybar totals. Mirror Node confirms each payment settled, and every entry links to HashScan. Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
+Hedera Consensus Service is the public record. The `commits` topic holds the sealed commit and the reveal. The `rounds` topic holds quotes, picks, results and settlements, and the `ledger` topic holds revenue and cost entries (threshold key of ghost and operator). Paid routes use x402 with the Blocky402 facilitator on Hedera testnet; that path is not yet settled live.
+
+Live IDs (from the README prize map, read 2026-12-04): topics `0.0.11729595` (commits), `0.0.11729596` (rounds), `0.0.11729597` (ledger); ghost account `0.0.11729591`; operator account `0.0.11717277`. At the check, all three topics had no messages yet. x402 settlement transaction: pending (none sent).
+
+Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
 
 ## Uniswap
 
-Every round is priced by Uniswap Trading API quotes (`POST /quote`, WETH to USDC, mainnet `chainId: 1`). Each quote is logged with its `quoteId`, `amountOut` and request time to the `rounds` topic. The ghost executes its sealed plan as a testnet swap through the same API. Its swap transaction hash goes into the reveal message. All calls share one client and one token bucket under the per-key Uniswap rate limit. A skipped swap shows as `swap_skipped` with its `swapError`; we never fake a swap. Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
+Uniswap Trading API prices each round: opening and closing quotes, WETH to USDC on Ethereum mainnet (`QUOTE_CHAIN_ID=1`). The ghost's revealed plan executes as a testnet swap on Sepolia (`SWAP_CHAIN_ID=11155111`) through the Sepolia router, with Permit2 approvals. Every swap passes the guardrails (kill switch, per-swap and daily caps, slippage) before it is sent.
+
+Live facts (2026-12-04 probe, quote calls only): mainnet quote of 1 WETH to USDC returned 1583.77 USDC; Sepolia and Unichain Sepolia quotes returned, and the probe calls those pools thin. No quote ID, swap transaction hash or approval is recorded yet. Swap: pending, no swap has run.
+
+Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
 
 ## ENS
 
-The ghost lives at the ENSv2 name `moth.<parent>.eth` on Sepolia (parent name: fill from #52). The frontend reads its payout address, endpoints and Hedera IDs from records, never hard-coded. A scoped hot key writes `ghostrace.record` only (`setText`). The demo shows the hot key's `setAddr` attempt, which reverts; its transaction hash (fill from #57) is linked in the README prize map. Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
+The ghost has an ENSv2 name on Sepolia. The hot key is meant to write the `ghostrace.record` text record only, and the negative run below tests that it cannot change the payout address. The frontend resolves the name and reads the record instead of hard-coding it.
+
+Live facts (README prize map): parent name `ghost-run.eth` (registered on Sepolia, reported by the team; not checked from this repo). Intended ghost name `moth.ghost-run.eth`. Resolver `0xadFf96815051fD1Cb5C0f5c68b98F60eE747E149`. Record setup: pending funding. Pending: no transaction hash exists yet. The negative `setAddr` run (expected revert `EACUnauthorizedAccountRoles`) is pending funding.
+
+Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
 
 ## Human tracker rows
 
