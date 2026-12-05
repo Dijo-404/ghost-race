@@ -336,3 +336,23 @@ def test_init_schema_adopts_tx_id_for_unpaid_legacy_row(migration_engine: Engine
     row = Vault(migration_engine).reserve_refund("r-legacy", "0.0.9", "10", "0.0.G@1.0")
     assert row.tx_id == "0.0.G@1.0"
     assert row.amount_tinybar == "10"
+
+
+def test_get_vault_builds_one_cached_vault_from_settings(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ghost import vault as vault_module
+    from ghost.config import get_settings
+
+    url = f"sqlite:///{tmp_path / 'ghost.db'}"
+    monkeypatch.setenv("GHOST_DATABASE_URL", url)
+    get_settings.cache_clear()
+    vault_module.get_vault.cache_clear()
+    try:
+        first = vault_module.get_vault()
+        assert isinstance(first, Vault)
+        assert vault_module.get_vault() is first
+        assert first.put_if_absent(rec())[1] is True
+    finally:
+        vault_module.get_vault.cache_clear()
+        get_settings.cache_clear()
