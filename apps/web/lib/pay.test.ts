@@ -10,6 +10,8 @@ import { WalletError } from './wallet'
 const wc = vi.hoisted(() => {
   const handlers = new Map<string, (e: { topic: string; params?: unknown }) => void>()
   const sessions = new Set<string>()
+  // The stored session's hedera namespace; the SDK rewrites it before it emits session_update.
+  const stored = { accounts: ['hedera:testnet:0.0.123456'], methods: ['hedera_signTransaction'], events: [] as string[] }
   const client = {
     on: (name: string, fn: (e: { topic: string; params?: unknown }) => void) => {
       handlers.set(name, fn)
@@ -17,7 +19,7 @@ const wc = vi.hoisted(() => {
     session: {
       get: (t: string) => {
         if (!sessions.has(t)) throw new Error('Missing or invalid. Record was not found in registry')
-        return {}
+        return { namespaces: { hedera: stored } }
       },
       getAll: () => [...sessions].map((topic) => ({ topic, namespaces: { hedera: { accounts: ['hedera:testnet:0.0.123456'], methods: ['hedera_signTransaction'] } } })),
     },
@@ -31,7 +33,7 @@ const wc = vi.hoisted(() => {
     request: vi.fn(async (_args: unknown): Promise<unknown> => ({})),
     disconnect: vi.fn(async () => undefined),
   }
-  return { client, handlers, sessions, initFailures: { left: 0 } }
+  return { client, handlers, sessions, stored, initFailures: { left: 0 } }
 })
 
 vi.mock('@walletconnect/sign-client', () => ({
@@ -377,6 +379,7 @@ describe('wallet', () => {
 
   beforeEach(() => {
     wc.sessions.clear()
+    Object.assign(wc.stored, { accounts: ['hedera:testnet:0.0.123456'], methods: ['hedera_signTransaction'] })
     wc.client.request.mockReset()
     wc.client.request.mockImplementation(async () => ({}))
     wc.initFailures.left = 0
@@ -524,30 +527,29 @@ describe('wallet', () => {
     const outcome = wallet.signTransfer(REQUIREMENTS, '0.0.123456').then(() => 'signed', (e: Error) => e.message)
     await new Promise((r) => setTimeout(r, 0))
 
+    wc.stored.accounts = ['hedera:testnet:0.0.777']
     wc.handlers.get('session_update')?.({
       topic: 'topic-1',
-      params: { namespaces: { hedera: { accounts: ['hedera:testnet:0.0.777'], methods: ['hedera_signTransaction'], events: [] } } },
+      params: { namespaces: { hedera: wc.stored } },
     })
 
     expect(await outcome).toMatch(/changed the account while signing/)
     expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.777' })
   })
 
-  it('follows an accountsChanged session event and ignores other events and other topics', async () => {
+  it('ignores session_event accountsChanged and session updates for other topics', async () => {
     const wallet = await connectedWallet()
-
-    wc.handlers.get('session_event')?.({ topic: 'topic-1', params: { event: { name: 'chainChanged', data: 'hedera:mainnet' }, chainId: 'hedera:testnet' } })
-    wc.handlers.get('session_update')?.({
-      topic: 'other-topic',
-      params: { namespaces: { hedera: { accounts: ['hedera:testnet:0.0.888'], methods: ['hedera_signTransaction'], events: [] } } },
-    })
-    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
 
     wc.handlers.get('session_event')?.({
       topic: 'topic-1',
       params: { event: { name: 'accountsChanged', data: ['hedera:testnet:0.0.888'] }, chainId: 'hedera:testnet' },
     })
-    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.888' })
+    wc.stored.accounts = ['hedera:testnet:0.0.888']
+    wc.handlers.get('session_update')?.({
+      topic: 'other-topic',
+      params: { namespaces: { hedera: wc.stored } },
+    })
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
   })
 
   it('drops the account when a session update leaves no account that can sign', async () => {
@@ -555,9 +557,10 @@ describe('wallet', () => {
     const seen: string[] = []
     wallet.subscribeWallet((s) => seen.push(s.status))
 
+    wc.stored.methods = []
     wc.handlers.get('session_update')?.({
       topic: 'topic-1',
-      params: { namespaces: { hedera: { accounts: ['hedera:testnet:0.0.123456'], methods: [], events: [] } } },
+      params: { namespaces: { hedera: wc.stored } },
     })
 
     expect(wallet.getWalletSession()).toBeNull()

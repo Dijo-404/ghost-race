@@ -32,9 +32,12 @@ const fake = vi.hoisted(() => {
     unsubscribed: [] as string[],
     expired: [] as string[],
     keychain: new Set<string>(),
+    handlers: new Map<string, (e: unknown) => void>(),
   }
   const client = {
-    on: () => {},
+    on: (name: string, fn: (e: unknown) => void) => {
+      fake.state.handlers.set(name, fn)
+    },
     core: {
       relayer: {
         unsubscribe: async (t: string) => {
@@ -171,6 +174,7 @@ beforeEach(() => {
   fake.state.unsubscribed = []
   fake.state.expired = []
   fake.state.keychain = new Set()
+  fake.state.handlers = new Map()
   fake.state.reply = signing()
   vi.stubGlobal('window', { location: { origin: 'https://ghost.test' } })
   vi.stubGlobal(
@@ -340,6 +344,63 @@ describe('wallet pairing', () => {
       expect(wallet.getWalletSession()).toBeNull()
     }
     expect(fake.state.disconnects).toEqual(['t1', 't1'])
+  })
+})
+
+describe('wallet account changes in the session', () => {
+  const fire = (name: string, event: unknown) => fake.state.handlers.get(name)?.(event)
+
+  it('follows a session_update to another testnet account and a reload restores it', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.topics.set('t1', session(['hedera:testnet:0.0.888']))
+
+    fire('session_update', { topic: 't1', params: { namespaces: session(['hedera:testnet:0.0.888']).namespaces } })
+
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.888' })
+    const reloaded = await load()
+    reloaded.subscribeWallet(() => {})
+    await settle()
+    expect(reloaded.getWalletSession()).toEqual({ accountId: '0.0.888' })
+    expect(fake.state.connects).toBe(1)
+  })
+
+  it('ignores session_event accountsChanged, including one for another chain', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+
+    fire('session_event', { topic: 't1', params: { event: { name: 'accountsChanged', data: ['0.0.888'] }, chainId: 'hedera:testnet' } })
+    fire('session_event', { topic: 't1', params: { event: { name: 'accountsChanged', data: ['hedera:mainnet:0.0.9'] }, chainId: 'hedera:mainnet' } })
+
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+  })
+
+  it('drops the session from storage when an update leaves no testnet signing account', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.topics.set('t1', session(['hedera:mainnet:0.0.888']))
+
+    fire('session_update', { topic: 't1', params: { namespaces: session(['hedera:mainnet:0.0.888']).namespaces } })
+    await settle()
+
+    expect(wallet.getWalletSession()).toBeNull()
+    expect(fake.state.disconnects).toEqual(['t1'])
+    expect(fake.state.topics.has('t1')).toBe(false)
+    const reloaded = await load()
+    reloaded.subscribeWallet(() => {})
+    await settle()
+    expect(reloaded.getWalletSession()).toBeNull()
+    expect(fake.state.connects).toBe(1)
+  })
+
+  it('signs out when a session_update arrives for a session the SDK no longer holds', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.topics.delete('t1')
+
+    fire('session_update', { topic: 't1', params: { namespaces: session().namespaces } })
+
+    expect(wallet.getWalletSession()).toBeNull()
   })
 })
 

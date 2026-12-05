@@ -150,10 +150,7 @@ function getClient(): Promise<SignClient> {
     }).then((sc) => {
       sc.on('session_delete', (e) => forget(e.topic))
       sc.on('session_expire', (e) => forget(e.topic))
-      sc.on('session_update', (e) => followAccount(e.topic, accountOf({ topic: e.topic, namespaces: e.params.namespaces })))
-      sc.on('session_event', (e) => {
-        if (e.params.event.name === 'accountsChanged') followAccount(e.topic, accountIn(e.params.event.data))
-      })
+      sc.on('session_update', (e) => followSession(sc, e.topic))
       return sc
     }, (err: unknown) => {
       if (client === init) client = undefined
@@ -172,10 +169,13 @@ function forget(deleted: string) {
   setState({ status: 'disconnected' })
 }
 
-// A switch inside the same session moves the page to the new account; an account that cannot sign ends it.
-function followAccount(t: string, accountId: string | null): void {
-  if (topic !== t || state.status !== 'connected' || accountId === state.accountId) return
-  if (!accountId) return forget(t)
+// Reads the stored session: the SDK writes a session_update there before emitting it. session_event is not followed, since its chain is not checked.
+function followSession(sc: SignClient, t: string): void {
+  if (topic !== t || state.status !== 'connected') return
+  if (!sessionExists(sc, t)) return forget(t)
+  const accountId = accountOf({ topic: t, namespaces: sc.session.get(t).namespaces })
+  if (!accountId) return void disconnectWallet()
+  if (accountId === state.accountId) return
   interruptSigning()
   setState({ status: 'connected', accountId })
 }
