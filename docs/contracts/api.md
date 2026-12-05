@@ -135,6 +135,28 @@ The record is the ghost against the market, independent of players. `w` counts r
 
 Revenue counts only entries with `isTeam: false` whose payment is confirmed settled on the Mirror Node. Entries with unit `wei` are summed only into `gasCostWei`. Entries also carry `unit` and optional `payee`.
 
+## GET /api/players/:account
+
+`:account` must match `0.0.N`. Any other value is `400 INVALID_PLAYER`. An account with no picks is `200` with an empty `picks` list and zero totals, not an error.
+
+```json
+{
+  "account": "0.0.123456",
+  "picks": [{
+    "roundId": "r-2026-12-05T10:05Z", "choice": "UP", "outcome": "player_beats_ghost",
+    "paymentTx": "0.0.123456@1764929110.000000000", "refundTx": "0.0.G@1764929200.000000000",
+    "paidAt": "2026-12-05T10:05:12Z", "ref": "HcsRef"
+  }],
+  "totals": { "picks": 3, "wins": 1, "losses": 1, "refundedTinybar": "50000000", "paidTinybar": "150000000" }
+}
+```
+
+- `picks` is newest first and holds at most 100 entries.
+- `outcome` is the stored pick outcome: `player_beats_ghost`, `tie`, `ghost_wins`, `both_lose`, `void` or `late`. It is `null` while the round is unscored.
+- `refundTx` is the pick's refund transaction, or its refund record when the pick row has none. `null` when not refunded.
+- `ref` is the HcsRef of the pick message on the rounds topic, `null` until it is published.
+- `totals` covers all the account's picks, not only the 100 listed. `wins` counts `player_beats_ghost`, `losses` counts `ghost_wins`. `refundedTinybar` is refunded picks times `ENTRY_FEE_TINYBAR`. `paidTinybar` sums the confirmed entry revenue on the ledger for these payments.
+
 ## GET /api/prices?minutes=60
 
 Public price series for the race chart and the live move, served from the settlement sampler. `minutes` is 1 to 240.
