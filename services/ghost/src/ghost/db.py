@@ -43,10 +43,15 @@ def make_engine(url: str | None = None) -> Engine:
     return create_engine(url)
 
 
+SCHEMA_LOCK = 7_340_117_301
+
+
 def init_schema(engine: Engine) -> None:
-    metadata.create_all(engine)
     preparer = engine.dialect.identifier_preparer
     with engine.begin() as conn:
+        if engine.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": SCHEMA_LOCK})
+        metadata.create_all(conn)
         for table in metadata.sorted_tables:
             present = {col["name"] for col in inspect(conn).get_columns(table.name)}
             for column in table.columns:

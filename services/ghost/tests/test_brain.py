@@ -104,9 +104,7 @@ def test_build_plan_rejects_bad_max_swap(max_swap: float) -> None:
         build_plan(0.9, max_swap_usd=max_swap)
 
 
-@pytest.mark.parametrize(
-    "price", ["Infinity", "-Infinity", "NaN", "-5", "0", "abc", True, 3412.55]
-)
+@pytest.mark.parametrize("price", ["Infinity", "-Infinity", "NaN", "-5", "0", "abc", True, 3412.55])
 def test_price_client_rejects_bad_price(price: object) -> None:
     row = {"ts": "2026-12-05T10:00:00Z", "price": price, "quoteId": "q1"}
     client, seen = client_with(lambda _: httpx.Response(200, json={"samples": [row]}))
