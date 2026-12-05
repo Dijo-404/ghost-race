@@ -54,17 +54,21 @@ export function toMirrorTxId(txId: string): string {
 export async function fetchTopicMessages(
   mirrorUrl: string,
   topicId: string,
-  opts: { afterSequence?: number; limit?: number; fetch?: typeof fetch } = {},
+  opts: { afterSequence?: number; fromSeconds?: number; limit?: number; fetch?: typeof fetch } = {},
 ): Promise<MirrorMessage[]> {
   checkTopic(topicId)
   const fetchFn = opts.fetch ?? fetch
   const afterSequence = opts.afterSequence ?? 0
   // The Mirror Node answers 400 to sequencenumber=gt:0, so a first read sends no sequencenumber.
   const limit = opts.limit ?? Infinity
+  if (opts.fromSeconds !== undefined && !Number.isSafeInteger(opts.fromSeconds)) {
+    throw new TypeError(`fromSeconds must be whole seconds, got ${opts.fromSeconds}`)
+  }
   const out: MirrorMessage[] = []
   const seen = new Set<string>()
   const after = afterSequence > 0 ? `&sequencenumber=gt:${afterSequence}` : ''
-  let url: string | null = `${base(mirrorUrl)}/api/v1/topics/${topicId}/messages?order=asc${after}&limit=${PAGE_SIZE}`
+  const from = opts.fromSeconds === undefined ? '' : `&timestamp=gte:${opts.fromSeconds}`
+  let url: string | null = `${base(mirrorUrl)}/api/v1/topics/${topicId}/messages?order=asc${after}${from}&limit=${PAGE_SIZE}`
   while (url !== null && out.length < limit) {
     if (seen.has(url)) throw new MirrorError('bad_response', 'links.next repeats a page')
     seen.add(url)

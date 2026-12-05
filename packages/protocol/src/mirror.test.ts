@@ -109,6 +109,18 @@ describe('fetchTopicMessages', () => {
     expect(urls[0]).toContain('sequencenumber=gt:5')
   })
 
+  it('passes fromSeconds as a consensus lower bound', async () => {
+    const { fetch, urls } = fakeFetch([{ status: 200, body: { messages: [], links: { next: null } } }])
+    await fetchTopicMessages(MIRROR, COMMITS, { fetch, fromSeconds: 1796465040 })
+    expect(urls[0]).toBe(`${MIRROR}/api/v1/topics/${COMMITS}/messages?order=asc&timestamp=gte:1796465040&limit=100`)
+  })
+
+  it('rejects a fractional fromSeconds before any request', async () => {
+    const { fetch, urls } = fakeFetch([{ status: 200, body: { messages: [], links: { next: null } } }])
+    await expect(fetchTopicMessages(MIRROR, COMMITS, { fetch, fromSeconds: 1.5 })).rejects.toThrow(TypeError)
+    expect(urls).toHaveLength(0)
+  })
+
   it('throws not_found on 404', async () => {
     const { fetch } = fakeFetch([{ status: 404 }])
     await expect(fetchTopicMessages(MIRROR, COMMITS, { fetch })).rejects.toMatchObject({ kind: 'not_found', status: 404 })
