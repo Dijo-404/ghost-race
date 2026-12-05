@@ -8,7 +8,7 @@ Conventions:
 - Amounts in tinybar are decimal strings. Times are ISO 8601 UTC. Consensus timestamps are Mirror Node `seconds.nanos` strings.
 - `HcsRef` = `{"topicId":"0.0.T","sequence":123,"consensusTimestamp":"1764929110.123456789","url":"https://hashscan.io/testnet/topic/0.0.T?s=123"}`.
 - Errors: HTTP 4xx/5xx with `{"error":{"code":"ENTRY_CLOSED","message":"The entry window closed 3 s ago.","hint":"Wait for the next round."}}`. Every message says what happened and what to do.
-- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `ALREADY_PICKED`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `INVALID_HORIZON`, `UPSTREAM_UNAVAILABLE`, `NOT_FOUND`, `INTERNAL`.
+- Codes: `ENTRY_CLOSED`, `ROUND_NOT_FOUND`, `FORTUNE_NOT_FOUND`, `INVALID_CHOICE`, `INVALID_PLAYER`, `ALREADY_PICKED`, `PAYMENT_REPLAYED`, `PAYMENT_NOT_SETTLED`, `GHOST_PAUSED`, `INVALID_HORIZON`, `INVALID_LIMIT`, `UPSTREAM_UNAVAILABLE`, `NOT_FOUND`, `INTERNAL`.
 
 ## GET /api/rounds/current
 
@@ -46,6 +46,28 @@ Conventions:
 ```
 
 `reveal`, `result`, `closeQuote` are `null` until they exist. `plan` and `salt` are never present before the reveal message exists on HCS.
+
+## GET /api/rounds?limit=N
+
+Recent rounds, newest first (by `opensAt`). `limit` is an integer from 1 to 50, default 12. Any other value (`0`, `51`, `abc`, `1.5`, an empty value) is `400 INVALID_LIMIT`. An empty cache is `200` with `[]`.
+
+```json
+[{
+  "id": "r-2026-12-05T10:05Z",
+  "state": "revealed",
+  "opensAt": "2026-12-05T10:05:00Z",
+  "closesAt": "2026-12-05T10:10:00Z",
+  "commit": "HcsRef or null",
+  "ghostDir": "DOWN",
+  "result": { "status": "ok", "moveBps": -12, "flat": false, "ghostCorrect": true },
+  "resultRef": "HcsRef or null"
+}]
+```
+
+- `state` is derived the same way as `GET /api/rounds/current`.
+- `ghostDir` is `null` until the reveal is indexed.
+- `result` is `null` while the round is unscored. A void round has `result: {"status":"void","moveBps":null,"flat":null,"ghostCorrect":null}`. The list has no `brier` or `reason`; use `GET /api/rounds/:id` for those.
+- `resultRef` is the HcsRef of the result message, `null` until it is published.
 
 ## POST /api/rounds/:id/pick (x402, entry fee)
 
