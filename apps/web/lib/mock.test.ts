@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest'
 import { cookieStage } from '../components/fortune/stage'
 import { mockFortune } from './mock'
@@ -24,5 +25,16 @@ describe('mock fortune stages', () => {
 
   it('returns undefined for an unknown id', () => {
     expect(mockFortune('f-00000000')).toBeUndefined()
+  })
+})
+
+describe('mock round state', () => {
+  it('lets a browser session pick its own state and rejects an unknown one', async () => {
+    const { mockCurrentRound } = await import('./mock')
+    window.localStorage.setItem('ghostrace.mockState', 'racing')
+    expect(mockCurrentRound().state).toBe('racing')
+    window.localStorage.setItem('ghostrace.mockState', 'nope')
+    expect(() => mockCurrentRound()).toThrow('not one of')
+    window.localStorage.removeItem('ghostrace.mockState')
   })
 })

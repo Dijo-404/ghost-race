@@ -587,10 +587,12 @@ export function mockPrices(minutes = 60): Prices {
   return { pair: 'WETH/USDC', samples }
 }
 
+// A browser can pick the state for itself (localStorage ghostrace.mockState) so several sessions can test different states against one mock dev server.
 function roundStateFromEnv(): RoundState {
-  const raw = process.env.NEXT_PUBLIC_MOCK_ROUND_STATE || 'entry'
+  const local = typeof window === 'undefined' ? null : window.localStorage?.getItem('ghostrace.mockState')
+  const raw = local || process.env.NEXT_PUBLIC_MOCK_ROUND_STATE || 'entry'
   if (!(ROUND_STATES as string[]).includes(raw)) {
-    throw new Error(`NEXT_PUBLIC_MOCK_ROUND_STATE=${raw} is not one of ${ROUND_STATES.join(', ')}.`)
+    throw new Error(`Mock round state ${raw} is not one of ${ROUND_STATES.join(', ')}.`)
   }
   return raw as RoundState
 }
