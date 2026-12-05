@@ -29,12 +29,13 @@ Read this to each player, word for word. Facilitator reads the bold lines aloud.
 6. **"If the app says the entry window closed after you paid, tell me straight away. Don't pay again."**
 7. **"You can stop at any time. Tell me if you want your notes removed and I will remove them."**
 
-Steps 1 to 3 are the onboarding. Step 3 includes the first paid pick. Stop there: the reveal, Verify and ledger are for the team to show after the round.
+Spoken steps one to three (list items 2 to 4) are the onboarding. Spoken step three includes the first paid pick. Stop there: the reveal, Verify and ledger are for the team to show after the round.
 
 ### Session rules
 
 - Time limit: 10 minutes per player, from the first onboarding step to the outcome. At 10 minutes, record "abandoned" and move on.
 - A payment that does not settle is recorded as `PAYMENT_NOT_SETTLED`, outcome "not paid". If the player sent a payment, record its tx ID in the log. The player may start a new pick only after checking HashPack history and saying they want to try again. Each attempt is a new log row.
+- The app's message for a failed payment ends with "Try again." (`apps/web/lib/pay.ts`), which the script does not allow. If a player asks, repeat the rule above: check HashPack history first.
 - `PAYMENT_REPLAYED` means the same payment was reused. Stop that player, record it, and do not send another payment from the facilitator side.
 - `ENTRY_CLOSED` means the entry window closed. Wait for the next round; do not extend the window. If HashPack shows a payment that went out before the window closed, record its tx ID, outcome "not paid", and flag it to the team lead before the player tries again.
 - `GHOST_PAUSED` or `UPSTREAM_UNAVAILABLE`: record it, tell the player to try in a few minutes, and tell the team lead.
