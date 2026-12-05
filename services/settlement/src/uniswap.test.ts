@@ -3,7 +3,7 @@ import { priceOf } from '@ghost/protocol/score'
 import { createBucket, type Sleep } from './bucket.js'
 import type { Context } from './ctx.js'
 import { createLogger } from './log.js'
-import { createUniswapClient, sharedClient, UniswapError } from './uniswap.js'
+import { createUniswapClient, sharedBucket, sharedClient, UniswapError } from './uniswap.js'
 
 // Fake clock: sleeps resolve only when settle() advances time to the next pending timer.
 function fakeTime() {
@@ -385,5 +385,10 @@ describe('client', () => {
       log: createLogger(() => {}),
     } as unknown as Context
     expect(sharedClient(ctx)).toBe(sharedClient(ctx))
+  })
+
+  it('hands every caller the same rate bucket', () => {
+    const ctx = { clock: () => new Date(0) } as unknown as Context
+    expect(sharedBucket(ctx)).toBe(sharedBucket(ctx))
   })
 })

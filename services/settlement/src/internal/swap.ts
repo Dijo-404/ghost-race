@@ -3,7 +3,7 @@ import { createPublicClient, createWalletClient, http, type Address, type Hex, t
 import { privateKeyToAccount } from 'viem/accounts'
 import { sepolia } from 'viem/chains'
 import { z } from 'zod'
-import { createBucket, wait } from '../bucket.js'
+import { wait } from '../bucket.js'
 import { loadConfig } from '../config.js'
 import { createContext, type Context } from '../ctx.js'
 import { addDailySpend, checkSwap, readDailySpend } from '../guardrails.js'
@@ -12,7 +12,7 @@ import { recordGas, recordVeto } from '../ledger.js'
 import { createLogger } from '../log.js'
 import { ring, type Ring } from '../prices.js'
 import { errorSummary, executeSwap, type Receipt, type SwapDeps, type TxRequest, type TypedPermit } from '../swap.js'
-import { createUniswapClient, type UniswapClient } from '../uniswap.js'
+import { createUniswapClient, sharedBucket, type UniswapClient } from '../uniswap.js'
 
 // Sepolia WETH and USDC, as in uniswap.ts TOKENS[11155111].
 const SEPOLIA_WETH = '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14' as Address
@@ -40,14 +40,13 @@ export function vetoRecorder(hcs: HcsPublisher): SwapDeps['recordVeto'] {
 
 // The swapper is the ghost wallet: Uniswap builds quote and calldata for it, and /swap must echo it as `from`.
 export function executorClient(ctx: Context, swapper: Address): UniswapClient {
-  // shortcut: a second rate bucket, so the executor and sharedClient each get 6/s; share one bucket once #18 exports it.
   return createUniswapClient({
     apiKey: ctx.config.UNISWAP_API_KEY,
     swapper,
     fetch: ctx.fetch,
     clock: ctx.clock,
     sleep: wait,
-    bucket: createBucket({ ratePerSec: 6, clock: ctx.clock, sleep: wait }),
+    bucket: sharedBucket(ctx),
     log: ctx.log,
   })
 }

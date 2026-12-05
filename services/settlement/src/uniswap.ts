@@ -196,6 +196,13 @@ export function createUniswapClient(opts: ClientOptions): UniswapClient {
 }
 
 let shared: UniswapClient | undefined
+let bucket: Bucket | undefined
+
+// One 6/s bucket per process: the key limit covers scoring quotes and swap-executor calls together.
+export function sharedBucket(ctx: Context): Bucket {
+  bucket ??= createBucket({ ratePerSec: RATE_PER_SEC, clock: ctx.clock, sleep: wait })
+  return bucket
+}
 
 export function sharedClient(ctx: Context): UniswapClient {
   shared ??= createUniswapClient({
@@ -203,7 +210,7 @@ export function sharedClient(ctx: Context): UniswapClient {
     fetch: ctx.fetch,
     clock: ctx.clock,
     sleep: wait,
-    bucket: createBucket({ ratePerSec: RATE_PER_SEC, clock: ctx.clock, sleep: wait }),
+    bucket: sharedBucket(ctx),
     log: ctx.log,
   })
   return shared
