@@ -2,6 +2,8 @@
 
 A 5-minute market race between you and an AI "ghost" trader. The ghost's move is sealed on Hedera before the round opens, so anyone can check afterwards that it did not change the move. Built for the ETHGlobal Agentic Markets hackathon. Testnet only, no real money.
 
+**Live app:** https://ghost-race-psi.vercel.app (web on Vercel). **API:** https://ghost-race.onrender.com/api/health (one free Render web service running the api, settlement and ghost, plus a free Render Postgres). Testnet only.
+
 ## How it works
 
 1. **Seal.** At T−60 s the ghost posts `sha256(JCS(plan) | salt)` to the Hedera commits topic. The exact encoding is in [docs/contracts/protocol.md](docs/contracts/protocol.md).

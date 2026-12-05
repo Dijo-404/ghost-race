@@ -3,6 +3,18 @@
 **Host choice: Render** for `ghost`, `settlement` and `api`, managed Postgres on Render, and the frontend on Vercel.
 Reason: one Blueprint file (`deploy/platform/render/render.yaml`) holds the service, port, health path, instance count and the non-secret values, and it reads the same Dockerfiles as local Compose (`deploy/docker/`). Railway was the alternative; its config-as-code file cannot hold environment values, so `X402_ENABLED=true` could not live in the api definition.
 
+## Current deployment: Render free plan plus Vercel
+
+What runs today (2026-12-05), created through the Render REST API with the Render CLI login and the Vercel CLI:
+
+- **One free Render web service** named `ghost-race` (`https://ghost-race.onrender.com`) builds `deploy/docker/all.Dockerfile`. `deploy/docker/all-start.sh` runs the api on the public port and settlement and ghost on loopback only, so the two services that move funds are not reachable from outside. It exits if any of the three dies, and Render restarts it. Blueprint: `deploy/platform/render/render.free.yaml` (valid with `render blueprints validate`).
+- **A free Render Postgres** `ghost-race-db`. Free Postgres expires 30 days after creation (2027-01-04 for this one); its internal connection string is the service's `DATABASE_URL`, and ghost derives its vault URL from it. Ghost and settlement share one database; their table names do not collide.
+- **The web app on Vercel**: project `ghost-race`, root directory `apps/web`, production URL `https://ghost-race-psi.vercel.app`, with `NEXT_PUBLIC_API_URL` set to the Render URL.
+- **Sleep.** A free web service sleeps without inbound traffic, and a sleeping ghost misses its commit window. `all-start.sh` sends a request to its own public address every 4 minutes, and `.github/workflows/uptime.yml` also checks the api every 5 minutes.
+- **Env changes need a deploy, not a restart.** Updating an env var through the API (`PUT /v1/services/{id}/env-vars/{key}`) only takes effect after `POST /v1/services/{id}/deploys`; `POST .../restart` keeps the old value.
+- **Never run two ghosts.** Stop any local Compose stack before the hosted one commits, or both publish a commit for the same round and the round is void.
+- The three-service Blueprint `render.yaml` needs paid plans (private services have no free plan) and stays as the upgrade path.
+
 Rules that apply to every host:
 
 - Each service runs as exactly one instance. Settlement holds an advisory lock, and a second instance would double-run rounds and swaps.
