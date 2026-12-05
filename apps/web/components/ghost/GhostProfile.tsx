@@ -18,7 +18,7 @@ function sameRecord(a: GhostRecord, b: GhostStats['record']): boolean {
   )
 }
 
-const LINK = 'text-primary-hover underline underline-offset-4'
+const LINK = 'inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0'
 
 export function GhostProfile({ name, identity, stats }: Props) {
   const ensRecord = identity.source === 'ens' && identity.record && validRecord(identity.record) ? identity.record : null

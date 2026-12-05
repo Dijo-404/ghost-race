@@ -97,7 +97,7 @@ export function Replay({ input }: { input: ReplayInput }) {
             setPlaying(false)
             setElapsed(Number(e.target.value))
           }}
-          className="w-full accent-primary"
+          className="h-11 w-full accent-primary"
         />
 
         {line ? (

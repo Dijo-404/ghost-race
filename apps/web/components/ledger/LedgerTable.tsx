@@ -126,14 +126,14 @@ export function LedgerTable({ entries }: { entries: LedgerEntry[] }) {
                     <td className="text-right font-mono whitespace-nowrap">{amountText(entry)}</td>
                     <td className="font-mono text-xs">
                       {ref ? (
-                        <a className="text-primary-hover underline underline-offset-4" href={ref}>{entry.ref}</a>
+                        <a className="inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0" href={ref}>{entry.ref}</a>
                       ) : (
                         <span className="text-muted">{entry.ref}</span>
                       )}
                     </td>
                     <td className="text-right text-xs">
                       {hashscan && (
-                        <a className="text-primary-hover underline underline-offset-4" href={hashscan}>HashScan</a>
+                        <a className="inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0" href={hashscan}>HashScan</a>
                       )}
                     </td>
                   </tr>
