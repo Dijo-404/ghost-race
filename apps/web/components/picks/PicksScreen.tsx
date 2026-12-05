@@ -1,14 +1,15 @@
 'use client'
 
-import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import { ApiError } from '../../lib/api'
 import { env } from '../../lib/env'
 import { getPlayerPicks, type PlayerPicks } from '../../lib/picks'
 import { subscribeWallet } from '../../lib/wallet'
+import { Button } from '../ui/Button'
+import { Card } from '../ui/Card'
+import { PageHeader } from '../ui/PageHeader'
 import { PickCards } from './PickCards'
 import { PickTable } from './PickTable'
-import { FOCUS } from './PickParts'
 import { utcText } from './format'
 import { Totals } from './Totals'
 
@@ -17,11 +18,6 @@ type View =
   | { status: 'no-wallet' }
   | { status: 'error'; message: string; hint: string }
   | { status: 'ready'; data: PlayerPicks; asOf: string }
-
-const BUTTON = `inline-flex min-h-11 items-center justify-center rounded-lg px-4 text-sm font-medium ${FOCUS}`
-const PRIMARY = `${BUTTON} bg-[#5e6ad2] text-white hover:bg-[#828fff]`
-const SECONDARY = `${BUTTON} border border-line bg-panel hover:bg-[#1c1d20]`
-const PANEL = 'space-y-4 rounded-xl border border-line bg-panel p-6'
 
 // Mock mode has no wallet to pair with, so the dev account stands in for it.
 function accountFor(wallet: string | null): string | null {
@@ -65,20 +61,19 @@ export function PicksScreen() {
 
   return (
     <section className="space-y-8">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-2">
-          <h1 className="text-2xl font-semibold tracking-tight">My picks</h1>
-          <p className="max-w-2xl text-sm text-muted">
-            Every pick your account made, its outcome and any refund. Each round links to its result and to Verify.
-          </p>
-        </div>
-        {account && (
-          <p className="rounded-lg border border-line px-3 py-2 text-sm">
-            <span className="text-muted">Account </span>
-            <span className="font-mono">{account}</span>
-          </p>
-        )}
-      </header>
+      <PageHeader
+        eyebrow="Player"
+        title="My picks"
+        description="Every pick your account made, its outcome and any refund. Each round links to its result and to Verify."
+        actions={
+          account && (
+            <p className="rounded-lg border border-edge px-3 py-2 text-sm">
+              <span className="text-muted">Account </span>
+              <span className="font-mono text-soft">{account}</span>
+            </p>
+          )
+        }
+      />
       <Body view={view} onRetry={() => setAttempt((n) => n + 1)} />
     </section>
   )
@@ -89,25 +84,27 @@ function Body({ view, onRetry }: { view: View; onRetry: () => void }) {
 
   if (view.status === 'no-wallet') {
     return (
-      <div className={PANEL}>
-        <h2 className="text-lg font-semibold">Connect a wallet to see your picks</h2>
+      <Card variant="panel" className="space-y-4">
+        <h2 className="text-headline text-paper">Connect a wallet to see your picks</h2>
         <p className="text-sm text-muted">Your wallet is your account. Picks are listed under the account that paid for them.</p>
-        <Link href="/connect" className={PRIMARY}>
-          Connect a wallet
-        </Link>
-      </div>
+        <div>
+          <Button href="/connect">Connect a wallet</Button>
+        </div>
+      </Card>
     )
   }
 
   if (view.status === 'error') {
     return (
-      <div role="alert" className={PANEL}>
-        <p className="text-sm">{view.message}</p>
+      <Card variant="panel" role="alert" className="space-y-4">
+        <p className="text-sm text-paper">{view.message}</p>
         <p className="text-sm text-muted">{view.hint}</p>
-        <button type="button" onClick={onRetry} className={SECONDARY}>
-          Try again
-        </button>
-      </div>
+        <div>
+          <Button variant="secondary" onClick={onRetry}>
+            Try again
+          </Button>
+        </div>
+      </Card>
     )
   }
 
@@ -119,13 +116,13 @@ function Body({ view, onRetry }: { view: View; onRetry: () => void }) {
         Data as of {view.asOf}. Outcomes and refunds are read from the shared cache of the public Hedera topics. n is the number of picks.
       </p>
       {data.picks.length === 0 ? (
-        <div className={PANEL}>
-          <h2 className="text-lg font-semibold">No picks yet</h2>
+        <Card variant="panel" className="space-y-4">
+          <h2 className="text-headline text-paper">No picks yet</h2>
           <p className="text-sm text-muted">Picks you make in a round are listed here with their outcome.</p>
-          <Link href="/app" className={PRIMARY}>
-            Go to the dashboard
-          </Link>
-        </div>
+          <div>
+            <Button href="/app">Go to the dashboard</Button>
+          </div>
+        </Card>
       ) : (
         <>
           {data.totals.picks > data.picks.length && (

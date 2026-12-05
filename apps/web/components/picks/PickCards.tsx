@@ -8,7 +8,7 @@ export function PickCards({ picks }: { picks: PlayerPick[] }) {
   return (
     <ul aria-label="Your picks, newest first" className="space-y-3 lg:hidden">
       {picks.map((pick) => (
-        <li key={`${pick.roundId}-${pick.paymentTx}`} className="space-y-3 rounded-xl border border-line bg-panel p-4">
+        <li key={`${pick.roundId}-${pick.paymentTx}`} className="space-y-3 rounded-xl border border-edge bg-surface-1 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <RoundLink roundId={pick.roundId} className={`break-all text-sm ${TOUCH}`} />
             <OutcomePill outcome={pick.outcome} />

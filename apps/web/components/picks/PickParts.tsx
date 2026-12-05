@@ -1,19 +1,24 @@
 import Link from 'next/link'
 import type { PlayerPick } from '../../lib/picks'
-import { outcomeOf, refundHref, type Tone } from './format'
+import { StatusPill, type Tone } from '../ui/Badge'
+import { outcomeOf, refundHref } from './format'
 
-export const FOCUS = 'rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5e6ad2]'
-export const LINK = `underline underline-offset-4 ${FOCUS}`
+export const LINK =
+  'rounded-sm text-primary-hover underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
 
-const TONE: Record<Tone, string> = {
-  win: 'border-win/40 text-win',
-  fail: 'border-fail/40 text-fail',
-  muted: 'border-line text-muted',
+const TONE: Record<ReturnType<typeof outcomeOf>['tone'], Tone> = {
+  win: 'success',
+  fail: 'danger',
+  muted: 'neutral',
 }
 
 export function OutcomePill({ outcome }: { outcome: PlayerPick['outcome'] }) {
   const { label, tone } = outcomeOf(outcome)
-  return <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs ${TONE[tone]}`}>{label}</span>
+  return (
+    <StatusPill tone={TONE[tone]} dot={false}>
+      {label}
+    </StatusPill>
+  )
 }
 
 export function RoundLink({ roundId, className }: { roundId: string; className: string }) {
@@ -37,7 +42,7 @@ export function RefundCell({ refundTx }: { refundTx: string | null }) {
   const href = refundHref(refundTx)
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <span className="break-all font-mono text-xs">{refundTx}</span>
+      <span className="break-all font-mono text-xs text-soft">{refundTx}</span>
       {href && (
         <a href={href} target="_blank" rel="noreferrer" className={`whitespace-nowrap text-xs ${LINK}`}>
           HashScan<span className="sr-only"> (opens in a new tab)</span>
