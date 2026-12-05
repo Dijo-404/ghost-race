@@ -9,18 +9,15 @@ import { env } from '@/lib/env'
 import { payEntry } from '@/lib/pay'
 import { connectWallet, getWalletSession, subscribeWallet } from '@/lib/wallet'
 import { Dashboard } from '@/components/dashboard/Dashboard'
+import { getBook, NO_PICKS, recordReport, subscribeBook } from '@/components/race/book'
 import {
   createPicker,
   currentOwner,
   loadRound,
   noticeOf,
-  pickView,
-  readLocks,
-  recordPick,
+  pickShown,
   resolvePlayer,
-  writeLocks,
   type Notice,
-  type PickBook,
 } from '@/components/race/state'
 import { PageHeader } from '@/components/ui/PageHeader'
 
@@ -40,6 +37,8 @@ function walletDeps() {
 const choose = createPicker({
   payEntry,
   player: () => resolvePlayer({ ...walletDeps(), connect: connectWallet }),
+  book: getBook,
+  owner: () => currentOwner(walletDeps()),
 })
 
 const readAccount = () => getWalletSession()?.accountId ?? null
@@ -47,19 +46,14 @@ const readAccount = () => getWalletSession()?.accountId ?? null
 export default function AppPage() {
   const router = useRouter()
   const account = useSyncExternalStore(subscribeWallet, readAccount, () => null)
+  const picks = useSyncExternalStore(subscribeBook, getBook, () => NO_PICKS)
   const owner = currentOwner(walletDeps())
   const [round, setRound] = useState<CurrentRound | null>(null)
   const [samples, setSamples] = useState<Prices['samples'] | null>(null)
   const [error, setError] = useState<Notice | null>(null)
   const [nowMs, setNowMs] = useState<number | null>(null)
-  const [picks, setPicks] = useState<PickBook>(readLocks)
   const [panels, setPanels] = useState<Panels | null>(null)
   const offset = useRef(0)
-  const roundId = round?.id
-
-  useEffect(() => {
-    if (roundId) writeLocks(picks, roundId)
-  }, [picks, roundId])
 
   useEffect(() => {
     let alive = true
@@ -95,7 +89,7 @@ export default function AppPage() {
 
   function onPick(current: CurrentRound, choice: Choice) {
     // Each report carries the owner fixed when the player resolved, so a result lands under the account that paid.
-    void choose(current, choice, (picked, view) => setPicks((prev) => recordPick(prev, current.id, picked, view)))
+    void choose(current, choice, (picked, view) => recordReport(current.id, picked, view))
   }
 
   return (
@@ -106,7 +100,7 @@ export default function AppPage() {
         samples={samples}
         nowMs={nowMs}
         error={error}
-        pick={pickView(picks, round, owner)}
+        pick={pickShown(picks, round, owner)}
         onPick={(choice) => round && onPick(round, choice)}
         onSit={() => router.push('/live')}
         account={account}

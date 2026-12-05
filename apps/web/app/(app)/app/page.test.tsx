@@ -3,9 +3,11 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CurrentRound, PickResponse, Prices } from '@/lib/api.types'
+import { ApiError } from '@/lib/api'
 import type { Panels } from '@/lib/dashboard'
 import { payEntry } from '@/lib/pay'
 import { MOCK_PLAYER } from '@/components/race/state'
+import { resetBook } from '@/components/race/book'
 
 const wallet = vi.hoisted(() => ({
   session: null as { accountId: string } | null,
@@ -46,6 +48,7 @@ import AppPage from './page'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const ROUND_ID = 'r-2026-12-05T10:55Z'
+const A = '0.0.111'
 
 function round(state: CurrentRound['state'] = 'entry'): CurrentRound {
   return {
@@ -89,6 +92,21 @@ function setSession(accountId: string | null) {
   })
 }
 
+function paidSent() {
+  vi.mocked(payEntry).mockImplementation(async (_r, _b, onState) => {
+    onState?.({ step: 'signing', message: null })
+    onState?.({ step: 'settling', message: null })
+    return {} as PickResponse
+  })
+}
+
+// A page reload: the page is new and the in-memory book is gone, so the next read comes from storage.
+function reload() {
+  act(() => root.unmount())
+  root = createRoot(host)
+  resetBook()
+}
+
 function button(label: string): HTMLButtonElement {
   const found = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)
   if (!found) throw new Error(`no ${label} button`)
@@ -113,6 +131,7 @@ beforeEach(() => {
   flags.devPlayerAccount = ''
   flags.useMock = false
   sessionStorage.clear()
+  resetBook()
   vi.mocked(getPrices).mockResolvedValue({ samples: [] } as unknown as Prices)
   vi.mocked(loadPanels).mockResolvedValue(PANELS)
   vi.mocked(payEntry).mockReset()
@@ -270,12 +289,120 @@ describe('dashboard with a wallet connected', () => {
       throw new Error('unconfirmed')
     })
     await clickUp()
-    act(() => root.unmount())
-    root = createRoot(host)
+    reload()
     wallet.session = { accountId: '0.0.111' }
     await mount()
     expect(host.textContent).toContain('Do not pay again, check HashPack first.')
     expect(button('UP').disabled).toBe(true)
+  })
+
+  it('B1 pays once when A signs out after paying and connects A again', async () => {
+    flags.walletConnectProjectId = 'wc-test'
+    await mount()
+    setSession(A)
+    await settle()
+    paidSent()
+    await clickUp()
+    setSession(null)
+    await settle()
+    expect(button('UP').disabled).toBe(true)
+    await clickUp()
+    setSession(A)
+    await settle()
+    expect(payEntry).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('Pick received, settling.')
+  })
+
+  it('B2 reload before wallet restore: lock holds, UP waits for the wallet', async () => {
+    flags.walletConnectProjectId = 'wc-test'
+    await mount()
+    setSession(A)
+    await settle()
+    paidSent()
+    await clickUp()
+    reload()
+    wallet.session = null
+    wallet.listeners.clear()
+    await mount()
+    expect(button('UP').disabled).toBe(true)
+    expect(host.textContent).toContain('Checking your wallet.')
+  })
+
+  it('B2b reload before restore, tap resolves restored A: no second payment', async () => {
+    flags.walletConnectProjectId = 'wc-test'
+    await mount()
+    setSession(A)
+    await settle()
+    paidSent()
+    await clickUp()
+    reload()
+    wallet.session = null
+    wallet.listeners.clear()
+    await mount()
+    await clickUp()
+    wallet.session = { accountId: A }
+    setSession(A)
+    await settle()
+    expect(payEntry).toHaveBeenCalledTimes(1)
+    expect(connectWallet).not.toHaveBeenCalled()
+  })
+
+  it('B3 page left during signing, payment settles off-page, page back: lock holds', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    let finish: () => void = () => {}
+    let onS: ((s: { step: 'settling'; message: null }) => void) | undefined
+    vi.mocked(payEntry).mockImplementation(
+      (_r, _b, onState) =>
+        new Promise<PickResponse>((resolve) => {
+          onState?.({ step: 'signing', message: null })
+          onS = onState as typeof onS
+          finish = () => resolve({} as PickResponse)
+        }),
+    )
+    await clickUp()
+    act(() => root.unmount())
+    root = createRoot(host)
+    await act(async () => {
+      onS?.({ step: 'settling', message: null })
+      finish()
+    })
+    await mount()
+    expect(button('UP').disabled).toBe(true)
+    expect(host.textContent).toContain('Pick received, settling.')
+  })
+
+  it('B4 reload during settling: shows the unconfirmed failure, not a spinner', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    let abandon: () => void = () => {}
+    vi.mocked(payEntry).mockImplementation(
+      (_r, _b, onState) =>
+        new Promise<PickResponse>((_resolve, reject) => {
+          onState?.({ step: 'settling', message: null })
+          abandon = () => reject(new Error('page gone'))
+        }),
+    )
+    await clickUp()
+    reload()
+    await mount()
+    expect(button('UP').disabled).toBe(true)
+    expect(host.textContent).not.toContain('Settling your payment.')
+    expect(host.textContent).toContain('The payment was sent but the API could not confirm it. Do not pay again. Check HashPack first.')
+    await act(async () => abandon())
+  })
+
+  it('shows the locked message and keeps UP disabled when the API answers already picked', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    vi.mocked(payEntry).mockRejectedValue(new ApiError({ status: 409, code: 'ALREADY_PICKED', message: 'Taken.', hint: 'Wait.', body: null }))
+    await clickUp()
+    expect(host.textContent).toContain('You already picked this round. Nothing was charged.')
+    expect(button('UP').disabled).toBe(true)
+    expect(button('DOWN').disabled).toBe(true)
   })
 
   it('keeps an in-flight pick off the disconnected view and files its result under the account that paid', async () => {

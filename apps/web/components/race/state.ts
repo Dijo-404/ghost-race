@@ -75,9 +75,15 @@ export async function resolvePlayer(deps: PlayerDeps): Promise<string | null> {
 
 const pickKey = (owner: string | null, roundId: string): string => JSON.stringify([owner, roundId])
 
+const isLocked = (p: PickView): boolean => p.paid === true || p.status === 'sent'
+
 // A pick made before its account was known is filed under no owner until the player resolves, then moves to that owner.
+// A lock is only replaced by another lock, so an unpaid attempt can never erase a paid or sent pick.
 export function recordPick(book: PickBook, roundId: string, owner: string | null, view: PickView): PickBook {
-  const next: PickBook = { ...book, [pickKey(owner, roundId)]: { ...view, roundId, owner } }
+  const key = pickKey(owner, roundId)
+  const prev = book[key]
+  if (prev && isLocked(prev) && !isLocked(view)) return book
+  const next: PickBook = { ...book, [key]: { ...view, roundId, owner } }
   if (owner) delete next[pickKey(null, roundId)]
   return next
 }
@@ -92,6 +98,14 @@ export function pickView(book: PickBook, round: CurrentRound | null, owner: stri
   return owner && pending?.status === 'sending' ? pending : { status: 'idle' }
 }
 
+// With no account, a lock on this round may belong to the account still restoring, so no pick is offered until one connects.
+export function pickShown(book: PickBook, round: CurrentRound | null, owner: string | null): PickView {
+  if (round?.state === 'entry' && owner === null && Object.values(book).some((p) => p.roundId === round.id && isLocked(p))) {
+    return { status: 'sending', message: 'Checking your wallet.' }
+  }
+  return pickView(book, round, owner)
+}
+
 const LOCK_KEY = 'ghost-race:picks'
 
 function sessionStore(): Storage | null {
@@ -104,14 +118,23 @@ function sessionStore(): Storage | null {
 
 // Only a paid or sent pick locks the round, so only those survive a reload, and only for the round on screen.
 export function lockedPicks(book: PickBook, roundId: string): PickBook {
-  return Object.fromEntries(Object.entries(book).filter(([, p]) => p.roundId === roundId && (p.paid === true || p.status === 'sent')))
+  return Object.fromEntries(Object.entries(book).filter(([, p]) => p.roundId === roundId && isLocked(p)))
 }
 
+const UNCONFIRMED_MESSAGE = 'The payment was sent but the API could not confirm it. Do not pay again. Check HashPack first.'
+
+// A payment in flight when the page reloaded can no longer settle here, so it reads as the unconfirmed failure.
 export function readLocks(): PickBook {
   try {
     const raw = sessionStore()?.getItem(LOCK_KEY)
     const parsed: unknown = raw ? JSON.parse(raw) : null
-    return parsed && typeof parsed === 'object' ? (parsed as PickBook) : {}
+    if (!parsed || typeof parsed !== 'object') return {}
+    return Object.fromEntries(
+      Object.entries(parsed as PickBook).map(([key, p]) => [
+        key,
+        p.status === 'sending' && p.paid ? { ...p, status: 'failed', message: UNCONFIRMED_MESSAGE } : p,
+      ]),
+    )
   } catch {
     return {}
   }
@@ -128,6 +151,17 @@ export function writeLocks(book: PickBook, roundId: string): void {
 export type PickDeps = {
   payEntry: (roundId: string, body: PickRequest, onState: (s: PayState) => void) => Promise<PickResponse>
   player: () => Promise<string | null>
+  book?: () => PickBook
+  owner?: () => string | null
+}
+
+const BUSY_VIEW: PickView = { status: 'failed', message: 'A payment is already in progress. Wait for it to finish.' }
+const ALREADY_PICKED_VIEW: PickView = { status: 'failed', message: 'You already picked this round. Nothing was charged.', paid: true }
+
+// The account's existing paid or sent pick for this round, if any.
+function lockFor(book: PickBook, roundId: string, owner: string): PickView | null {
+  const held = book[pickKey(owner, roundId)]
+  return held && isLocked(held) ? held : null
 }
 
 // The owner is null until the player resolves; every later report carries that owner.
@@ -142,8 +176,14 @@ const STEP_MESSAGE: Partial<Record<PayStep, string>> = {
 // Returns a picker whose in-flight guard stops a double tap from paying twice.
 export function createPicker(deps: PickDeps) {
   let busy = false
+  const book = deps.book ?? (() => ({}))
+  const signedIn = deps.owner ?? (() => null)
   return async function choose(round: CurrentRound, choice: Choice, report: PickReport): Promise<void> {
-    if (round.state !== 'entry' || busy) return
+    if (round.state !== 'entry') return
+    if (busy) {
+      report(signedIn(), BUSY_VIEW)
+      return
+    }
     busy = true
     let owner: string | null = null
     let failed = false
@@ -162,6 +202,11 @@ export function createPicker(deps: PickDeps) {
         })
         return
       }
+      const held = lockFor(book(), round.id, player)
+      if (held) {
+        report(player, held)
+        return
+      }
       await deps.payEntry(round.id, { choice, player }, (s) => {
         // 'settling' follows the signed payment, so a failure that may have moved HBAR must not allow a second payment.
         if (s.step === 'settling') paid = true
@@ -174,8 +219,9 @@ export function createPicker(deps: PickDeps) {
         }
       })
       report(player, { status: 'sent' })
-    } catch {
-      if (!failed) report(owner, { status: 'failed', message: 'Could not send your pick.', hint: 'Try again.', paid })
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'ALREADY_PICKED') report(owner, ALREADY_PICKED_VIEW)
+      else if (!failed) report(owner, { status: 'failed', message: 'Could not send your pick.', hint: 'Try again.', paid })
     } finally {
       busy = false
     }
