@@ -7,7 +7,7 @@ export function Cta() {
   return (
     <section aria-labelledby="cta-title" className="py-16 md:py-24">
       <Container>
-        <Card variant="panel" className="flex flex-col gap-8 md:flex-row md:items-center md:justify-between md:p-12">
+        <Card variant="panel" className="flex flex-col gap-8 md:p-12 lg:flex-row lg:items-center lg:justify-between">
           <div className="max-w-2xl">
             <Eyebrow>Testnet, open to everyone</Eyebrow>
             <h2 id="cta-title" className="mt-3 text-display-md tracking-[-0.02em] text-muted md:text-display-lg">

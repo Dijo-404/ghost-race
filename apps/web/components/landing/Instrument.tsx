@@ -21,7 +21,9 @@ const UNAVAILABLE = 'Live data unavailable'
 export function Instrument({ data, nowMs }: { data: LandingData | null; nowMs: number | null }) {
   const round = data?.round ?? null
   const ghost = data?.ghost ?? null
-  const live = (value: ReactNode | null) => (data === null ? 'Loading' : value ?? UNAVAILABLE)
+  const live = (value: ReactNode | null) => (
+    <span className="[word-break:normal] [overflow-wrap:anywhere]">{data === null ? 'Loading' : value ?? UNAVAILABLE}</span>
+  )
   const countdown = round && nowMs !== null ? countdownOf(round, nowMs) : null
   const rows: KeyValueRow[] = [
     { label: 'Round', value: live(round?.id) },
@@ -36,7 +38,7 @@ export function Instrument({ data, nowMs }: { data: LandingData | null; nowMs: n
     },
     {
       label: 'Record',
-      value: live(ghost ? `W ${ghost.record.w} · L ${ghost.record.l} · T ${ghost.record.t} · n ${ghost.record.n}` : null),
+      value: live(ghost ? `W ${ghost.record.w} · L ${ghost.record.l} · T ${ghost.record.t} · n\u00a0${ghost.record.n}` : null),
     },
     {
       label: 'Brier score',

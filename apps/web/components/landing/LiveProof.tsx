@@ -26,7 +26,7 @@ export function LiveProof({ data }: { data: LandingData | null }) {
       description={`Rounds come from the public rounds feed, newest first. Each card links to the six checks for that round. Data as of ${asOf ?? 'not yet loaded'}.`}
     >
       {rows.length > 0 ? (
-        <ul className="grid grid-cols-1 gap-4 min-[400px]:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <ul className="grid grid-cols-1 gap-4 min-[400px]:grid-cols-2 xl:grid-cols-4">
           {rows.map((row) => (
             <li key={row.id} className="min-w-0">
               <RoundPortrait
