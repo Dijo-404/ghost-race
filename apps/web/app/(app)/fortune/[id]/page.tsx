@@ -51,7 +51,7 @@ export default function FortuneCookiePage() {
             ? { message: err.message, hint: err.hint }
             : { message: 'Could not load the fortune.', hint: 'Try again in a few seconds.' },
         )
-        if (err instanceof ApiError && err.status === 404) return
+        if (err instanceof ApiError && err.code === 'FORTUNE_NOT_FOUND') return
       }
       timer = setTimeout(load, next)
     }

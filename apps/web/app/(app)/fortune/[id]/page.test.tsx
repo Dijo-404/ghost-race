@@ -81,6 +81,17 @@ describe('/fortune/[id] page', () => {
     expect(getFortuneMock).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps polling on a 404 that is not FORTUNE_NOT_FOUND', async () => {
+    vi.useFakeTimers()
+    getFortuneMock.mockRejectedValue(new ApiError({ status: 404, code: 'NOT_FOUND', message: 'No route.', hint: 'Try again.', body: null }))
+    render()
+    await flush()
+    await act(async () => {
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(getFortuneMock).toHaveBeenCalledTimes(2)
+  })
+
   it('shows a retry message and calls again when the API fails', async () => {
     vi.useFakeTimers()
     getFortuneMock.mockRejectedValue(new Error('network down'))
