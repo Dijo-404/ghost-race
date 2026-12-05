@@ -1,11 +1,13 @@
 'use client'
 
 import { useRouter } from 'next/navigation'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { buyFortune } from '@/components/fortune/buy'
 import { BuyPanel } from '@/components/fortune/BuyPanel'
 import { PageHeader } from '@/components/ui/PageHeader'
+import { env } from '@/lib/env'
 import { payFortune, type PayStep } from '@/lib/pay'
+import { subscribeWallet } from '@/lib/wallet'
 
 const STAGES = [
   ['Sealed', 'Sealed. The claim stays hidden until the deadline.'],
@@ -21,6 +23,9 @@ export default function FortunePage() {
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<PayStep | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [account, setAccount] = useState<string | null>(null)
+
+  useEffect(() => subscribeWallet((w) => setAccount(w.status === 'connected' ? w.accountId : null)), [])
 
   async function buy() {
     setBusy(true)
@@ -40,7 +45,16 @@ export default function FortunePage() {
       <PageHeader eyebrow="Side path" title="Fortune" description="A sealed claim about a price, opened at a deadline." />
       <div className="grid gap-8 lg:grid-cols-12">
         <div className="lg:col-span-5">
-          <BuyPanel speed={speed} onSpeed={setSpeed} busy={busy} step={step} error={error} onBuy={buy} />
+          <BuyPanel
+            speed={speed}
+            onSpeed={setSpeed}
+            busy={busy}
+            step={step}
+            error={error}
+            onBuy={buy}
+            account={account}
+            configured={Boolean(env.walletConnectProjectId)}
+          />
         </div>
         <section aria-labelledby="stages" className="lg:col-span-7">
           <h2 id="stages" className="eyebrow mb-4">The five stages</h2>

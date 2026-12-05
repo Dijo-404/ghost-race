@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, getCurrentRound, getFortune } from '@/lib/api'
@@ -16,7 +17,7 @@ export default function FortuneCookiePage() {
   const id = roundParam(rawId)
   const [fortune, setFortune] = useState<Fortune | null>(null)
   const [nowMs, setNowMs] = useState<number | null>(null)
-  const [error, setError] = useState<{ message: string; hint: string } | null>(null)
+  const [error, setError] = useState<{ message: string; hint: string; notFound: boolean } | null>(null)
   const offset = useRef(0)
 
   useEffect(() => {
@@ -48,8 +49,8 @@ export default function FortuneCookiePage() {
         if (!alive) return
         setError(
           err instanceof ApiError
-            ? { message: err.message, hint: err.hint }
-            : { message: 'Could not load the fortune.', hint: 'Try again in a few seconds.' },
+            ? { message: err.message, hint: err.hint, notFound: err.code === 'FORTUNE_NOT_FOUND' }
+            : { message: 'Could not load the fortune.', hint: 'Try again in a few seconds.', notFound: false },
         )
         if (err instanceof ApiError && err.code === 'FORTUNE_NOT_FOUND') return
       }
@@ -66,9 +67,16 @@ export default function FortuneCookiePage() {
   return (
     <>
       {error && (
-        <p role="alert" className="mb-4 text-sm text-muted">
-          {error.message} {error.hint}
-        </p>
+        <div className="mb-4 space-y-3">
+          <p role="alert" className="text-sm text-muted">
+            {error.message} {error.hint}
+          </p>
+          {error.notFound && (
+            <Link href="/fortune" className="inline-flex min-h-11 items-center text-sm text-primary-hover underline underline-offset-4">
+              Buy a fortune
+            </Link>
+          )}
+        </div>
       )}
       {fortune ? (
         <FortuneCard

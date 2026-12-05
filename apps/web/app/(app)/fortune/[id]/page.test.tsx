@@ -75,6 +75,7 @@ describe('/fortune/[id] page', () => {
     await flush()
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('No fortune f-2b3c4d5e. Check the link.')
     expect(host.textContent).not.toContain('Loading the fortune.')
+    expect(host.querySelector('a[href="/fortune"]')?.textContent).toBe('Buy a fortune')
     await act(async () => {
       vi.advanceTimersByTime(60_000)
     })

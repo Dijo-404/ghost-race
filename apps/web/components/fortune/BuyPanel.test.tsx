@@ -2,7 +2,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { BuyPanel } from './BuyPanel'
 
-const base = { speed: false, onSpeed: () => {}, busy: false, step: null, error: null, onBuy: () => {} }
+const base = { speed: false, onSpeed: () => {}, busy: false, step: null, error: null, onBuy: () => {}, account: '0.0.1234', configured: true }
 
 describe('BuyPanel', () => {
   it('offers the buy button and the speed toggle', () => {
@@ -30,5 +30,21 @@ describe('BuyPanel', () => {
     expect(html).toContain('role="alert"')
     expect(html).toContain('Try again.')
     expect(html).not.toContain('disabled=""')
+  })
+
+  it('disables the buy button and says why when wallet connect is not configured', () => {
+    const html = renderToString(<BuyPanel {...base} configured={false} />)
+    expect(html).toContain('not set up on this deployment')
+    expect(html).toContain('disabled=""')
+  })
+
+  it('asks a signed-out player to connect first and keeps the button enabled', () => {
+    const html = renderToString(<BuyPanel {...base} account={null} />)
+    expect(html).toContain('href="/connect"')
+    expect(html).not.toContain('disabled=""')
+  })
+
+  it('names the paying account when connected', () => {
+    expect(renderToString(<BuyPanel {...base} />)).toContain('0.0.1234')
   })
 })

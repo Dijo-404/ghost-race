@@ -1,3 +1,4 @@
+import Link from 'next/link'
 import type { PayStep } from '../../lib/pay'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
@@ -9,6 +10,8 @@ type Props = {
   step: PayStep | null
   error: string | null
   onBuy: () => void
+  account: string | null
+  configured: boolean
 }
 
 const STEP_LABEL: Partial<Record<PayStep, string>> = {
@@ -17,14 +20,33 @@ const STEP_LABEL: Partial<Record<PayStep, string>> = {
   settling: 'Settling payment',
 }
 
-export function BuyPanel({ speed, onSpeed, busy, step, error, onBuy }: Props) {
+export function BuyPanel({ speed, onSpeed, busy, step, error, onBuy, account, configured }: Props) {
   return (
     <Card variant="panel" className="flex flex-col gap-6">
       <div className="space-y-3">
         <p className="eyebrow">Buy a sealed fortune</p>
         <p className="text-[15px] leading-6 text-soft">
-          The ghost seals a claim about a price at a deadline. It cracks open at the deadline. The fee is a few cents of testnet HBAR.
+          The ghost seals a claim about a price at a deadline. It cracks open at the deadline. The fee is paid in testnet HBAR from your wallet.
         </p>
+        {!configured && (
+          <p className="text-sm text-muted">
+            Wallet connect is not set up on this deployment, so a fortune cannot be paid for here.
+          </p>
+        )}
+        {configured && account && (
+          <p className="text-sm text-muted">
+            Paying from <span className="font-mono text-soft">{account}</span>. HashPack asks you to approve the fee.
+          </p>
+        )}
+        {configured && !account && (
+          <p className="text-sm text-muted">
+            Your wallet pays the fee. HashPack asks you to approve it when you buy, or{' '}
+            <Link href="/connect" className="inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4">
+              connect a wallet first
+            </Link>
+            .
+          </p>
+        )}
       </div>
       <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border border-edge px-4 text-sm text-soft">
         <input
@@ -41,7 +63,7 @@ export function BuyPanel({ speed, onSpeed, busy, step, error, onBuy }: Props) {
           {error}
         </p>
       )}
-      <Button size="lg" onClick={onBuy} loading={busy} className="w-full lg:w-auto">
+      <Button size="lg" onClick={onBuy} loading={busy} disabled={!configured} className="w-full lg:w-auto">
         {busy ? (step && STEP_LABEL[step]) || 'Buying' : 'Buy a fortune'}
       </Button>
     </Card>

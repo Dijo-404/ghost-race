@@ -21,6 +21,8 @@ const HEADLINE: Record<CookieStage, string> = {
 }
 
 const CRACK_MS = 600
+const LINK =
+  'inline-flex min-h-11 items-center rounded-sm text-primary-hover underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
 const CRACK_KEYFRAMES =
   '@keyframes ghost-crack{0%{transform:scale(1)}40%{transform:scale(1.08) rotate(-2deg)}70%{transform:scale(1.03) rotate(1.5deg)}100%{transform:scale(1.05)}}'
 
@@ -70,20 +72,20 @@ export function FortuneCard({ fortune, stage, nowMs }: Props) {
             <Card variant="panel" className="space-y-3 text-sm">
               <p className="text-lg text-paper">{shown.plan.text}</p>
               <p className="text-muted">
-                Close {outcome.price} against a threshold of {shown.plan.threshold}.
+                {shown.plan.asset}/USD closed at {outcome.price}. The threshold was {shown.plan.threshold}.
               </p>
             </Card>
           )}
           <ul className="flex flex-col gap-3 text-sm">
             {commitUrl && (
               <li>
-                <a className="text-ghost underline" href={commitUrl} target="_blank" rel="noreferrer">
+                <a className={LINK} href={commitUrl} target="_blank" rel="noreferrer">
                   Commit on HCS
                 </a>
               </li>
             )}
             <li>
-              <Link className="text-ghost underline" href={`/verify/${fortune.id}`}>
+              <Link className={LINK} href={`/verify/${fortune.id}`}>
                 Verify this fortune
               </Link>
             </li>
