@@ -71,7 +71,7 @@ export function filterEntries(entries: LedgerEntry[], kind: Kind, account: Accou
   )
 }
 
-const LINK = 'inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0'
+const LINK = 'inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 transition-colors hover:text-paper md:min-h-0'
 
 function RefLink({ target }: { target: string }) {
   const href = refHref(target)

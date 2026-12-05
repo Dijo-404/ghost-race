@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { getRecentRounds } from '@/lib/rounds'
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
+import { PageHeader } from '@/components/ui/PageHeader'
 import { Skeleton } from '@/components/ui/Skeleton'
 
 type Status = 'loading' | 'empty' | 'failed'
@@ -30,26 +31,38 @@ export default function VerifyIndexPage() {
     }
   }, [router])
 
+  const header = <PageHeader eyebrow="Proof" title="Verify" />
   if (status === 'loading') {
-    return <Skeleton label="Finding the latest scored round" className="h-24 w-full" />
+    return (
+      <div className="flex flex-col gap-8">
+        {header}
+        <Skeleton label="Finding the latest scored round" className="h-24 w-full" />
+      </div>
+    )
   }
   if (status === 'failed') {
     return (
-      <EmptyState title="Could not load rounds">
-        The API did not answer. Try again in a few seconds.
-      </EmptyState>
+      <div className="flex flex-col gap-8">
+        {header}
+        <EmptyState title="Could not load rounds">
+          The API did not answer. Try again in a few seconds.
+        </EmptyState>
+      </div>
     )
   }
   return (
-    <EmptyState
-      title="No scored rounds yet"
-      action={
-        <Button href="/app" variant="secondary">
-          Go to the dashboard
-        </Button>
-      }
-    >
-      A round is verifiable once it has been revealed and scored.
-    </EmptyState>
+    <div className="flex flex-col gap-8">
+      {header}
+      <EmptyState
+        title="No scored rounds yet"
+        action={
+          <Button href="/app" variant="secondary">
+            Go to the dashboard
+          </Button>
+        }
+      >
+        A round is verifiable once it has been revealed and scored.
+      </EmptyState>
+    </div>
   )
 }

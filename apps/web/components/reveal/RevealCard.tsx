@@ -17,7 +17,7 @@ type Props = {
   nowMs: number | null
 }
 
-const EXTERNAL = 'inline-flex min-h-11 items-center text-ghost underline md:min-h-0'
+const EXTERNAL = 'inline-flex min-h-11 items-center text-ghost underline transition-colors hover:text-paper md:min-h-0'
 
 const EVIDENCE_TONE: Record<Evidence, Tone> = {
   verified: 'success',

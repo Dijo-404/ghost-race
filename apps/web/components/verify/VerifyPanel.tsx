@@ -70,7 +70,7 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
                   type="button"
                   aria-expanded={expanded}
                   onClick={() => setOpen(expanded ? null : i)}
-                  className="min-h-11 flex-1 text-left"
+                  className="min-h-11 flex-1 rounded-md text-left transition-colors hover:bg-surface-2"
                 >
                   <span className="block text-sm font-medium text-paper">{row.title}</span>
                   <span className={`block text-sm ${TEXT[state]}`}>
@@ -83,7 +83,7 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
                   href={row.link}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="ml-6 mt-2 inline-flex min-h-11 items-center text-xs text-ghost underline underline-offset-4 md:min-h-0"
+                  className="ml-6 mt-2 inline-flex min-h-11 items-center text-xs text-ghost underline underline-offset-4 transition-colors hover:text-paper md:min-h-0"
                 >
                   Open source
                   <span className="sr-only"> (opens in a new tab)</span>

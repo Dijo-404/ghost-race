@@ -94,6 +94,16 @@ describe('/replay/[id] page', () => {
     expect(host.textContent).toContain('Round replay')
   })
 
+  it('tells the reader what a valid round ID looks like when the ID is not one', async () => {
+    route.id = 'abc'
+    stubMirror()
+    render()
+    await waitFor(() => host.querySelector('[role="alert"]') !== null)
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Not a round ID: abc')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('Use a round ID such as r-2026-12-05T10:40Z.')
+    expect(host.querySelector('[role="alert"]')?.textContent).not.toContain('Try again')
+  })
+
   it('shows the Mirror error when the topic is not found', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })))
     render()

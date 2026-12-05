@@ -18,7 +18,7 @@ function sameRecord(a: GhostRecord, b: GhostStats['record']): boolean {
   )
 }
 
-const LINK = 'inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0'
+const LINK = 'inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 transition-colors hover:text-paper md:min-h-0'
 const NEW_TAB = <span className="sr-only"> (opens in a new tab)</span>
 
 export function GhostProfile({ name, identity, stats }: Props) {
@@ -39,7 +39,7 @@ export function GhostProfile({ name, identity, stats }: Props) {
         description={
           <span className="flex flex-col gap-2">
             {shownName && (
-              <a className="inline-flex min-h-11 items-center font-mono text-ghost underline underline-offset-4 md:min-h-0" href={ensApp(shownName)} target="_blank" rel="noopener noreferrer">
+              <a className="inline-flex min-h-11 items-center font-mono text-ghost underline underline-offset-4 transition-colors hover:text-paper md:min-h-0" href={ensApp(shownName)} target="_blank" rel="noopener noreferrer">
                 {shownName}
                 {NEW_TAB}
               </a>
@@ -47,7 +47,7 @@ export function GhostProfile({ name, identity, stats }: Props) {
             {account && (
               <span>
                 Ghost account{' '}
-                <a className="inline-flex min-h-11 items-center font-mono text-soft underline underline-offset-4 md:min-h-0" href={`https://hashscan.io/testnet/account/${account}`} target="_blank" rel="noopener noreferrer">
+                <a className="inline-flex min-h-11 items-center font-mono text-soft underline underline-offset-4 transition-colors hover:text-paper md:min-h-0" href={`https://hashscan.io/testnet/account/${account}`} target="_blank" rel="noopener noreferrer">
                   {account}
                   {NEW_TAB}
                 </a>

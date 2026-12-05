@@ -72,4 +72,12 @@ describe('/verify index', () => {
     expect(replace).not.toHaveBeenCalled()
     expect(host.textContent).toContain('Could not load rounds')
   })
+
+  it('keeps the Verify heading on the loading, empty and failed states', async () => {
+    getRecentRounds.mockResolvedValue([sealed])
+    act(() => root.render(<VerifyIndexPage />))
+    expect(host.querySelector('h1')?.textContent).toBe('Verify')
+    await flush()
+    expect(host.querySelector('h1')?.textContent).toBe('Verify')
+  })
 })

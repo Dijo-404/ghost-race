@@ -23,7 +23,8 @@ export default function ReplayPage() {
       .catch((err) => {
         if (!stopped) {
           const message = err instanceof Error ? err.message : 'Could not load the round.'
-          setError(`${message} ${err instanceof ApiError ? err.hint : 'Try again in a few seconds.'}`)
+          const hint = err instanceof ApiError ? err.hint : message.startsWith('Not a round ID') ? 'Use a round ID such as r-2026-12-05T10:40Z.' : 'Try again in a few seconds.'
+          setError(`${message} ${hint}`)
         }
       })
     return () => {
