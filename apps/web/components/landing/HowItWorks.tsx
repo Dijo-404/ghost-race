@@ -1,4 +1,5 @@
-import { EYEBROW, H2, MUTED, SECTION } from './style'
+import { Card } from '../ui/Card'
+import { Split } from './Split'
 
 const STEPS = [
   {
@@ -20,25 +21,31 @@ const STEPS = [
 
 export function HowItWorks() {
   return (
-    <section id="how" aria-labelledby="how-title" className={SECTION}>
-      <p className={EYEBROW}>How it works</p>
-      <h2 id="how-title" className={`mt-4 max-w-3xl ${H2}`}>
-        A round has three steps. <span className="text-[#f7f8f8]">Each one leaves a public record.</span>
-      </h2>
-      <ol className="mt-12 grid gap-px overflow-hidden rounded-xl border border-white/8 bg-[#23252a] md:grid-cols-3">
+    <Split
+      id="how"
+      eyebrow="How it works"
+      title={
+        <>
+          A round has three steps. <span className="text-paper">Each one leaves a public record.</span>
+        </>
+      }
+    >
+      <ol className="grid gap-4 md:grid-cols-3">
         {STEPS.map((step) => (
-          <li key={step.num} className="bg-[#0f1011] p-6 md:p-8">
-            <span aria-hidden="true" className="font-mono text-[48px] leading-none text-[#8a8f98] md:text-[64px]">
-              {step.num}
-            </span>
-            <h3 className="mt-8 text-[20px] font-semibold text-[#f7f8f8]">
-              <span className="sr-only">Step {step.num}: </span>
-              {step.title}
-            </h3>
-            <p className={`mt-3 text-[15px] leading-6 ${MUTED}`}>{step.text}</p>
+          <li key={step.num}>
+            <Card className="h-full">
+              <span aria-hidden="true" className="font-mono text-display-md text-muted">
+                {step.num}
+              </span>
+              <h3 className="mt-8 text-headline text-paper">
+                <span className="sr-only">Step {step.num}: </span>
+                {step.title}
+              </h3>
+              <p className="mt-3 text-[15px] leading-6 text-muted">{step.text}</p>
+            </Card>
           </li>
         ))}
       </ol>
-    </section>
+    </Split>
   )
 }

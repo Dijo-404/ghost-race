@@ -1,15 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { CurrentRound, LedgerEntry } from './api.types'
-import {
-  countdownOf,
-  hbar,
-  loadLanding,
-  roundIdsByRecency,
-  statsOf,
-  utcClock,
-  type LandingSource,
-} from './landing'
-import { mockCurrentRound, mockGhostStats, mockHealth, mockLedger, mockRound } from './mock'
+import { countdownOf, hbar, loadLanding, PROOF_ROUNDS, statsOf, utcClock, type LandingSource } from './landing'
+import { mockCurrentRound, mockGhostStats, mockHealth, mockLedger } from './mock'
+import { getRecentRounds } from './rounds'
+
+beforeAll(() => vi.stubEnv('NEXT_PUBLIC_USE_MOCK', 'true'))
+afterAll(() => vi.unstubAllEnvs())
 
 const failing = async (): Promise<never> => {
   throw new Error('down')
@@ -20,11 +16,7 @@ const mockSource: LandingSource = {
   ghost: async () => mockGhostStats(),
   health: async () => mockHealth(),
   ledger: async () => mockLedger(),
-  round: async (id) => {
-    const round = mockRound(id)
-    if (!round) throw new Error(`no ${id}`)
-    return round
-  },
+  recent: getRecentRounds,
 }
 
 const deadSource: LandingSource = {
@@ -32,7 +24,7 @@ const deadSource: LandingSource = {
   ghost: failing,
   health: failing,
   ledger: failing,
-  round: failing,
+  recent: failing,
 }
 
 function entry(ref: string, consensusTimestamp: string, extra: Partial<LedgerEntry> = {}): LedgerEntry {
@@ -59,18 +51,6 @@ describe('hbar', () => {
     expect(hbar('1234500000')).toBe('12.345')
     expect(hbar(0n)).toBe('0')
     expect(hbar('-150000000')).toBe('-1.5')
-  })
-})
-
-describe('roundIdsByRecency', () => {
-  it('lists each round once, newest first, and skips fortune ids', () => {
-    const ids = roundIdsByRecency([
-      entry('r-old', '100.000000001'),
-      entry('f-1a2b3c4d', '500.000000000'),
-      entry('r-new', '300.000000000'),
-      entry('r-old', '200.000000000'),
-    ])
-    expect(ids).toEqual(['r-new', 'r-old'])
   })
 })
 
@@ -130,14 +110,13 @@ describe('loadLanding', () => {
     expect(data.api).toBe('operational')
     expect(data.round?.state).toBe('entry')
     expect(data.ghost?.record.n).toBe(5)
-    expect(data.proof.length).toBeGreaterThan(0)
-    expect(data.proof.every((row) => row.round !== null)).toBe(true)
+    expect(data.proof?.length).toBe(PROOF_ROUNDS)
     expect(data.stats?.paidEntries).toBeGreaterThan(0)
   })
 
   it('degrades to empty sections when every call fails', async () => {
     const data = await loadLanding(deadSource)
-    expect(data).toMatchObject({ api: 'unreachable', round: null, ghost: null, ledger: null, proof: [], stats: null })
+    expect(data).toMatchObject({ api: 'unreachable', round: null, ghost: null, ledger: null, proof: null, stats: null })
     expect(data.serverOffsetMs).toBeNull()
   })
 
@@ -146,9 +125,9 @@ describe('loadLanding', () => {
     expect(data.api).toBe('degraded')
   })
 
-  it('keeps a proof row with no round when one round fetch fails', async () => {
-    const data = await loadLanding({ ...mockSource, round: failing })
-    expect(data.proof.length).toBeGreaterThan(0)
-    expect(data.proof.every((row) => row.round === null)).toBe(true)
+  it('reports no proof rows, not an empty list, when the rounds call fails', async () => {
+    const data = await loadLanding({ ...mockSource, recent: failing })
+    expect(data.proof).toBeNull()
+    expect(data.round?.state).toBe('entry')
   })
 })

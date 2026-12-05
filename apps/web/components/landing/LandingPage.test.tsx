@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadLanding, type LandingData, type LandingSource } from '../../lib/landing'
-import { mockCurrentRound, mockGhostStats, mockHealth, mockLedger, mockRound } from '../../lib/mock'
+import { mockCurrentRound, mockGhostStats, mockHealth, mockLedger } from '../../lib/mock'
+import { getRecentRounds } from '../../lib/rounds'
 import { landingMetadata } from './meta'
 import { LandingPage } from './LandingPage'
 
@@ -12,11 +13,7 @@ const mockSource: LandingSource = {
   ghost: async () => mockGhostStats(),
   health: async () => mockHealth(),
   ledger: async () => mockLedger(),
-  round: async (id) => {
-    const round = mockRound(id)
-    if (!round) throw new Error(`no ${id}`)
-    return round
-  },
+  recent: getRecentRounds,
 }
 const failingSource = async (): Promise<never> => {
   throw new Error('down')
@@ -26,8 +23,11 @@ const deadSource: LandingSource = {
   ghost: failingSource,
   health: failingSource,
   ledger: failingSource,
-  round: failingSource,
+  recent: failingSource,
 }
+
+beforeAll(() => vi.stubEnv('NEXT_PUBLIC_USE_MOCK', 'true'))
+afterAll(() => vi.unstubAllEnvs())
 
 let host: HTMLDivElement
 let root: Root
@@ -55,7 +55,6 @@ const heading = (id: string) => host.querySelector(`#${id}`)
 
 describe('landing page with live data', () => {
   it('shows the headline, the sections and both calls to action', async () => {
-    const data = await loadLanding(mockSource)
     await render(() => loadLanding(mockSource))
 
     expect(host.querySelector('h1')?.textContent).toBe(
@@ -69,7 +68,15 @@ describe('landing page with live data', () => {
     expect(launch.every((a) => a.getAttribute('href') === '/app')).toBe(true)
     const verify = link('Verify a round')
     expect(verify.length).toBeGreaterThan(0)
-    expect(verify.every((a) => a.getAttribute('href') === `/verify/${data.proof[0]?.id}`)).toBe(true)
+    expect(verify.every((a) => a.getAttribute('href') === '/verify')).toBe(true)
+  })
+
+  it('renders the newest round preview and four round portraits', async () => {
+    const data = await loadLanding(mockSource)
+    await render(() => loadLanding(mockSource))
+    expect(data.proof).toHaveLength(4)
+    expect(host.querySelectorAll('article')).toHaveLength(5)
+    expect(host.querySelector('figure')?.textContent).toContain(data.proof?.[0]?.id ?? '')
   })
 
   it('renders the live round, the ghost record and the proof table', async () => {
@@ -80,8 +87,8 @@ describe('landing page with live data', () => {
     expect(text()).toContain('0.234')
     expect(text()).toContain('Operational')
     expect(text()).not.toContain('Live data unavailable')
-    expect(host.querySelectorAll('tbody tr')).toHaveLength(data.proof.length)
-    expect(link('Verify')[0]?.getAttribute('href')).toBe(`/verify/${data.proof[0]?.id}`)
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(data.proof?.length ?? 0)
+    expect(link('Verify')[0]?.getAttribute('href')).toBe(`/verify/${data.proof?.[0]?.id}`)
   })
 
   it('shows the counters with their sample size and a data as of time', async () => {
@@ -101,7 +108,17 @@ describe('landing page when the API is unreachable', () => {
     expect(text()).toContain('Live data unavailable')
     expect(text()).toContain('Unreachable')
     expect(link('Launch app')[0]?.getAttribute('href')).toBe('/app')
-    expect(link('Verify a round')[0]?.getAttribute('href')).toBe('#proof')
+    expect(link('Verify a round')[0]?.getAttribute('href')).toBe('/verify')
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
+  })
+
+  it('keeps the rest of the page when only the rounds call fails', async () => {
+    const roundsDown = { ...mockSource, recent: failingSource }
+    await render(() => loadLanding(roundsDown))
+    expect(text()).toContain('Live data unavailable')
+    expect(text()).toContain('0.234')
+    expect(text()).toContain('n = 5')
+    expect(host.querySelectorAll('article')).toHaveLength(0)
   })
 
   it('never shows a made-up number', async () => {

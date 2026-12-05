@@ -1,7 +1,8 @@
-import { getCurrentRound, getGhostStats, getHealth, getLedger, getRound } from './api'
-import type { CurrentRound, GhostStats, Health, Ledger, LedgerEntry, Round, RoundState } from './api.types'
+import { getCurrentRound, getGhostStats, getHealth, getLedger } from './api'
+import type { CurrentRound, GhostStats, Health, Ledger, RoundState } from './api.types'
+import { getRecentRounds, type RoundSummary } from './rounds'
 
-export const PROOF_ROUNDS = 5
+export const PROOF_ROUNDS = 4
 const TINYBAR_PER_HBAR = 100_000_000n
 
 export type LandingSource = {
@@ -9,7 +10,7 @@ export type LandingSource = {
   ghost: () => Promise<GhostStats>
   health: () => Promise<Health>
   ledger: () => Promise<Ledger>
-  round: (id: string) => Promise<Round>
+  recent: (limit: number) => Promise<RoundSummary[]>
 }
 
 export const liveSource: LandingSource = {
@@ -17,12 +18,10 @@ export const liveSource: LandingSource = {
   ghost: getGhostStats,
   health: getHealth,
   ledger: getLedger,
-  round: (id) => getRound(id),
+  recent: getRecentRounds,
 }
 
 export type ApiStatus = 'operational' | 'degraded' | 'unreachable'
-
-export type ProofRow = { id: string; round: Round | null }
 
 export type LedgerStats = {
   sealed: number
@@ -38,7 +37,8 @@ export type LandingData = {
   round: CurrentRound | null
   ghost: GhostStats | null
   ledger: Ledger | null
-  proof: ProofRow[]
+  // Null when the rounds call failed; an empty array means no scored rounds yet.
+  proof: RoundSummary[] | null
   stats: LedgerStats | null
 }
 
@@ -49,7 +49,7 @@ export const emptyLanding: LandingData = {
   round: null,
   ghost: null,
   ledger: null,
-  proof: [],
+  proof: null,
   stats: null,
 }
 
@@ -57,15 +57,14 @@ const settled = <T>(result: PromiseSettledResult<T>): T | null => (result.status
 
 export async function loadLanding(src: LandingSource = liveSource, now: () => number = Date.now): Promise<LandingData> {
   const started = now()
-  const [round, ghost, health, ledger] = await Promise.allSettled([
+  const [round, ghost, health, ledger, recent] = await Promise.allSettled([
     src.currentRound(),
     src.ghost(),
     src.health(),
     src.ledger(),
+    src.recent(PROOF_ROUNDS),
   ])
   const ledgerData = settled(ledger)
-  const ids = ledgerData ? roundIdsByRecency(ledgerData.entries).slice(0, PROOF_ROUNDS) : []
-  const rows = await Promise.allSettled(ids.map((id) => src.round(id)))
   return {
     loadedAt: started,
     serverOffsetMs: round.status === 'fulfilled' ? Date.parse(round.value.serverTime) - started : null,
@@ -73,19 +72,9 @@ export async function loadLanding(src: LandingSource = liveSource, now: () => nu
     round: settled(round),
     ghost: settled(ghost),
     ledger: ledgerData,
-    proof: ids.map((id, i) => ({ id, round: rows[i] ? settled(rows[i]) : null })),
+    proof: settled(recent),
     stats: ledgerData ? statsOf(ledgerData) : null,
   }
-}
-
-// Ledger consensus timestamps are "seconds.nanos"; Number keeps the second-level order.
-export function roundIdsByRecency(entries: LedgerEntry[]): string[] {
-  const newest = new Map<string, number>()
-  for (const e of entries) {
-    if (!e.ref.startsWith('r-')) continue
-    newest.set(e.ref, Math.max(newest.get(e.ref) ?? 0, Number(e.consensusTimestamp)))
-  }
-  return [...newest].sort((a, b) => b[1] - a[1]).map(([id]) => id)
 }
 
 export function statsOf(ledger: Ledger): LedgerStats {
@@ -133,4 +122,16 @@ export function countdownOf(round: CurrentRound, nowMs: number): { label: string
 
 export function utcClock(ms: number): string {
   return new Date(ms).toISOString().slice(11, 19)
+}
+
+export function moveOf(row: RoundSummary): string | null {
+  if (row.result?.status !== 'ok') return null
+  const { moveBps } = row.result
+  return `${moveBps > 0 ? '+' : ''}${moveBps} bps${row.ghostDir ? `, ${row.ghostDir}` : ''}`
+}
+
+export function verdictOf(row: RoundSummary): string | null {
+  if (!row.result) return null
+  if (row.result.status === 'void') return 'Void'
+  return row.result.ghostCorrect ? 'Called it' : 'Missed'
 }

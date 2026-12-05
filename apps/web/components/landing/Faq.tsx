@@ -1,5 +1,5 @@
-import { EYEBROW, H2, LINK, MUTED, SECTION } from './style'
 import Link from 'next/link'
+import { Split } from './Split'
 
 const QUESTIONS = [
   {
@@ -22,30 +22,38 @@ const QUESTIONS = [
 
 export function Faq() {
   return (
-    <section id="faq" aria-labelledby="faq-title" className={SECTION}>
-      <div className="grid gap-10 lg:grid-cols-12">
-        <div className="lg:col-span-4">
-          <p className={EYEBROW}>Questions</p>
-          <h2 id="faq-title" className={`mt-4 ${H2}`}>
-            Straight answers. <span className="text-[#f7f8f8]">Testnet only.</span>
-          </h2>
-          <p className={`mt-6 text-[15px] leading-6 ${MUTED}`}>
-            Setup steps are on the <Link href="/onboarding" className={LINK}>first-time setup</Link> page.
-          </p>
-        </div>
-        <div className="lg:col-span-8">
-          {QUESTIONS.map((item) => (
-            <details key={item.q} className="group border-t border-[#23252a] py-5 last:border-b">
-              <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-4 text-[17px] font-medium text-[#f7f8f8] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5e6ad2]">
-                {item.q}
-                <span aria-hidden="true" className={`text-xl leading-none ${MUTED} group-open:hidden`}>+</span>
-                <span aria-hidden="true" className={`hidden text-xl leading-none ${MUTED} group-open:inline`}>-</span>
-              </summary>
-              <p className={`mt-2 max-w-2xl text-[15px] leading-6 ${MUTED}`}>{item.a}</p>
-            </details>
-          ))}
-        </div>
-      </div>
-    </section>
+    <Split
+      id="faq"
+      eyebrow="Questions"
+      title={
+        <>
+          Straight answers. <span className="text-paper">Testnet only.</span>
+        </>
+      }
+      description={
+        <>
+          Setup steps are on the{' '}
+          <Link href="/onboarding" className="text-primary-hover underline-offset-4 hover:underline">
+            first-time setup
+          </Link>{' '}
+          page.
+        </>
+      }
+    >
+      {QUESTIONS.map((item) => (
+        <details key={item.q} className="group border-t border-line py-5 last:border-b">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-4 text-[17px] font-medium text-paper">
+            {item.q}
+            <span aria-hidden="true" className="text-xl leading-none text-muted group-open:hidden">
+              +
+            </span>
+            <span aria-hidden="true" className="hidden text-xl leading-none text-muted group-open:inline">
+              -
+            </span>
+          </summary>
+          <p className="mt-2 max-w-2xl text-[15px] leading-6 text-muted">{item.a}</p>
+        </details>
+      ))}
+    </Split>
   )
 }

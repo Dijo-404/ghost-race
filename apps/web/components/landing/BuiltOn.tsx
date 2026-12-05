@@ -1,5 +1,5 @@
 import type { LandingData } from '../../lib/landing'
-import { EYEBROW, H2, MONO, MUTED, SECTION } from './style'
+import { Split } from './Split'
 
 export function BuiltOn({ data }: { data: LandingData | null }) {
   const ensName = data?.ghost?.name ?? 'moth.ghost-run.eth'
@@ -22,23 +22,23 @@ export function BuiltOn({ data }: { data: LandingData | null }) {
     },
   ]
   return (
-    <section id="built" aria-labelledby="built-title" className={SECTION}>
-      <div className="grid gap-10 lg:grid-cols-12">
-        <div className="lg:col-span-4">
-          <p className={EYEBROW}>Built on</p>
-          <h2 id="built-title" className={`mt-4 ${H2}`}>
-            Public services. <span className="text-[#f7f8f8]">Nothing custom in the middle.</span>
-          </h2>
-        </div>
-        <ul className="lg:col-span-8">
-          {items.map((item) => (
-            <li key={item.name} className="grid gap-2 border-t border-[#23252a] py-6 last:border-b md:grid-cols-[14rem_1fr] md:gap-6">
-              <p className={`text-[15px] font-semibold text-[#f7f8f8] ${MONO}`}>{item.name}</p>
-              <p className={`text-[15px] leading-6 ${MUTED}`}>{item.line}</p>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </section>
+    <Split
+      id="built"
+      eyebrow="Built on"
+      title={
+        <>
+          Public services. <span className="text-paper">Nothing custom in the middle.</span>
+        </>
+      }
+    >
+      <ul>
+        {items.map((item) => (
+          <li key={item.name} className="grid gap-2 border-t border-line py-6 last:border-b md:grid-cols-[14rem_1fr] md:gap-6">
+            <p className="font-mono text-[15px] font-semibold text-paper">{item.name}</p>
+            <p className="text-[15px] leading-6 text-muted">{item.line}</p>
+          </li>
+        ))}
+      </ul>
+    </Split>
   )
 }
