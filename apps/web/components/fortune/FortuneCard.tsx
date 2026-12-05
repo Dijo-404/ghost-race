@@ -42,8 +42,7 @@ export function FortuneCard({ fortune, stage, nowMs }: Props) {
   const { reveal, outcome } = fortune
   const shown = stage === 'called_it' || stage === 'wrong' ? reveal : null
   const commitUrl = safeUrl(fortune.commit.url)
-  const cracking = stage === 'cracking' || stage === 'called_it' || stage === 'wrong'
-  const resolved = stage === 'called_it' || stage === 'wrong'
+    const resolved = stage === 'called_it' || stage === 'wrong'
   const [opened, setOpened] = useState(false)
 
   useEffect(() => {
@@ -60,7 +59,7 @@ export function FortuneCard({ fortune, stage, nowMs }: Props) {
       <div className="grid gap-8 lg:grid-cols-12">
         <div
           data-stage={stage}
-          className={`flex min-h-64 items-center justify-center rounded-2xl border border-edge bg-surface-1 p-8 text-center lg:col-span-7 lg:min-h-96 motion-safe:transition-transform motion-safe:duration-700 ${cracking ? 'motion-safe:scale-105' : ''} ${resolved ? 'motion-safe:animate-[ghost-crack_600ms_ease-out]' : ''}`}
+          className={`flex min-h-64 items-center justify-center rounded-2xl border border-edge bg-surface-1 p-8 text-center lg:col-span-7 lg:min-h-96 motion-safe:transition-transform motion-safe:duration-700 ${resolved ? 'motion-safe:animate-[ghost-crack_600ms_ease-out]' : ''}`}
         >
           <p className="max-w-md text-display-md text-paper">{resolved && !opened ? HEADLINE.cracking : HEADLINE[stage]}</p>
         </div>
