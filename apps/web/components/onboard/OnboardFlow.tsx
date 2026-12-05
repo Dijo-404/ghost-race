@@ -159,7 +159,7 @@ export function OnboardFlow() {
                 </p>
               )}
               <div>
-                <Button variant="tertiary" onClick={() => setStepContinued(false)}>
+                <Button variant="secondary" onClick={() => setStepContinued(false)}>
                   Back
                 </Button>
               </div>
@@ -181,7 +181,7 @@ export function OnboardFlow() {
                   Go to the dashboard
                 </Button>
                 {!session && (
-                  <Button variant="tertiary" onClick={unskip}>
+                  <Button variant="secondary" onClick={unskip}>
                     Back
                   </Button>
                 )}
