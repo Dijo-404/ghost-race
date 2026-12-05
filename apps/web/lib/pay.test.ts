@@ -19,12 +19,13 @@ const wc = vi.hoisted(() => {
         if (!sessions.has(t)) throw new Error('Missing or invalid. Record was not found in registry')
         return {}
       },
+      getAll: () => [...sessions].map((topic) => ({ topic, namespaces: { hedera: { accounts: ['hedera:testnet:0.0.123456'], methods: ['hedera_signTransaction'] } } })),
     },
     connect: async () => ({
       uri: undefined,
       approval: async () => {
         sessions.add('topic-1')
-        return { topic: 'topic-1', namespaces: { hedera: { accounts: ['hedera:testnet:0.0.123456'] } } }
+        return { topic: 'topic-1', namespaces: { hedera: { accounts: ['hedera:testnet:0.0.123456'], methods: ['hedera_signTransaction'] } } }
       },
     }),
     request: vi.fn(async (_args: unknown): Promise<unknown> => ({})),
@@ -250,6 +251,17 @@ describe('payEntry', () => {
     )
 
     expect(deps.connectWallet).not.toHaveBeenCalled()
+    expect(deps.signPayment).not.toHaveBeenCalled()
+    expect(deps.pickRound).toHaveBeenCalledTimes(1)
+    expect(states.at(-1)?.step).toBe('failed')
+  })
+
+  it('does not sign when the connected wallet is not the account that picked', async () => {
+    const deps = fakeDeps({ connectWallet: vi.fn(async () => ({ accountId: '0.0.999' })) as unknown as PayDeps['connectWallet'] })
+    const { states, onState } = collect()
+
+    await expect(payEntry(ROUND, BODY, onState, deps)).rejects.toThrow('The connected wallet is 0.0.999. Connect 0.0.123456')
+
     expect(deps.signPayment).not.toHaveBeenCalled()
     expect(deps.pickRound).toHaveBeenCalledTimes(1)
     expect(states.at(-1)?.step).toBe('failed')

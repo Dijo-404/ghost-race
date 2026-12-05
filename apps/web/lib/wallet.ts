@@ -29,10 +29,17 @@ const CHAIN = 'hedera:testnet'
 const SIGN_METHOD = 'hedera_signTransaction'
 // shortcut: fixed testnet node for the frozen transfer, upgrade when the facilitator's node list is confirmed
 const NODE = '0.0.3'
+// The relay keeps a proposal far longer; past this the page stops waiting and drops any late approval.
+const PAIR_TIMEOUT_MS = 120_000
+const DISCONNECT_REASON = { code: 6000, message: 'User disconnected' }
 
 let state: WalletState = { status: 'disconnected' }
 let client: Promise<SignClient> | undefined
 let topic: string | undefined
+// Bumped by disconnect, so a pairing started before it can no longer change the state.
+let attempt = 0
+let pending: Promise<WalletSession> | undefined
+let restored = false
 const stateListeners = new Set<(s: WalletState) => void>()
 const pairingListeners = new Set<(uri: string) => void>()
 
@@ -44,9 +51,47 @@ function setState(next: WalletState) {
 export function subscribeWallet(listener: (s: WalletState) => void): () => void {
   stateListeners.add(listener)
   listener(state)
+  restore()
   return () => {
     stateListeners.delete(listener)
   }
+}
+
+// A reload keeps the WalletConnect session in storage, so the account comes back without pairing again.
+function restore(): void {
+  if (restored || !env.walletConnectProjectId) return
+  restored = true
+  getClient().then(
+    (sc) => {
+      if (topic || state.status !== 'disconnected') return
+      for (const s of sc.session.getAll()) {
+        const accountId = accountOf(s)
+        if (accountId) {
+          topic = s.topic
+          setState({ status: 'connected', accountId })
+          return
+        }
+      }
+    },
+    () => {
+      restored = false
+    },
+  )
+}
+
+type Session = { topic: string; namespaces: { hedera?: { accounts: string[]; methods: string[] } } }
+
+// Only a session that can ask for hedera_signTransaction on testnet counts; anything else is no account.
+function accountOf(session: Session): string | null {
+  const ns = session.namespaces.hedera
+  if (!ns?.methods.includes(SIGN_METHOD)) return null
+  const account = ns.accounts.find((a) => a.startsWith(`${CHAIN}:`))
+  return account ? account.split(':').pop() ?? null : null
+}
+
+function dropSession(sc: SignClient, t: string): Promise<void> {
+  // Local state is already cleared, so a relay failure must not block sign-out.
+  return sc.disconnect({ topic: t, reason: DISCONNECT_REASON }).catch(() => {})
 }
 
 // The pairing URI is what the wallet scans or opens; the onboarding screen shows it.
@@ -99,9 +144,21 @@ function toWalletError(err: unknown): WalletError {
   return new WalletError(/reject|denied|cancel/i.test(message) ? 'cancelled' : 'unreachable')
 }
 
-export async function connectWallet(): Promise<WalletSession> {
-  if (!env.walletConnectProjectId) throw new WalletError('unreachable')
-  if (state.status === 'connected') return { accountId: state.accountId }
+// A second tap while a pairing is open joins it instead of opening another proposal.
+export function connectWallet(): Promise<WalletSession> {
+  if (!env.walletConnectProjectId) return Promise.reject(new WalletError('unreachable'))
+  if (state.status === 'connected') return Promise.resolve({ accountId: state.accountId })
+  if (!pending) {
+    const next: Promise<WalletSession> = pair().finally(() => {
+      if (pending === next) pending = undefined
+    })
+    pending = next
+  }
+  return pending
+}
+
+async function pair(): Promise<WalletSession> {
+  const mine = ++attempt
   setState({ status: 'connecting' })
   try {
     const sc = await getClient()
@@ -111,25 +168,47 @@ export async function connectWallet(): Promise<WalletSession> {
       },
     })
     if (uri) for (const listener of pairingListeners) listener(uri)
-    const session = await approval()
-    const accountId = session.namespaces.hedera?.accounts[0]?.split(':').pop()
-    if (!accountId) throw new WalletError('unreachable')
+    const session = await awaitApproval(sc, approval)
+    const accountId = accountOf(session)
+    if (!accountId) {
+      await dropSession(sc, session.topic)
+      throw new WalletError('unreachable')
+    }
+    if (mine !== attempt) {
+      await dropSession(sc, session.topic)
+      throw new WalletError('cancelled')
+    }
     topic = session.topic
     setState({ status: 'connected', accountId })
     return { accountId }
   } catch (err) {
-    setState({ status: 'disconnected' })
+    if (mine === attempt) setState({ status: 'disconnected' })
     throw toWalletError(err)
   }
 }
 
+function awaitApproval(sc: SignClient, approval: () => Promise<Session>): Promise<Session> {
+  const approved = approval()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new WalletError('unreachable'))
+      // A late approval would leave a session no one tracks.
+      void approved.then((s) => dropSession(sc, s.topic), () => {})
+    }, PAIR_TIMEOUT_MS)
+  })
+  return Promise.race([approved, timeout]).finally(() => clearTimeout(timer))
+}
+
 export async function disconnectWallet(): Promise<void> {
+  attempt += 1
+  pending = undefined
   const sc = client
   const current = topic
   topic = undefined
   setState({ status: 'disconnected' })
   if (!sc || !current) return
-  await (await sc).disconnect({ topic: current, reason: { code: 6000, message: 'User disconnected' } })
+  await sc.then((c) => dropSession(c, current), () => {})
 }
 
 export function getWalletSession(): WalletSession | null {
@@ -159,6 +238,10 @@ export function checkTransfer(signed: Uint8Array, payer: string, accepted: Accep
   }
   if (accepted.extra.feePayer === payer || accepted.extra.feePayer === accepted.payTo) {
     throw new Error('The wallet changed the payment: the fee payer moves HBAR.')
+  }
+  const validStart = tx.transactionId?.validStart?.toDate().getTime() ?? 0
+  if (validStart + accepted.maxTimeoutSeconds * 1000 <= Date.now()) {
+    throw new Error('The payment expired while it waited for HashPack. Pick again.')
   }
   const legs = tx.hbarTransfersList.map((t) => ({ id: t.accountId.toString(), tiny: BigInt(t.amount.toTinybars().toString()) }))
   const want = BigInt(accepted.amount)

@@ -84,7 +84,7 @@ export function payEntry(
   deps?: Partial<PayDeps>,
 ): Promise<PickResponse> {
   const d = { ...DEFAULT_DEPS, ...deps }
-  return pay((header) => d.pickRound(roundId, body, header), onState, d)
+  return pay((header) => d.pickRound(roundId, body, header), onState, d, body.player)
 }
 
 export function payFortune(
@@ -96,10 +96,12 @@ export function payFortune(
   return pay((header) => d.createFortune(horizon ? { horizon } : undefined, header), onState, d)
 }
 
+// expectedPayer: the account the pick was made for; a different connected wallet must not pay it.
 async function pay<T>(
   send: (header?: string) => Promise<T>,
   onState: ((s: PayState) => void) | undefined,
   d: PayDeps,
+  expectedPayer?: string,
 ): Promise<T> {
   const report = (step: PayStep, message: string | null = null) => onState?.({ step, message })
   const fail = (err: unknown): never => {
@@ -126,7 +128,10 @@ async function pay<T>(
       transaction = await d.serverPay(req)
     } else {
       report('connecting')
-      await d.connectWallet()
+      const session = await d.connectWallet()
+      if (expectedPayer && session.accountId !== expectedPayer) {
+        throw new Error(`The connected wallet is ${session.accountId}. Connect ${expectedPayer} and pick again.`)
+      }
       report('signing')
       transaction = await d.signPayment(req)
     }

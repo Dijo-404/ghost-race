@@ -1,0 +1,367 @@
+import { PrivateKey, Transaction, TransferTransaction } from '@hashgraph/sdk'
+import { proto } from '@hiero-ledger/proto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PaymentRequirements } from './pay'
+
+// Fake relay and HashPack: the test decides when a pairing is approved and what the wallet signs.
+const fake = vi.hoisted(() => {
+  type Deferred = { promise: Promise<unknown>; resolve(v: unknown): void; reject(e: unknown): void }
+  const deferred = (): Deferred => {
+    let resolve!: Deferred['resolve']
+    let reject!: Deferred['reject']
+    const promise = new Promise((a, b) => {
+      resolve = a
+      reject = b
+    })
+    return { promise, resolve, reject }
+  }
+  const state = {
+    env: { walletConnectProjectId: 'test-project' },
+    initCalls: 0,
+    connects: 0,
+    approval: deferred(),
+    topics: new Map<string, unknown>(),
+    disconnects: [] as string[],
+    failDisconnect: false,
+    requests: [] as { method: string; body: string }[],
+    reply: async (_body: string): Promise<unknown> => ({}),
+  }
+  const client = {
+    on: () => {},
+    session: {
+      get: (t: string) => {
+        if (!state.topics.has(t)) throw new Error('Missing or invalid. Record was not found in registry')
+        return state.topics.get(t)
+      },
+      getAll: () => [...state.topics.values()],
+    },
+    connect: async () => {
+      state.connects += 1
+      state.approval = deferred()
+      return { uri: 'wc:test-uri', approval: () => state.approval.promise }
+    },
+    disconnect: async ({ topic }: { topic: string }) => {
+      if (state.failDisconnect) throw new Error('relay unavailable')
+      state.disconnects.push(topic)
+    },
+    request: async ({ request }: { request: { method: string; params: { transactionBody: string } } }) => {
+      state.requests.push({ method: request.method, body: request.params.transactionBody })
+      return state.reply(request.params.transactionBody)
+    },
+  }
+  return { state, client }
+})
+
+vi.mock('@walletconnect/sign-client', () => ({
+  default: {
+    init: async () => {
+      fake.state.initCalls += 1
+      return fake.client
+    },
+  },
+}))
+vi.mock('./env', () => ({ env: fake.state.env }))
+
+const PAYER = '0.0.1001'
+const PAY_TO = '0.0.2002'
+const FEE = '0.0.7162784'
+const AMOUNT = '250000000'
+const KEY = PrivateKey.generateED25519()
+
+const REQ: PaymentRequirements = {
+  x402Version: 2,
+  resource: { url: 'https://api.test/rounds/r1/picks' },
+  accepted: {
+    scheme: 'exact',
+    network: 'hedera:testnet',
+    asset: '0.0.0',
+    amount: AMOUNT,
+    payTo: PAY_TO,
+    maxTimeoutSeconds: 60,
+    extra: { feePayer: FEE },
+  },
+}
+
+const session = (accounts = [`hedera:testnet:${PAYER}`], methods = ['hedera_signTransaction']) => ({
+  topic: 't1',
+  namespaces: { hedera: { accounts, methods, events: [], chains: ['hedera:testnet'] } },
+})
+
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+async function load() {
+  vi.resetModules()
+  return import('./wallet')
+}
+
+// HashPack's reply: a real signature over the body it was handed, optionally over a body it altered.
+function signing(alter?: (body: Uint8Array) => Uint8Array) {
+  return async (b64: string) => {
+    const raw = new Uint8Array(Buffer.from(b64, 'base64'))
+    const body = alter ? alter(raw) : raw
+    const sigPair = [{ pubKeyPrefix: KEY.publicKey.toBytesRaw(), ed25519: KEY.sign(body) }]
+    return { signatureMap: Buffer.from(proto.SignatureMap.encode({ sigPair }).finish()).toString('base64') }
+  }
+}
+
+// The one-node TransactionBody a transfer freezes to, the bytes HashPack signs.
+function bodyOf(tx: Transaction): Uint8Array {
+  const list = proto.TransactionList.decode(tx.toBytes())
+  const signed = list.transactionList[0]?.signedTransactionBytes ?? new Uint8Array()
+  return proto.SignedTransaction.decode(signed).bodyBytes ?? new Uint8Array()
+}
+
+async function pairAndConnect(wallet: Awaited<ReturnType<typeof load>>) {
+  const p = wallet.connectWallet()
+  await settle()
+  fake.state.topics.set('t1', session())
+  fake.state.approval.resolve(session())
+  return p
+}
+
+beforeEach(() => {
+  fake.state.env.walletConnectProjectId = 'test-project'
+  fake.state.initCalls = 0
+  fake.state.connects = 0
+  fake.state.topics.clear()
+  fake.state.disconnects = []
+  fake.state.failDisconnect = false
+  fake.state.requests = []
+  fake.state.reply = signing()
+  vi.stubGlobal('window', { location: { origin: 'https://ghost.test' } })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(JSON.stringify({ key: { _type: 'ED25519', key: KEY.publicKey.toStringRaw() } }))),
+  )
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+describe('wallet pairing', () => {
+  it('reports no project ID as unreachable and never starts the relay', async () => {
+    fake.state.env.walletConnectProjectId = ''
+    const wallet = await load()
+
+    await expect(wallet.connectWallet()).rejects.toMatchObject({ code: 'unreachable' })
+    expect(fake.state.initCalls).toBe(0)
+  })
+
+  it('connects once the project ID is configured', async () => {
+    fake.state.env.walletConnectProjectId = ''
+    await expect((await load()).connectWallet()).rejects.toMatchObject({ code: 'unreachable' })
+
+    fake.state.env.walletConnectProjectId = 'test-project'
+    const wallet = await load()
+    const uris: string[] = []
+    wallet.subscribePairing((uri) => uris.push(uri))
+    const seen: string[] = []
+    wallet.subscribeWallet((s) => seen.push(s.status))
+
+    await expect(pairAndConnect(wallet)).resolves.toEqual({ accountId: PAYER })
+    expect(uris).toEqual(['wc:test-uri'])
+    expect(seen).toEqual(['disconnected', 'connecting', 'connected'])
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+  })
+
+  it('reports a rejected pairing as cancelled and stays disconnected', async () => {
+    const wallet = await load()
+    const p = wallet.connectWallet()
+    await settle()
+
+    fake.state.approval.reject(new Error('User rejected the pairing'))
+
+    await expect(p).rejects.toMatchObject({ code: 'cancelled' })
+    expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('gives up on a pairing nobody approves, and drops the approval that arrives late', async () => {
+    vi.useFakeTimers()
+    const wallet = await load()
+    const p = wallet.connectWallet()
+    const failed = expect(p).rejects.toMatchObject({ code: 'unreachable' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    await failed
+    expect(wallet.getWalletSession()).toBeNull()
+
+    fake.state.approval.resolve(session())
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(fake.state.disconnects).toEqual(['t1'])
+    expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('joins an open pairing instead of opening a second proposal', async () => {
+    const wallet = await load()
+    const first = wallet.connectWallet()
+    const second = wallet.connectWallet()
+    await settle()
+    fake.state.approval.resolve(session())
+
+    await expect(Promise.all([first, second])).resolves.toEqual([{ accountId: PAYER }, { accountId: PAYER }])
+    expect(fake.state.connects).toBe(1)
+  })
+
+  it('starts a fresh pairing after a disconnect instead of joining the abandoned one', async () => {
+    const wallet = await load()
+    const abandoned = wallet.connectWallet()
+    await settle()
+    const stale = fake.state.approval
+
+    await wallet.disconnectWallet()
+    const fresh = pairAndConnect(wallet)
+    await settle()
+    stale.resolve(session())
+
+    await expect(abandoned).rejects.toMatchObject({ code: 'cancelled' })
+    await expect(fresh).resolves.toEqual({ accountId: PAYER })
+    expect(fake.state.connects).toBe(2)
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+  })
+
+  it('drops a session whose account is not on testnet or cannot sign, and reports unreachable', async () => {
+    for (const s of [session([`hedera:mainnet:${PAYER}`]), session([`hedera:testnet:${PAYER}`], ['hedera_signAndExecuteTransaction'])]) {
+      const wallet = await load()
+      const p = wallet.connectWallet()
+      await settle()
+      fake.state.approval.resolve(s)
+
+      await expect(p).rejects.toMatchObject({ code: 'unreachable' })
+      expect(wallet.getWalletSession()).toBeNull()
+    }
+    expect(fake.state.disconnects).toEqual(['t1', 't1'])
+  })
+})
+
+describe('wallet session restore and disconnect', () => {
+  it('restores a stored session on load without pairing again', async () => {
+    fake.state.topics.set('t1', session())
+    const wallet = await load()
+    const seen: string[] = []
+
+    wallet.subscribeWallet((s) => seen.push(s.status))
+    await settle()
+
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+    expect(seen.at(-1)).toBe('connected')
+    expect(fake.state.connects).toBe(0)
+  })
+
+  it('does not restore a stored session that is on another network', async () => {
+    fake.state.topics.set('t1', session([`hedera:mainnet:${PAYER}`]))
+    const wallet = await load()
+
+    wallet.subscribeWallet(() => {})
+    await settle()
+
+    expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('clears the account and blocks signing after disconnect', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+
+    await wallet.disconnectWallet()
+
+    expect(wallet.getWalletSession()).toBeNull()
+    expect(fake.state.disconnects).toEqual(['t1'])
+    await expect(wallet.signTransfer(REQ)).rejects.toMatchObject({ code: 'unreachable' })
+    expect(fake.state.requests).toHaveLength(0)
+  })
+
+  it('clears the account even when the relay refuses the disconnect', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.failDisconnect = true
+
+    await expect(wallet.disconnectWallet()).resolves.toBeUndefined()
+    expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('does not connect a pairing that was approved after the user disconnected', async () => {
+    const wallet = await load()
+    const p = wallet.connectWallet()
+    await settle()
+
+    await wallet.disconnectWallet()
+    fake.state.approval.resolve(session())
+
+    await expect(p).rejects.toMatchObject({ code: 'cancelled' })
+    expect(wallet.getWalletSession()).toBeNull()
+    expect(fake.state.disconnects).toEqual(['t1'])
+  })
+})
+
+describe('signing the entry fee', () => {
+  it('signs only with hedera_signTransaction and returns a transfer the payer key verifies', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+
+    const out = await wallet.signTransfer(REQ)
+
+    expect(fake.state.requests.map((r) => r.method)).toEqual(['hedera_signTransaction'])
+    const tx = Transaction.fromBytes(new Uint8Array(Buffer.from(out, 'base64'))) as TransferTransaction
+    expect(tx.transactionId?.accountId?.toString()).toBe(FEE)
+    expect(
+      Object.fromEntries(tx.hbarTransfersList.map((t) => [t.accountId.toString(), t.amount.toTinybars().toString()])),
+    ).toEqual({ [PAYER]: `-${AMOUNT}`, [PAY_TO]: AMOUNT })
+  })
+
+  it('refuses a wallet that signs a different payee', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    const other = bodyOf(wallet.buildTransfer(PAYER, { ...REQ.accepted, payTo: '0.0.9999' }))
+    fake.state.reply = signing(() => other)
+
+    await expect(wallet.signTransfer(REQ)).rejects.toThrow('does not match the payer account')
+  })
+
+  it('refuses a wallet that signs a different amount', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    const other = bodyOf(wallet.buildTransfer(PAYER, { ...REQ.accepted, amount: '1' }))
+    fake.state.reply = signing(() => other)
+
+    await expect(wallet.signTransfer(REQ)).rejects.toThrow('does not match the payer account')
+  })
+
+  it('refuses tampered body bytes', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.reply = signing((body) => {
+      const out = body.slice()
+      out[out.length - 3] = (out[out.length - 3] ?? 0) ^ 0x01
+      return out
+    })
+
+    await expect(wallet.signTransfer(REQ)).rejects.toThrow('does not match the payer account')
+  })
+
+  it('refuses a payment that expired while HashPack was open', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    fake.state.reply = async (b64) => {
+      vi.setSystemTime(Date.now() + 61_000)
+      return signing()(b64)
+    }
+
+    await expect(wallet.signTransfer(REQ)).rejects.toThrow('expired while it waited for HashPack')
+  })
+
+  it('sends nothing and reports cancelled when the user rejects in HashPack', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.reply = async () => {
+      throw new Error('User rejected the request')
+    }
+
+    await expect(wallet.signTransfer(REQ)).rejects.toMatchObject({ code: 'cancelled' })
+    expect(fake.state.requests).toHaveLength(1)
+  })
+})
+
