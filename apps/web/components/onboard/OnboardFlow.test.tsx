@@ -54,7 +54,7 @@ let root: Root
 
 const flush = () => act(async () => {})
 const byText = (text: string) =>
-  [...host.querySelectorAll('button, a')].find((el) => el.textContent === text) as HTMLElement | undefined
+  [...host.querySelectorAll('button, a')].find((el) => el.textContent?.startsWith(text)) as HTMLElement | undefined
 const headingTitle = () => host.querySelector('section h2, h2:not(nav h2)')?.textContent
 const railStates = () => [...host.querySelectorAll('nav li')].map((li) => li.lastElementChild?.textContent)
 const click = async (el: HTMLElement | undefined) => {

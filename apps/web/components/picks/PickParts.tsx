@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import type { PlayerPick } from '../../lib/picks'
 import { StatusPill, type Tone } from '../ui/Badge'
+import { NewTab } from '../ui/NewTab'
 import { outcomeOf, refundHref } from './format'
 
 export const LINK =
@@ -44,8 +45,9 @@ export function RefundCell({ refundTx }: { refundTx: string | null }) {
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
       <span className="break-all font-mono text-xs text-soft">{refundTx}</span>
       {href && (
-        <a href={href} target="_blank" rel="noreferrer" className={`whitespace-nowrap text-xs ${LINK}`}>
-          HashScan<span className="sr-only"> (opens in a new tab)</span>
+        <a href={href} target="_blank" rel="noopener noreferrer" className={`whitespace-nowrap text-xs ${LINK}`}>
+          HashScan
+          <NewTab />
         </a>
       )}
     </span>

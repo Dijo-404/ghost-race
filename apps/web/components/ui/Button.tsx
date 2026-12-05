@@ -30,7 +30,7 @@ const SIZE: Record<ButtonSize, string> = {
 }
 
 const VARIANT: Record<ButtonVariant, string> = {
-  primary: 'bg-primary text-paper hover:bg-primary-hover active:bg-primary-press',
+  primary: 'bg-primary text-white hover:bg-primary-hover active:bg-primary-press',
   inverse: 'bg-inverse text-inverse-ink hover:bg-white',
   secondary: 'border border-edge-strong bg-surface-2 text-paper hover:bg-surface-3',
   tertiary: 'text-soft hover:text-paper',

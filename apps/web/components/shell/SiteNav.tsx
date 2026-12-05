@@ -8,7 +8,7 @@ import { siteLinks } from '@/lib/site'
 import { MARKETING_LINKS } from './nav'
 import { Wordmark } from './Wordmark'
 
-const LINK = 'inline-flex min-h-11 items-center rounded-sm text-soft transition-colors hover:text-paper'
+const LINK = 'inline-flex min-h-11 min-w-11 items-center rounded-sm text-soft transition-colors hover:text-paper'
 
 export function SiteNav() {
   const [open, setOpen] = useState(false)

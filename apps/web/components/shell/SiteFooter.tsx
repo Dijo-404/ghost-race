@@ -5,6 +5,7 @@ import { env } from '@/lib/env'
 import { getRecentRounds } from '@/lib/rounds'
 import { hashscanAccount, siteIds, siteLinks } from '@/lib/site'
 import { Container } from '@/components/ui/Container'
+import { NewTab } from '@/components/ui/NewTab'
 
 type Item = { label: string; href: string; external?: boolean }
 
@@ -12,6 +13,7 @@ function ExternalLink({ href, children }: { href: string; children: ReactNode })
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center rounded-sm text-soft hover:text-paper md:min-h-0">
       {children}
+      <NewTab />
     </a>
   )
 }

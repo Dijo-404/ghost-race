@@ -89,7 +89,7 @@ export function RevealCard({ round, accountId, nowMs }: Props) {
           <Card variant="flat" className="flex flex-col gap-2 text-sm">
             <p className="text-paper">Refunded</p>
             {refundHref && (
-              <a className={EXTERNAL} href={refundHref} target="_blank" rel="noreferrer">
+              <a className={EXTERNAL} href={refundHref} target="_blank" rel="noopener noreferrer">
                 View on HashScan
                 <span className="sr-only"> (opens in a new tab)</span>
               </a>
@@ -129,7 +129,7 @@ function SwapLine({ swap }: { swap: Round['swap'] }) {
         {href && (
           <>
             {' · '}
-            <a className={EXTERNAL} href={href} target="_blank" rel="noreferrer">
+            <a className={EXTERNAL} href={href} target="_blank" rel="noopener noreferrer">
               View on Sepolia
               <span className="sr-only"> (opens in a new tab)</span>
             </a>

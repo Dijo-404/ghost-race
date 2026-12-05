@@ -49,10 +49,10 @@ export function RecentRounds({ rounds }: Props) {
                   <td>
                     <span className="flex gap-4">
                       <Link href={`/verify/${encodeURIComponent(r.id)}`} className={LINK}>
-                        Verify
+                        Verify<span className="sr-only"> {r.id}</span>
                       </Link>
                       <Link href={`/replay/${encodeURIComponent(r.id)}`} className={LINK}>
-                        Replay
+                        Replay<span className="sr-only"> {r.id}</span>
                       </Link>
                     </span>
                   </td>

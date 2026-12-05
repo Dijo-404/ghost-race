@@ -5,6 +5,7 @@ import { useMemo, useRef, type MouseEvent, type PointerEvent } from 'react'
 import type { Choice, CurrentRound, HcsRef, RoundState } from '../../lib/api.types'
 import { PriceChart } from '../chart/PriceChart'
 import { Button } from '../ui/Button'
+import { NewTab } from '../ui/NewTab'
 import { ChartWindow } from '../ui/ChartWindow'
 import { countdownParts, hbarFromTinybar, sealedAgo } from './format'
 import { priceSeries, type Samples } from './state'
@@ -158,8 +159,9 @@ function SealedBadge({ commit, nowMs }: { commit: HcsRef; nowMs: number | null }
   const label = `Ghost sealed ${age} ago`
   if (!commit.url.startsWith('https://')) return <>{label}</>
   return (
-    <a href={commit.url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center underline underline-offset-4 md:min-h-0">
+    <a href={commit.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center underline underline-offset-4 md:min-h-0">
       {label}
+      <NewTab />
     </a>
   )
 }

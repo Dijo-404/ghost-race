@@ -44,7 +44,7 @@ export function RoundPortrait({ id, move, verdict, samples, verifyHref, replayHr
   return (
     <article className={cx('flex flex-col gap-3 rounded-xl border border-edge bg-surface-1 p-4', className)}>
       <header className="flex items-center justify-between gap-2">
-        <h3 className="font-mono text-xs text-muted">Round {id}</h3>
+        <p className="font-mono text-xs text-muted">Round {id}</p>
       </header>
       {line ? (
         <svg
@@ -65,13 +65,13 @@ export function RoundPortrait({ id, move, verdict, samples, verifyHref, replayHr
       {verifyHref || replayHref ? (
         <footer className="flex gap-4">
           {verifyHref ? (
-            <Link href={verifyHref} className={cx(LINK, 'inline-flex min-h-11 items-center md:min-h-0')}>
-              Verify
+            <Link href={verifyHref} className={cx(LINK, 'inline-flex min-h-11 min-w-11 items-center md:min-h-0 md:min-w-0')}>
+              Verify<span className="sr-only"> {id}</span>
             </Link>
           ) : null}
           {replayHref ? (
-            <Link href={replayHref} className={cx(LINK, 'inline-flex min-h-11 items-center md:min-h-0')}>
-              Replay
+            <Link href={replayHref} className={cx(LINK, 'inline-flex min-h-11 min-w-11 items-center md:min-h-0 md:min-w-0')}>
+              Replay<span className="sr-only"> {id}</span>
             </Link>
           ) : null}
         </footer>

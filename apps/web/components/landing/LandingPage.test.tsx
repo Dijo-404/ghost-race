@@ -50,7 +50,7 @@ async function render(load: () => Promise<LandingData>) {
 }
 
 const text = () => host.textContent ?? ''
-const link = (name: string) => [...host.querySelectorAll('a')].filter((a) => a.textContent?.trim() === name)
+const link = (name: string) => [...host.querySelectorAll('a')].filter((a) => a.textContent?.trim().startsWith(name))
 const heading = (id: string) => host.querySelector(`#${id}`)
 
 describe('landing page with live data', () => {
@@ -89,7 +89,7 @@ describe('landing page with live data', () => {
     expect(text()).not.toContain('Live data unavailable')
     expect(host.querySelectorAll('section#proof li')).toHaveLength(data.proof?.length ?? 0)
     expect(host.querySelector('section#proof table')).toBeNull()
-    expect(link('Verify')[0]?.getAttribute('href')).toBe(`/verify/${data.proof?.[0]?.id}`)
+    expect(link(`Verify ${data.proof?.[0]?.id}`)[0]?.getAttribute('href')).toBe(`/verify/${data.proof?.[0]?.id}`)
   })
 
   it('reloads the live data every 30 seconds so the countdown and state do not go stale', async () => {

@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
+import { NewTab } from '@/components/ui/NewTab'
 import { Eyebrow } from '@/components/ui/Eyebrow'
 import { hbarFromTinybar } from '@/components/race/format'
 import { getCurrentRound } from '@/lib/api'
@@ -256,6 +257,7 @@ export function OnboardFlow() {
               <div className="flex flex-wrap gap-3">
                 <Button href={FAUCET_URL} target="_blank" rel="noopener noreferrer" variant="secondary">
                   Open the Hedera faucet
+                  <NewTab />
                 </Button>
                 <Button loading={checking} onClick={() => void confirmFunds()}>
                   I have HBAR

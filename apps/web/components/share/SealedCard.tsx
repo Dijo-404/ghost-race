@@ -1,5 +1,6 @@
 import type { HcsRef } from '../../lib/api.types'
 import { Card } from '@/components/ui/Card'
+import { NewTab } from '@/components/ui/NewTab'
 import { CopyLink } from './CopyLink'
 import { Countdown } from './Countdown'
 import { safeUrl } from './copy'
@@ -24,9 +25,9 @@ export function SealedCard({ deadline, commit }: Props) {
           </dd>
         </dl>
         {commitUrl && (
-          <a className="inline-flex min-h-11 items-center text-sm text-ghost underline transition-colors hover:text-paper md:min-h-0" href={commitUrl} target="_blank" rel="noreferrer">
+          <a className="inline-flex min-h-11 items-center text-sm text-ghost underline transition-colors hover:text-paper md:min-h-0" href={commitUrl} target="_blank" rel="noopener noreferrer">
             Commit on HCS
-            <span className="sr-only"> (opens in a new tab)</span>
+            <NewTab />
           </a>
         )}
         <CopyLink />

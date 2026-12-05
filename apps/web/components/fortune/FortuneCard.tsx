@@ -2,6 +2,7 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import type { Fortune } from '../../lib/api.types'
 import { Card } from '@/components/ui/Card'
+import { NewTab } from '@/components/ui/NewTab'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { Stat } from '@/components/ui/Stat'
 import type { CookieStage } from './stage'
@@ -78,8 +79,9 @@ export function FortuneCard({ fortune, stage, nowMs }: Props) {
           <ul className="flex flex-col gap-3 text-sm">
             {commitUrl && (
               <li>
-                <a className={LINK} href={commitUrl} target="_blank" rel="noreferrer">
+                <a className={LINK} href={commitUrl} target="_blank" rel="noopener noreferrer">
                   Commit on HCS
+                  <NewTab />
                 </a>
               </li>
             )}

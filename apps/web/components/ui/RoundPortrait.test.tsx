@@ -36,8 +36,8 @@ describe('RoundPortrait', () => {
     expect(chart?.getAttribute('role')).toBe('img')
     expect(chart?.getAttribute('aria-label')).toContain('3 samples')
     const verify = host.querySelector('a[href="/verify/r-42"]')
-    expect(verify?.textContent).toBe('Verify')
-    expect(host.querySelector('a[href="/replay/r-42"]')?.textContent).toBe('Replay')
+    expect(verify?.textContent).toBe('Verify r-42')
+    expect(host.querySelector('a[href="/replay/r-42"]')?.textContent).toBe('Replay r-42')
   })
 
   it('shows No data yet and sealed when there is no chart data or result', () => {

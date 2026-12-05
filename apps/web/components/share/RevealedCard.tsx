@@ -1,5 +1,6 @@
 import type { Fortune } from '../../lib/api.types'
 import { Card } from '@/components/ui/Card'
+import { NewTab } from '@/components/ui/NewTab'
 import { CopyLink } from './CopyLink'
 import { safeUrl, scored } from './copy'
 
@@ -33,9 +34,9 @@ export function RevealedCard({ fortune }: Props) {
           </div>
         )}
         {revealUrl && (
-          <a className="inline-flex min-h-11 items-center text-sm text-ghost underline transition-colors hover:text-paper md:min-h-0" href={revealUrl} target="_blank" rel="noreferrer">
+          <a className="inline-flex min-h-11 items-center text-sm text-ghost underline transition-colors hover:text-paper md:min-h-0" href={revealUrl} target="_blank" rel="noopener noreferrer">
             Reveal on HCS
-            <span className="sr-only"> (opens in a new tab)</span>
+            <NewTab />
           </a>
         )}
         <CopyLink />
