@@ -1,7 +1,8 @@
 import Link from 'next/link'
-import type { ReactNode } from 'react'
+import { Suspense, type ReactNode } from 'react'
 import { ensApp, hashscanTopic } from '@/lib/links'
 import { env } from '@/lib/env'
+import { getRecentRounds } from '@/lib/rounds'
 import { hashscanAccount, siteIds, siteLinks } from '@/lib/site'
 import { Container } from '@/components/ui/Container'
 
@@ -53,6 +54,26 @@ function IdLine({ label, id, href }: { label: string; id: string; href: string |
   )
 }
 
+export async function latestReplayHref(): Promise<string> {
+  try {
+    const [latest] = await getRecentRounds(1)
+    return latest ? `/replay/${latest.id}` : '/verify'
+  } catch {
+    return '/verify'
+  }
+}
+
+const proofItems = (replayHref: string): Item[] => [
+  { label: 'Ghost', href: '/ghost' },
+  { label: 'Ledger', href: '/ledger' },
+  { label: 'Verify', href: '/verify' },
+  { label: 'Replay a round', href: replayHref },
+]
+
+async function ProofColumn() {
+  return <Column title="Proof" items={proofItems(await latestReplayHref())} />
+}
+
 export function SiteFooter() {
   const ids = siteIds()
   const ens = env.ensName
@@ -68,15 +89,9 @@ export function SiteFooter() {
             { label: 'My picks', href: '/picks' },
           ]}
         />
-        <Column
-          title="Proof"
-          items={[
-            { label: 'Ghost', href: '/ghost' },
-            { label: 'Ledger', href: '/ledger' },
-            { label: 'Verify', href: '/verify' },
-            { label: 'Replay a round', href: '/verify' },
-          ]}
-        />
+        <Suspense fallback={<Column title="Proof" items={proofItems('/verify')} />}>
+          <ProofColumn />
+        </Suspense>
         <Column
           title="Build"
           items={[

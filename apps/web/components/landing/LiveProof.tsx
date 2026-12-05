@@ -3,7 +3,6 @@ import { hbar, moveOf, utcClock, verdictOf } from '../../lib/landing'
 import { Card } from '../ui/Card'
 import { RoundPortrait } from '../ui/RoundPortrait'
 import { Stat } from '../ui/Stat'
-import { Table } from '../ui/Table'
 import { Split } from './Split'
 
 const UNAVAILABLE = 'Live data unavailable'
@@ -43,23 +42,9 @@ export function LiveProof({ data }: { data: LandingData | null }) {
         </ul>
       ) : null}
       {rows.length === 0 ? (
-        <Table caption="Latest rounds with the ghost move, its call and links to verify each round">
-          <thead>
-            <tr>
-              <th scope="col">Round</th>
-              <th scope="col">Ghost move</th>
-              <th scope="col">Ghost call</th>
-              <th scope="col">Check</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td colSpan={4} className="text-muted">
-                {empty}
-              </td>
-            </tr>
-          </tbody>
-        </Table>
+        <p role="status" className="text-sm text-muted">
+          {empty}
+        </p>
       ) : null}
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>

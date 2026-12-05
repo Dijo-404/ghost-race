@@ -88,6 +88,7 @@ describe('landing page with live data', () => {
     expect(text()).toContain('Operational')
     expect(text()).not.toContain('Live data unavailable')
     expect(host.querySelectorAll('section#proof li')).toHaveLength(data.proof?.length ?? 0)
+    expect(host.querySelector('section#proof table')).toBeNull()
     expect(link('Verify')[0]?.getAttribute('href')).toBe(`/verify/${data.proof?.[0]?.id}`)
   })
 
@@ -109,7 +110,8 @@ describe('landing page when the API is unreachable', () => {
     expect(text()).toContain('Unreachable')
     expect(link('Launch app')[0]?.getAttribute('href')).toBe('/app')
     expect(link('Verify a round')[0]?.getAttribute('href')).toBe('/verify')
-    expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(host.querySelector('section#proof table')).toBeNull()
+    expect(host.querySelector('section#proof [role="status"]')?.textContent).toBe('Live data unavailable')
   })
 
   it('keeps the rest of the page when only the rounds call fails', async () => {
