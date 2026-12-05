@@ -54,7 +54,7 @@ The look follows Linear's dark system, tuned for a verification product.
 - **Text.** Ink `#f7f8f8`, muted `#d0d6e0`, subtle `#8a8f98`, disabled `#62666d`.
 - **One accent.** Lavender-blue `#5e6ad2` (hover `#828fff`) for the primary button, focus rings, the brand mark and link emphasis. Nothing else is purple. The ghost keeps its own pale blue (`#9fb6d9`), the player amber (`#e9a65a`), win green and fail red, and only inside charts and results.
 - **Type.** Inter (variable), weights 400 to 600. Measured on the live Linear site: hero h1 64 px, weight 510 to 600, line height 1.0, letter spacing -1.4 px; section h2 48 px in the **muted grey** (`#8a8f98`) with only the key phrase in white; h3 20 px weight 590; body 15 px with a 24 px line height and -0.17 px tracking. Scale down on narrow screens (h1 36 px at 390 px). JetBrains Mono for IDs, hashes, topic numbers, counters and status tokens. Eyebrows are 12 to 13 px, weight 500, upper case, +0.4 px to +1.5 px tracking.
-- **Shapes.** Buttons and inputs 8 px radius, cards 12 px, product panels 16 px, pills fully round only for status pills and tabs. Never pill-round the main buttons.
+- **Shapes.** Buttons and inputs 8 px radius, cards 12 px, product panels 16 px. Fully round (pill) only for status pills, tabs, and the two marketing call-to-action buttons in the top bar and the hero. Buttons inside the app are never pills.
 - **Buttons.** Two families. In the **top bar and the hero**: a near-white pill (`#e5e5e6` fill, `#08090a` text) as the one solid call to action, and a 5 percent white pill with a hairline as the secondary, as on the live Linear site. **Inside the app** (Pick, Connect, Buy): lavender with 8 px corners, secondary surface with hairline, tertiary text. Labels 14 px weight 500, at least 40 px tall (44 px on touch).
 - **Rhythm.** 4 px base unit. 96 px between sections on desktop, 64 px on a phone. Card padding 24 px.
 - **Patterns borrowed from the research** (details in [ux-research.md](ux-research.md)):
@@ -100,3 +100,42 @@ Two panes. Left: why a wallet, what it signs (a 0.5 HBAR entry, nothing else), w
 ## Out of scope for this pass
 
 Light theme, a password or email login, user profiles beyond the wallet, a docs site, and localisation.
+
+## Settled decisions
+
+These close the contradictions and gaps found when the spec was reviewed. Where this section and an earlier section disagree, this section wins.
+
+**Tokens**
+- Text names: `paper` = `#f7f8f8` (main text, the spec's "ink"), `soft` = `#d0d6e0`, `muted` = `#8a8f98` (this is also what the existing `text-muted` class becomes, and what the spec called "subtle" and "the muted grey" for section titles), `faint` = `#62666d`. `text-subtle` is an alias of `muted`.
+- Surface ladder: `#0f1011`, `#161718`, `#1c1d20`, `#232428` (surface 1 to 4). Borders: cards and panels 1 px `rgba(255,255,255,0.08)`; raised panels, inputs and focused cards 1 px `rgba(255,255,255,0.12)`; table rows and dividers use `#23252a` (the existing `line` token); strong divider `#34363c`.
+- Top bar 64 px. Content container 1280 px plus 32 px side padding (24 px below 768 px).
+- Type scale (px, from 1280 / 1024 / 768 / below 768): display-xl 64 / 52 / 44 / 36 at line height 1.0 and tracking -1.4 px (scaled down in proportion); display-lg 48 / 40 / 34 / 28; display-md 32 / 28 / 26 / 24; headline 28 / 24 / 22 / 20; card title 20; body 15 with a 24 px line height; small 13; eyebrow 12. Utility classes `text-display-xl`, `text-display-lg`, `text-display-md`, `text-headline` carry these.
+- Colour use: lavender is the only accent. Green and red appear only in Verify checks, result verdicts and status tokens, never on the UP and DOWN buttons or as decoration. The ghost's pale blue and the player's amber are the two chart series colours and nothing else. UP and DOWN buttons are neutral surfaces.
+- Grids: feature cards 3-up from 1280, 2-up from 768, 1-up below. Round portraits 4-up from 1280, 3-up from 1024, 2-up from 640 (two across on a phone too, 1-up below 400).
+
+**Navigation**
+- Marketing top bar links (five): How it works (`/#how`), Ghost (`/ghost`), Ledger (`/ledger`), Verify (`/verify`), Docs (GitHub docs folder, opens in a new tab). Then a divider, **Sign in** as a plain text link to `/connect`, and **Launch app** as the near-white pill to `/app`. Inside the app top bar a disconnected wallet shows **Sign in** as a small secondary button; a connected wallet shows the account chip.
+- Footer, five columns: Product (Launch app, How it works, Fortune, My picks), Proof (Ghost, Ledger, Verify, Replay a round), Build (GitHub, docs, architecture, contracts), Network (the three Hedera topics linked to HashScan, the ghost account, the ENS name), Notice (testnet only, MIT license, privacy: no accounts or cookies beyond the wallet session).
+- App sidebar: Overview (`/app`), Live, Fortune, My picks, Ghost, Ledger, Verify, Setup (`/onboarding`). `/dev/*` is a dev-only page and never appears in any navigation.
+- `/verify` is an index page: it loads the most recent scored round and redirects to `/verify/[id]`; with none it says "No scored rounds yet" and links to the dashboard. The landing call to action "Verify a round" and the top bar Verify link go to `/verify`.
+- A recent-rounds list needs a new read route `GET /api/rounds?limit=N` (newest first, default 12, max 50) returning for each round: id, state, opensAt, closesAt, ghost move once revealed, result status, moveBps, and the commit and result references. The landing page, `/verify` and the dashboard use it. Statistics come only from existing fields (`GET /api/ghost/stats`, `GET /api/ledger` totals); a field that does not exist shows "No data yet".
+
+**Pages**
+- Dashboard (`/app`): recent rounds as a dense table on desktop (round, ghost move or "sealed", result, move in bps, Verify and Replay links) and as round portraits on a phone. The landing page uses round portraits (4-up grid).
+- Phone order on the dashboard: round card, pick panel, my picks, ghost, recent rounds, ledger, system.
+- Hero layout: headline and calls to action on the left, instrument panel on the right (from 1024 px), the framed live preview below; on a phone the panel sits under the headline.
+- Login (`/connect`): **Continue as spectator** goes to `/app`. A wallet is "returning" when `localStorage` holds the key `ghostrace.seen` for that account id; it is set the first time the player reaches the dashboard after connecting. New wallets go to `/onboarding`, returning ones to `/app`. **Play** lives on the dashboard pick panel; the top bar has only **Launch app** and **Sign in**.
+- Onboarding step 2 sends the player to the Hedera testnet faucet (the existing `FAUCET_URL`, opened in a new tab, with a "I have HBAR" confirmation that checks the account balance through the Mirror Node when the wallet is connected). Step 3 ("make a first pick") links to `/app`; when no entry window is open it shows the countdown to the next one.
+
+**Content rules from the product spec** (docs/spec.md "UX rules")
+- Never show a transaction ID before it is confirmed. Until then show a spinner and the word "settling".
+- Every error says what happened and what to do, for example "Payment didn't settle, your entry wasn't taken. Try again."
+
+**The six verify rules, in plain words** (docs/spec.md "Verify rules"; rule 6 is evidence only and does not change the score)
+1. Exactly one commit exists for this ghost and round. Two or more voids the round and counts as a ghost loss.
+2. The commit's Hedera timestamp is before the round opened.
+3. Hashing the revealed plan and salt gives exactly the committed hash.
+4. The reveal arrived after the round closed. No reveal within 10 minutes counts as a ghost loss.
+5. The opening and closing quotes on Hedera reproduce the move and the result shown.
+6. The swap transaction exists on the Sepolia explorer and matches the plan's direction and size within the slippage limit (or the swap is shown as skipped).
+
