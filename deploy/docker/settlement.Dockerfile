@@ -6,6 +6,7 @@ WORKDIR /app
 COPY package.json package-lock.json tsconfig.base.json ./
 COPY apps/web/package.json apps/web/
 COPY packages/protocol/package.json packages/protocol/
+COPY packages/pay/package.json packages/pay/
 COPY packages/store/package.json packages/store/
 COPY scripts/package.json scripts/
 COPY services/api/package.json services/api/
@@ -22,6 +23,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/
 COPY packages/protocol/package.json packages/protocol/
+COPY packages/pay/package.json packages/pay/
 COPY packages/store/package.json packages/store/
 COPY scripts/package.json scripts/
 COPY services/api/package.json services/api/
