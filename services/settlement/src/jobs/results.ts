@@ -344,6 +344,13 @@ async function tryLock(pool: Pool): Promise<Lease | null> {
   return null
 }
 
+// reveal_seq is a sequence on the commits topic, where the ghost publishes reveals.
+export function revealLookup(config: { MIRROR_NODE_URL: string; TOPIC_COMMITS: string }, fetchFn: typeof fetch) {
+  return async (sequence: string): Promise<string | null> =>
+    (await fetchMessageBySequence(config.MIRROR_NODE_URL, config.TOPIC_COMMITS, Number(sequence), { fetch: fetchFn }))
+      ?.consensusTimestamp ?? null
+}
+
 const results: Job = {
   name: 'results',
   async start(ctx) {
@@ -364,12 +371,7 @@ const results: Job = {
           store: sqlStore(ctx.pool()),
           hcs,
           ghost,
-          revealAt: async (sequence) =>
-            (
-              await fetchMessageBySequence(ctx.config.MIRROR_NODE_URL, ctx.config.TOPIC_ROUNDS, Number(sequence), {
-                fetch: ctx.fetch,
-              })
-            )?.consensusTimestamp ?? null,
+          revealAt: revealLookup(ctx.config, ctx.fetch),
           entryFeeTinybar: ctx.config.ENTRY_FEE_TINYBAR,
           clock: ctx.clock,
           log: ctx.log,
