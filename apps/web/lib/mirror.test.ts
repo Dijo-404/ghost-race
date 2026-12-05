@@ -181,12 +181,13 @@ describe('fetchVerifyInput', () => {
     expect(report.rules.find((r) => r.rule === 'quotes_match_result')).toMatchObject({ ok: true, reason: 'ok' })
   })
 
-  it('rejects a round ID with an impossible time before any Mirror read', async () => {
-    await expect(fetchVerifyInput({ id: 'r-2026-12-05T25:00Z' as GameId, ghost: GHOST, topics: TOPICS })).rejects.toThrow(
-      'Not a round ID: r-2026-12-05T25:00Z',
-    )
-    expect(fetchTopicMessages).not.toHaveBeenCalled()
-  })
+  it.each(['r-2026-12-05T25:00Z', 'r-2026-02-30T10:00Z', 'r-2026-12-05T24:00Z'])(
+    'rejects the impossible round ID %s before any Mirror read',
+    async (id) => {
+      await expect(fetchVerifyInput({ id: id as GameId, ghost: GHOST, topics: TOPICS })).rejects.toThrow(`Not a round ID: ${id}`)
+      expect(fetchTopicMessages).not.toHaveBeenCalled()
+    },
+  )
 
   describe('page cache', () => {
     // Closed history: page one links to a second page, and the second page is the live tail with no link.

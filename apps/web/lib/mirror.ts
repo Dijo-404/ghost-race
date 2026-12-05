@@ -75,8 +75,9 @@ const pageCache = new Map<string, { at: number; body: string }>()
 function roundFrom(id: string): number | undefined {
   const m = RACE_OPEN.exec(id)
   if (!m) return undefined
+  // Date.parse rolls 2026-02-30 and 24:00 over to another time, so the round trip must give the ID back.
   const opened = Date.parse(`${m[1]}:00Z`)
-  if (Number.isNaN(opened)) throw new Error(`Not a round ID: ${id}`)
+  if (Number.isNaN(opened) || new Date(opened).toISOString().slice(0, 16) !== m[1]) throw new Error(`Not a round ID: ${id}`)
   return opened / 1000 - WINDOW_MARGIN_S
 }
 
