@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { Ledger, LedgerEntry } from '../../lib/api.types'
 import { mockLedger } from '../../lib/mock'
 import { LedgerView } from './LedgerView'
+import { filterEntries } from './LedgerTable'
 
 function copy(): Ledger {
   return JSON.parse(JSON.stringify(mockLedger())) as Ledger
@@ -18,9 +19,9 @@ function render(ledger: Ledger) {
   return renderToString(<LedgerView ledger={ledger} error={null} />)
 }
 
-// The row's <li> is the chunk that holds its HashScan link.
+// The row's <tr> is the chunk that holds its HashScan link.
 function rowOf(html: string, url: string): string {
-  const row = html.split('<li ').find((chunk) => chunk.includes(`href="${url}"`))
+  const row = html.split('<tr ').find((chunk) => chunk.includes(`href="${url}"`))
   if (!row) throw new Error(`no row links ${url}`)
   return row
 }
@@ -94,7 +95,7 @@ describe('LedgerView', () => {
     ]
     withGas.totals.gasCostWei = (BigInt(withGas.totals.gasCostWei) + 5000000000000000n).toString()
 
-    const money = (html: string) => [...html.matchAll(/<dd class="font-mono">(.*?)<\/dd>/g)].slice(0, 3).map((m) => m[1])
+    const money = (html: string) => [...html.matchAll(/<dd class="[^"]*">(.*?)<\/dd>/g)].slice(0, 3).map((m) => m[1])
     const base = money(render(copy()))
     const gas = render(withGas)
 
@@ -128,7 +129,7 @@ describe('LedgerView', () => {
 
     expect(html).toContain('The ledger has a value this page cannot show.')
     expect(html).toContain(`entry ${entry.sequence}:`)
-    expect(html).not.toContain('<li ')
+    expect(html).not.toContain('<tr ')
   })
 
   it('shows the message and hint instead of throwing on a bad total', () => {
@@ -138,7 +139,7 @@ describe('LedgerView', () => {
 
     expect(html).toContain('The ledger has a value this page cannot show.')
     expect(html).toContain('totals: Not a tinybar amount: 1.5')
-    expect(html).not.toContain('<li ')
+    expect(html).not.toContain('<tr ')
   })
 
   it('shows the error message and hint when the ledger failed to load', () => {
@@ -148,5 +149,33 @@ describe('LedgerView', () => {
 
     expect(html).toContain('The API is unreachable.')
     expect(html).toContain('Try again in a few seconds.')
+  })
+})
+
+describe('filterEntries', () => {
+  const entries = (): LedgerEntry[] => copy().entries.map((e, i) => ({ ...e, isTeam: i === 0 }))
+
+  it('keeps only the chosen kind', () => {
+    const shown = filterEntries(entries(), 'cost', 'all')
+
+    expect(shown.length).toBeGreaterThan(0)
+    expect(shown.every((e) => e.kind === 'cost')).toBe(true)
+  })
+
+  it('keeps team rows only for the team filter and outside rows only for the outside filter', () => {
+    const all = entries()
+    const team = filterEntries(all, 'all', 'team')
+    const outside = filterEntries(all, 'all', 'outside')
+
+    expect(team.every((e) => e.isTeam)).toBe(true)
+    expect(outside.some((e) => e.isTeam)).toBe(false)
+    expect(team.length + outside.length).toBe(all.length)
+  })
+
+  it('returns nothing when no entry matches, and never the whole list', () => {
+    const all = entries().map((e) => ({ ...e, kind: 'revenue' as const, isTeam: false }))
+
+    expect(filterEntries(all, 'cost', 'all')).toEqual([])
+    expect(filterEntries(all, 'all', 'team')).toEqual([])
   })
 })

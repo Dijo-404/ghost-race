@@ -1,60 +1,26 @@
-import type { Ledger, LedgerEntry } from '../../lib/api.types'
-import { consensusToDate, formatHbar, formatWei, ledgerProblem, listedRevenue } from './format'
-import { refHref } from './links-stub'
+import type { ReactNode } from 'react'
+import type { Ledger } from '../../lib/api.types'
+import { formatHbar, formatWei, ledgerProblem, listedRevenue } from './format'
+import { LedgerTable } from './LedgerTable'
 
 export type LedgerError = { message: string; hint: string }
 
-type Props = { ledger: Ledger | null; error: LedgerError | null }
+type Props = { ledger: Ledger | null; error: LedgerError | null; readAt?: string }
 
-const EMPTY = 'No ledger entries yet. Entries appear after the first settled payment or refund.'
+const METHOD =
+  'Revenue and cost are summed from the entries listed below. Team accounts are excluded from revenue. Testnet gas on Sepolia is shown apart and is not in costs or net.'
 
-function hashscanHref(url: string): string | null {
-  return /^https:\/\//.test(url) ? url : null
-}
-
-function amountText(entry: LedgerEntry): string {
-  if (entry.unit === 'wei') return formatWei(entry.amountTinybar)
-  const sign = entry.kind === 'cost' && entry.amountTinybar !== '0' ? '-' : ''
-  return `${sign}${formatHbar(entry.amountTinybar)} HBAR`
-}
-
-function Row({ entry }: { entry: LedgerEntry }) {
-  const when = consensusToDate(entry.consensusTimestamp)
-  const ref = refHref(entry.ref)
-  const hashscan = hashscanHref(entry.url)
+function Total({ label, value, note }: { label: string; value: ReactNode; note: string }) {
   return (
-    <li className={`space-y-2 rounded-md border border-line bg-panel p-4 text-sm ${entry.isTeam ? 'opacity-50' : ''}`}>
-      <div className="flex items-baseline justify-between gap-4">
-        <time dateTime={when.toISOString()} className="text-xs text-muted">
-          {when.toISOString().slice(0, 16).replace('T', ' ')} UTC
-        </time>
-        <span className="font-mono">{amountText(entry)}</span>
-      </div>
-      <p className="text-muted">
-        {entry.kind} · {entry.source}
-        {entry.isTeam && <span className="ml-2 rounded border border-line px-1.5 text-xs">Team, excluded</span>}
-      </p>
-      <p className="font-mono text-xs">{entry.counterparty}</p>
-      {entry.kind === 'cost' && entry.payee && <p className="font-mono text-xs text-muted">Paid to {entry.payee}</p>}
-      <div className="flex justify-between gap-4 text-xs">
-        {ref ? (
-          <a className="font-mono underline" href={ref}>
-            {entry.ref}
-          </a>
-        ) : (
-          <span className="font-mono text-muted">{entry.ref}</span>
-        )}
-        {hashscan && (
-          <a className="underline" href={hashscan}>
-            HashScan
-          </a>
-        )}
-      </div>
-    </li>
+    <div className="flex flex-col gap-2 rounded-xl border border-line bg-panel p-5">
+      <dt className="text-sm text-muted">{label}</dt>
+      <dd className="font-mono text-2xl text-paper lg:text-3xl">{value}</dd>
+      <p className="text-xs text-muted">{note}</p>
+    </div>
   )
 }
 
-export function LedgerView({ ledger, error }: Props) {
+export function LedgerView({ ledger, error, readAt }: Props) {
   const problem = ledger && ledgerProblem(ledger)
   if (!ledger || problem) {
     const shown = problem ? { message: 'The ledger has a value this page cannot show.', hint: problem } : error
@@ -78,48 +44,28 @@ export function LedgerView({ ledger, error }: Props) {
   const mismatch = listedRevenue(entries) !== BigInt(totals.revenueTinybar)
 
   return (
-    <section className="space-y-6">
-      <header className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Ledger</h1>
-        <p className="text-sm text-muted">Every revenue and cost entry the ghost wrote to the public ledger. Each row links to HashScan.</p>
+    <section className="space-y-8 lg:space-y-10">
+      <header className="space-y-3 border-b border-line pb-8">
+        <h1 className="text-2xl font-semibold tracking-tight lg:text-4xl">Ledger</h1>
+        <p className="max-w-2xl text-sm text-muted">
+          Every revenue and cost entry the ghost wrote to the public ledger. Each row links to HashScan.
+        </p>
       </header>
 
-      <dl aria-label="Totals" className="space-y-1 rounded-md border border-line bg-panel p-4">
-        <div className="flex items-baseline justify-between gap-4 py-1">
-          <dt className="text-sm text-muted">Revenue</dt>
-          <dd className="font-mono">
-            {formatHbar(totals.revenueTinybar)} HBAR
-            <span className="ml-2 text-xs text-muted">{totals.revenueTinybar} tinybar</span>
-          </dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-4 py-1">
-          <dt className="text-sm text-muted">Costs</dt>
-          <dd className="font-mono">
-            {costText} HBAR
-            <span className="ml-2 text-xs text-muted">{totals.costTinybar} tinybar</span>
-          </dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-4 py-1">
-          <dt className="text-sm text-muted">Net</dt>
-          <dd className="font-mono">
-            {netText} HBAR
-            <span className="ml-2 text-xs text-muted">{totals.netTinybar} tinybar</span>
-          </dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-4 py-1">
-          <dt className="text-sm text-muted">Testnet gas (Sepolia)</dt>
-          <dd className="font-mono">
-            {formatWei(totals.gasCostWei)}
-            <span className="ml-2 text-xs text-muted">Not in costs or net.</span>
-          </dd>
-        </div>
-        <div className="flex items-baseline justify-between gap-4 py-1">
-          <dt className="text-sm text-muted">Distinct outside payers</dt>
-          <dd className="font-mono">
-            {totals.distinctOutsidePayers}
-            <span className="ml-2 text-xs text-muted">Team wallets excluded</span>
-          </dd>
-        </div>
+      <dl aria-label="Totals" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <Total
+          label="Revenue"
+          value={`${formatHbar(totals.revenueTinybar)} HBAR`}
+          note={`${totals.revenueTinybar} tinybar`}
+        />
+        <Total label="Costs" value={`${costText} HBAR`} note={`${totals.costTinybar} tinybar`} />
+        <Total label="Net" value={`${netText} HBAR`} note={`${totals.netTinybar} tinybar`} />
+        <Total label="Testnet gas (Sepolia)" value={formatWei(totals.gasCostWei)} note="Not in costs or net." />
+        <Total
+          label="Distinct outside payers"
+          value={String(totals.distinctOutsidePayers)}
+          note="Team wallets excluded"
+        />
       </dl>
 
       {mismatch && <p role="alert" className="text-sm">Rows do not add up to totals</p>}
@@ -134,15 +80,12 @@ export function LedgerView({ ledger, error }: Props) {
         </ul>
       )}
 
-      {entries.length === 0 ? (
-        <p className="text-sm text-muted">{EMPTY}</p>
-      ) : (
-        <ul className="space-y-3">
-          {entries.map((entry) => (
-            <Row key={`${entry.sequence}-${entry.tx}`} entry={entry} />
-          ))}
-        </ul>
-      )}
+      <LedgerTable entries={entries} />
+
+      <footer className="space-y-2 border-t border-line pt-4 text-xs text-muted">
+        <p>{METHOD}</p>
+        {readAt && <p className="font-mono">{`Data as of ${readAt} UTC, read when this page loaded.`}</p>}
+      </footer>
     </section>
   )
 }

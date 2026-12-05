@@ -15,5 +15,5 @@ export default async function LedgerPage() {
         ? { message: err.message, hint: err.hint }
         : { message: 'Could not load the ledger.', hint: 'Try again in a few seconds.' }
   }
-  return <LedgerView ledger={ledger} error={error} />
+  return <LedgerView ledger={ledger} error={error} readAt={new Date().toISOString()} />
 }
