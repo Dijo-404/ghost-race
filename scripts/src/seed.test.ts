@@ -5,7 +5,7 @@ import { PrivateKey, Transaction, TransferTransaction } from '@hashgraph/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EcdsaAccount } from './accounts.js'
 import { payPick, quotePick } from './pay.js'
-import { defaultSignFor, parseSeedArgs, runSeed, type SeedDeps } from './seed.js'
+import { defaultSignFor, parseSeedArgs, runSeed, waitForAccount, type SeedDeps } from './seed.js'
 
 const ROUND = 'r-2026-12-05T10:05Z'
 const GHOST = '0.0.900'
@@ -59,6 +59,7 @@ function deps(over: Partial<SeedDeps> = {}) {
     pick,
     quote: quotePick,
     signFor: () => async () => 'hdr',
+    ready: async () => {},
     envFile,
     log: (line) => logs.push(line),
     rng: () => 0.9,
@@ -274,5 +275,46 @@ describe('runSeed', () => {
     await expect(runSeed(['--accounts', '1', '--picks', '1', '--round', ROUND], d)).rejects.toThrow('payTo 0.0.777 differs from GHOST_ACCOUNT_ID')
     expect(create.calls).toHaveLength(0)
     expect(signed).toEqual([])
+  })
+})
+
+describe('waitForAccount', () => {
+  const MIRROR = 'https://mirror.test'
+  const noSleep = async () => {}
+
+  it('polls until the Mirror Node knows the account', async () => {
+    const seen: string[] = []
+    let calls = 0
+    const f = (async (url: string) => {
+      seen.push(String(url))
+      calls++
+      return new Response('{}', { status: calls < 3 ? 404 : 200 })
+    }) as unknown as typeof fetch
+    await waitForAccount({ fetch: f, mirrorUrl: MIRROR + '/', accountId: '0.0.11741920', sleep: noSleep })
+    expect(calls).toBe(3)
+    expect(seen[0]).toBe('https://mirror.test/api/v1/accounts/0.0.11741920')
+  })
+
+  it('retries after a network error', async () => {
+    let calls = 0
+    const f = (async () => {
+      calls++
+      if (calls === 1) throw new TypeError('fetch failed')
+      return new Response('{}', { status: 200 })
+    }) as unknown as typeof fetch
+    await waitForAccount({ fetch: f, mirrorUrl: MIRROR, accountId: '0.0.5', sleep: noSleep })
+    expect(calls).toBe(2)
+  })
+
+  it('gives up when the account never shows up', async () => {
+    const f = (async () => new Response('{}', { status: 404 })) as unknown as typeof fetch
+    await expect(
+      waitForAccount({ fetch: f, mirrorUrl: MIRROR, accountId: '0.0.5', sleep: noSleep, attempts: 3, intervalMs: 1000 }),
+    ).rejects.toThrow('is not on the Mirror Node after 3 s')
+  })
+
+  it('refuses an id that is not an account', async () => {
+    const f = (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
+    await expect(waitForAccount({ fetch: f, mirrorUrl: MIRROR, accountId: '../x', sleep: noSleep })).rejects.toThrow('not an account id')
   })
 })

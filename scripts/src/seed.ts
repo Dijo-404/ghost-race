@@ -20,6 +20,7 @@ export type SeedDeps = {
   pick: typeof payPick
   quote: typeof quotePick
   signFor: (account: EcdsaAccount) => Signer
+  ready: (accountId: string) => Promise<void>
   envFile: string
   log: (line: string) => void
   rng: () => number
@@ -87,6 +88,32 @@ export function parseSeedArgs(argv: string[]): SeedOpts {
   return opts
 }
 
+// The facilitator reads the payer's key from the Mirror Node, so a brand-new account fails to settle until the node has indexed it.
+export async function waitForAccount(opts: {
+  fetch: typeof fetch
+  mirrorUrl: string
+  accountId: string
+  sleep?: (ms: number) => Promise<void>
+  attempts?: number
+  intervalMs?: number
+}): Promise<void> {
+  if (!/^0\.0\.\d+$/.test(opts.accountId)) throw new Error(`not an account id: ${opts.accountId}`)
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)))
+  const attempts = opts.attempts ?? 30
+  const intervalMs = opts.intervalMs ?? 2000
+  const url = `${opts.mirrorUrl.replace(/\/+$/, '')}/api/v1/accounts/${opts.accountId}`
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const res = await opts.fetch(url, { redirect: 'error' })
+      if (res.status === 200) return
+    } catch {
+      // a Mirror hiccup is retried like a 404
+    }
+    await sleep(intervalMs)
+  }
+  throw new Error(`account ${opts.accountId} is not on the Mirror Node after ${Math.round((attempts * intervalMs) / 1000)} s`)
+}
+
 // Each seeded account pays its own picks, so the payer key only funds new accounts.
 export const defaultSignFor = (account: EcdsaAccount): Signer => payerSigner({ payer: account.accountId, key: account.privateKey })
 
@@ -96,6 +123,8 @@ const defaults = (envFile: string): SeedDeps => ({
   pick: payPick,
   quote: quotePick,
   signFor: defaultSignFor,
+  ready: (accountId) =>
+    waitForAccount({ fetch: globalThis.fetch, mirrorUrl: opt('MIRROR_NODE_URL', 'https://testnet.mirrornode.hedera.com'), accountId }),
   envFile,
   log: (line) => console.log(line),
   rng: Math.random,
@@ -146,6 +175,7 @@ export async function runSeed(argv: string[], over: Partial<SeedDeps> = {}): Pro
   for (const account of picked) {
     const choice: Choice = deps.rng() < 0.5 ? 'UP' : 'DOWN'
     try {
+      await deps.ready(account.accountId)
       const pick = await deps.pick({
         apiUrl,
         fetch: deps.fetch,
