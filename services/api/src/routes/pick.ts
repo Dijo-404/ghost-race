@@ -39,6 +39,11 @@ function windowError(opens: Date, now: Date): ApiError | null {
   return new ApiError(409, 'ENTRY_CLOSED', `The entry window closed ${s} s ago.`, 'Wait for the next round.');
 }
 
+async function hasPick(pool: Pool, roundId: string, account: string): Promise<boolean> {
+  const { rows } = await pool.query('select 1 from picks where round_id = $1 and player_account = $2 limit 1', [roundId, account]);
+  return rows.length > 0;
+}
+
 export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock } = {}): Router {
   const clock = opts.clock ?? (() => new Date());
   const router = Router();
@@ -72,6 +77,9 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
       const closed = windowError(round.opens_at, clock());
       if (closed) throw closed;
       if (await isVoid(ctx.pool(), round)) throw voidError();
+      if (await hasPick(ctx.pool(), round.id, body.player)) {
+        throw new ApiError(409, 'ALREADY_PICKED', 'You already picked in this round.', 'No payment was taken. Wait for the next round.');
+      }
       res.locals.round = round;
       res.locals.pick = { choice: body.choice, player: body.player };
       next();
@@ -97,6 +105,19 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock }
         );
       }
       const pick = { round_id: round.id, player_account: account, choice, payment_tx: payment.id, paid_at: now.toISOString() };
+
+      // Two requests can pass the pre-payment check together; the second is a paid duplicate. Only a late one is recorded, as the late path does, so settlement refunds it.
+      if (await hasPick(ctx.pool(), round.id, account)) {
+        console.error(JSON.stringify({ event: 'paid_duplicate', round_id: round.id, payment_tx: payment.id, payer: account, recorded: Boolean(late) }));
+        if (!late) {
+          throw new ApiError(
+            409,
+            'ALREADY_PICKED',
+            'You already picked in this round.',
+            'The payment settled, so a refund is requested. Do not retry: an operator refunds it from the paid_duplicate log entry.',
+          );
+        }
+      }
 
       if (late) {
         console.error(JSON.stringify({ event: 'late_payment', round_id: round.id, payment_tx: payment.id, payer: payment.payer }));

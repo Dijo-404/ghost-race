@@ -12,6 +12,8 @@ import { pickRouter } from './routes/pick.js';
 const ID = 'r-2026-12-05T10:05Z';
 const OPEN = new Date('2026-12-05T10:05:00Z');
 const PAYMENT = '0.0.1@1764929110.000000000';
+const PAYMENT2 = '0.0.1@1764929111.000000000';
+const NEXT = 'r-2026-12-05T10:10Z';
 
 let db: TestDb;
 let now: Date;
@@ -29,6 +31,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await db.pool.query('truncate rounds, picks, kv');
   await upsertRound(db.pool, { id: ID, opens_at: OPEN, closes_at: new Date(OPEN.getTime() + 300_000) });
+  await upsertRound(db.pool, { id: NEXT, opens_at: new Date(OPEN.getTime() + 300_000), closes_at: new Date(OPEN.getTime() + 600_000) });
   now = new Date(OPEN.getTime() + 10_000);
   calls = 0;
   paywall = (_req, res, next) => {
@@ -53,6 +56,28 @@ function appWith(pay: RequestHandler = paywall) {
 }
 
 const post = (round: string, body: Record<string, unknown>) => request(appWith()).post(`/api/rounds/${round}/pick`).send(body);
+
+function payingAs(account: string, tx: string): RequestHandler {
+  return (_req, res, next) => {
+    res.locals.payment = { id: tx, payer: account, amountTinybar: '50000000', mode: 'x402' };
+    next();
+  };
+}
+
+// Stands in for a racing request whose pick was saved between this request's pre-payment check and its settlement.
+function racingPick(tx: string, beforeSettle: () => void = () => {}): RequestHandler {
+  return async (req, res, next) => {
+    await db.pool.query('insert into picks (round_id, player_account, choice, payment_tx, paid_at) values ($1, $2, $3, $4, $5)', [
+      ID,
+      '0.0.123456',
+      'DOWN',
+      tx,
+      now.toISOString(),
+    ]);
+    beforeSettle();
+    paywall(req, res, next);
+  };
+}
 
 async function rows() {
   const { rows } = await db.pool.query<{ payment_tx: string; hcs_seq: string | null; outcome: string | null }>(
@@ -125,7 +150,7 @@ describe('POST /rounds/:id/pick', () => {
       now = new Date(OPEN.getTime() + 62_000);
       paywall(req, res, next);
     };
-    const res = await request(appWith(late)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    const res = await request(appWith(late)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.555555' });
     expect(res.status).toBe(409);
     expect(res.body.error.code).toBe('PAYMENT_REPLAYED');
     expect(await rows()).toHaveLength(1);
@@ -150,13 +175,82 @@ describe('POST /rounds/:id/pick', () => {
     expect(stored).toEqual([{ player_account: '0.0.999999' }]);
   });
 
-  it('returns 409 PAYMENT_REPLAYED when the same payment is sent twice', async () => {
+  it('returns 409 PAYMENT_REPLAYED when the same payment is sent for another round', async () => {
     const first = await post(ID, { choice: 'UP', player: '0.0.123456' });
     expect(first.status).toBe(200);
-    const second = await post(ID, { choice: 'UP', player: '0.0.123456' });
+    now = new Date(OPEN.getTime() + 310_000);
+    const second = await request(appWith()).post(`/api/rounds/${NEXT}/pick`).send({ choice: 'UP', player: '0.0.123456' });
     expect(second.status).toBe(409);
     expect(second.body.error.code).toBe('PAYMENT_REPLAYED');
     expect(await rows()).toHaveLength(1);
+  });
+
+  it('refuses a second pick by the same player before the paywall, and takes no payment', async () => {
+    expect((await post(ID, { choice: 'UP', player: '0.0.123456' })).status).toBe(200);
+    const second = await post(ID, { choice: 'DOWN', player: '0.0.123456' });
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('ALREADY_PICKED');
+    expect(second.body.error.message).toBe('You already picked in this round.');
+    expect(second.body.error.hint).toBe('No payment was taken. Wait for the next round.');
+    expect(calls).toBe(1);
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it('refuses a second free pick by the same player before the paywall', async () => {
+    const free: RequestHandler = (_req, res, next) => {
+      res.locals.payment = { id: 'free-1', payer: '0.0.999999', amountTinybar: '0', mode: 'free' };
+      next();
+    };
+    expect((await request(appWith(free)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' })).status).toBe(200);
+    const second = await request(appWith(free)).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('ALREADY_PICKED');
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it('does not block a different player in the same round', async () => {
+    expect((await post(ID, { choice: 'UP', player: '0.0.123456' })).status).toBe(200);
+    const res = await request(appWith(payingAs('0.0.777777', PAYMENT2))).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.777777' });
+    expect(res.status).toBe(200);
+    expect(await rows()).toHaveLength(2);
+  });
+
+  it('does not block the same player in another round', async () => {
+    expect((await post(ID, { choice: 'UP', player: '0.0.123456' })).status).toBe(200);
+    now = new Date(OPEN.getTime() + 310_000);
+    const res = await request(appWith(payingAs('0.0.123456', PAYMENT2))).post(`/api/rounds/${NEXT}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(200);
+    expect(await rows()).toHaveLength(2);
+  });
+
+  it('records no second paid pick when a racing request already picked, and asks for a refund', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await request(appWith(racingPick(PAYMENT2))).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ALREADY_PICKED');
+    expect(res.body.error.message).toBe('You already picked in this round.');
+    expect(res.body.error.hint).toMatch(/The payment settled, so a refund is requested/);
+    expect((await rows()).map((r) => r.payment_tx)).toEqual([PAYMENT2]);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'paid_duplicate', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456', recorded: false }),
+    );
+  });
+
+  it('records a late paid duplicate as the late path does, and logs it', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await request(appWith(racingPick(PAYMENT2, () => (now = new Date(OPEN.getTime() + 62_000)))))
+      .post(`/api/rounds/${ID}/pick`)
+      .send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('ENTRY_CLOSED');
+    expect(res.body.error.hint).toBe('Payment received after the window closed. A refund is requested.');
+    expect((await rows()).map((r) => r.payment_tx)).toEqual([PAYMENT2, PAYMENT]);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'paid_duplicate', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456', recorded: true }),
+    );
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'late_payment', round_id: ID, payment_tx: PAYMENT, payer: '0.0.123456' }),
+    );
   });
 
   it('refuses a round voided by the indexer before taking payment', async () => {
