@@ -5,14 +5,20 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Eyebrow } from '@/components/ui/Eyebrow'
+import { hbarFromTinybar } from '@/components/race/format'
+import { getCurrentRound } from '@/lib/api'
+import type { CurrentRound } from '@/lib/api.types'
+import { readHbarBalance, type HbarBalance } from '@/lib/balance'
 import { env } from '@/lib/env'
 import { markSeen } from '@/lib/session'
 import { connectWallet, subscribePairing, subscribeWallet, type WalletState } from '@/lib/wallet'
-import { FAUCET_URL, RAIL, nextStep, type Step } from './steps'
+import { FAUCET_URL, RAIL, currentStep, entryNote, type Step } from './steps'
 
 const SKIP_KEY = 'ghost-race:onboard-skipped'
-const CONTINUED_KEY = 'ghost-race:onboard-continued'
+const STEP_KEY = 'ghost-race:onboard-step'
+const FUNDED_KEY = 'ghost-race:onboard-funded'
 const CONNECT_FAILED = "Couldn't connect HashPack. Open HashPack, approve the pairing, then try again."
+const ROUND_POLL_MS = 5000
 
 const progressListeners = new Set<() => void>()
 const subscribeProgress = (listener: () => void) => {
@@ -21,17 +27,35 @@ const subscribeProgress = (listener: () => void) => {
     progressListeners.delete(listener)
   }
 }
+const notifyProgress = () => progressListeners.forEach((listener) => listener())
 const readSkipped = () => sessionStorage.getItem(SKIP_KEY) === '1'
-const readContinued = () => sessionStorage.getItem(CONTINUED_KEY) === '1'
+const readFunded = () => sessionStorage.getItem(FUNDED_KEY) === '1'
+const readStored = (): Step | null => {
+  const value = sessionStorage.getItem(STEP_KEY)
+  return value === 'connect' || value === 'fund' || value === 'play' ? value : null
+}
 const noServerValue = () => false
+const noStoredStep = () => null
+
+function setStored(next: Step) {
+  sessionStorage.setItem(STEP_KEY, next)
+  notifyProgress()
+}
 
 export function OnboardFlow() {
   const [wallet, setWallet] = useState<WalletState>({ status: 'disconnected' })
   const skipped = useSyncExternalStore(subscribeProgress, readSkipped, noServerValue)
-  const continued = useSyncExternalStore(subscribeProgress, readContinued, noServerValue)
+  const funded = useSyncExternalStore(subscribeProgress, readFunded, noServerValue)
+  const stored = useSyncExternalStore(subscribeProgress, readStored, noStoredStep)
   const [failed, setFailed] = useState(false)
   const [pairing, setPairing] = useState<string>()
+  const [balanceFor, setBalanceFor] = useState<{ account: string; result: HbarBalance } | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [round, setRound] = useState<{ round: CurrentRound; offset: number } | null | undefined>(undefined)
+  const [nowMs, setNowMs] = useState(0)
   const attempts = useRef(0)
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const movedOnce = useRef(false)
 
   useEffect(() => subscribeWallet(setWallet), [])
   useEffect(
@@ -40,18 +64,74 @@ export function OnboardFlow() {
   )
 
   const session = wallet.status === 'connected' ? { accountId: wallet.accountId } : null
-  const current = nextStep(session, skipped)
-  const step: Step = current === 'account' && continued ? 'connect' : current
+  const step = currentStep(session, skipped, stored)
   const currentIndex = RAIL.findIndex((r) => r.step === step)
 
-  function setStepContinued(next: boolean) {
-    sessionStorage.setItem(CONTINUED_KEY, next ? '1' : '0')
-    progressListeners.forEach((listener) => listener())
+  useEffect(() => {
+    if (!movedOnce.current) {
+      movedOnce.current = true
+      return
+    }
+    headingRef.current?.focus()
+  }, [step])
+
+  const accountId = session?.accountId
+  const balance: HbarBalance | 'checking' =
+    accountId && balanceFor?.account === accountId ? balanceFor.result : 'checking'
+  useEffect(() => {
+    if (step !== 'fund' || !accountId) return
+    let alive = true
+    void readHbarBalance(accountId).then((result) => {
+      if (alive) setBalanceFor({ account: accountId, result })
+    })
+    return () => {
+      alive = false
+    }
+  }, [step, accountId])
+
+  useEffect(() => {
+    if (step !== 'play') return
+    let alive = true
+    async function load() {
+      try {
+        const loaded = await getCurrentRound()
+        if (!alive) return
+        const now = Date.now()
+        setRound({ round: loaded, offset: Date.parse(loaded.serverTime) - now })
+        setNowMs(now)
+      } catch {
+        if (alive) setRound(null)
+      }
+    }
+    void load()
+    const poll = setInterval(load, ROUND_POLL_MS)
+    const tick = setInterval(() => setNowMs(Date.now()), 1000)
+    return () => {
+      alive = false
+      clearInterval(poll)
+      clearInterval(tick)
+    }
+  }, [step])
+
+  async function confirmFunds() {
+    if (!accountId) return
+    setChecking(true)
+    const result = await readHbarBalance(accountId)
+    setBalanceFor({ account: accountId, result })
+    setChecking(false)
+    if (result.state === 'known' && result.tinybar !== '0') {
+      sessionStorage.setItem(FUNDED_KEY, '1')
+      setStored('play')
+    }
   }
 
-  function unskip() {
+  // Going back to the wallet step drops any pairing in flight so a late approval cannot leave a stale session.
+  function backToConnect() {
+    attempts.current++
+    setFailed(false)
+    setPairing(undefined)
     sessionStorage.removeItem(SKIP_KEY)
-    setStepContinued(true)
+    setStored('connect')
   }
 
   async function connect() {
@@ -79,8 +159,9 @@ export function OnboardFlow() {
       <nav aria-label="Setup progress">
         <ol className="flex flex-col gap-1">
           {RAIL.map((item, index) => {
+            const done = item.step === 'connect' ? session !== null : item.step === 'fund' ? funded : false
             const state =
-              index < currentIndex ? (skipped && !session ? 'Skipped' : 'Done') : index === currentIndex ? 'Current' : 'Next'
+              index < currentIndex ? (done ? 'Done' : 'Skipped') : index === currentIndex ? 'Current' : 'Next'
             return (
               <li
                 key={item.step}
@@ -103,39 +184,36 @@ export function OnboardFlow() {
           <Eyebrow>
             Step {currentIndex + 1} of {RAIL.length}
           </Eyebrow>
-          <h2 className="text-headline text-paper">{title}</h2>
-
-          {step === 'account' && (
-            <>
-              <p className="text-[15px] leading-6 text-muted">
-                Create a Hedera testnet account, then get free test HBAR from the faucet.
-              </p>
-              <div>
-                <Button href={FAUCET_URL} target="_blank" rel="noopener noreferrer" variant="secondary">
-                  Open the Hedera faucet
-                </Button>
-              </div>
-              <div>
-                <Button onClick={() => setStepContinued(true)}>Continue</Button>
-              </div>
-            </>
-          )}
+          <h2 ref={headingRef} tabIndex={-1} className="text-headline text-paper focus:outline-none">
+            {title}
+          </h2>
 
           {step === 'connect' && (
             <>
-              <p className="text-[15px] leading-6 text-muted">
-                Connect HashPack so your entries are signed by your own account.
-              </p>
-              {env.walletConnectProjectId ? (
-                <div>
-                  <Button loading={wallet.status === 'connecting'} onClick={connect}>
-                    {wallet.status === 'connecting' ? 'Connecting' : 'Connect HashPack'}
-                  </Button>
-                </div>
+              {session ? (
+                <>
+                  <p className="font-mono text-sm text-soft">Connected as {session.accountId}</p>
+                  <div>
+                    <Button onClick={() => setStored('fund')}>Continue</Button>
+                  </div>
+                </>
               ) : (
-                <p className="text-sm leading-6 text-muted">
-                  Wallet connect is not set up on this deployment, so there is nothing to connect yet. Use Skip setup below to look around.
-                </p>
+                <>
+                  <p className="text-[15px] leading-6 text-muted">
+                    Connect HashPack so your entries are signed by your own account.
+                  </p>
+                  {env.walletConnectProjectId ? (
+                    <div>
+                      <Button loading={wallet.status === 'connecting'} onClick={connect}>
+                        {wallet.status === 'connecting' ? 'Connecting' : 'Connect HashPack'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="text-sm leading-6 text-muted">
+                      Wallet connect is not set up on this deployment, so there is nothing to connect yet. Use Skip setup below to look around.
+                    </p>
+                  )}
+                </>
               )}
               {wallet.status === 'connecting' && pairing && (
                 <div className="flex flex-col gap-2">
@@ -158,8 +236,31 @@ export function OnboardFlow() {
                   {CONNECT_FAILED}
                 </p>
               )}
-              <div>
-                <Button variant="secondary" onClick={() => setStepContinued(false)}>
+            </>
+          )}
+
+          {step === 'fund' && session && (
+            <>
+              <p className="text-[15px] leading-6 text-muted">
+                Open the faucet and ask it for test HBAR for <span className="font-mono text-soft">{session.accountId}</span>. Then press I have HBAR.
+              </p>
+              <p role="status" className="text-sm text-muted">
+                {balance === 'checking' || balance === null
+                  ? 'Checking the balance on the Mirror Node.'
+                  : balance.state === 'known'
+                    ? `Balance: ${hbarFromTinybar(balance.tinybar)}.`
+                    : balance.state === 'missing'
+                      ? 'No HBAR on this account yet. Use the faucet, then check again.'
+                      : 'Balance unknown: the Mirror Node did not answer. Check again in a moment.'}
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <Button href={FAUCET_URL} target="_blank" rel="noopener noreferrer" variant="secondary">
+                  Open the Hedera faucet
+                </Button>
+                <Button loading={checking} onClick={() => void confirmFunds()}>
+                  I have HBAR
+                </Button>
+                <Button variant="secondary" onClick={backToConnect}>
                   Back
                 </Button>
               </div>
@@ -176,12 +277,15 @@ export function OnboardFlow() {
               <p className="text-[15px] leading-6 text-muted">
                 Pick UP, DOWN or SIT on the dashboard when an entry window is open.
               </p>
+              <p role="status" className="text-sm text-soft">
+                {round === undefined ? 'Checking the next entry window.' : entryNote(round?.round ?? null, nowMs + (round?.offset ?? 0))}
+              </p>
               <div className="flex flex-wrap gap-3">
                 <Button href="/app" onClick={leave}>
                   Go to the dashboard
                 </Button>
                 {!session && (
-                  <Button variant="secondary" onClick={unskip}>
+                  <Button variant="secondary" onClick={backToConnect}>
                     Back
                   </Button>
                 )}

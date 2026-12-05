@@ -176,6 +176,15 @@ describe('dashboard with a wallet connected', () => {
     expect(host.querySelector('a[href="/connect"]')).toBeNull()
   })
 
+  it('marks the wallet as returning the first time the dashboard shows it', async () => {
+    localStorage.clear()
+    await mount()
+    expect(localStorage.getItem('ghostrace.seen')).toBeNull()
+    setSession('0.0.111')
+    await settle()
+    expect(localStorage.getItem('ghostrace.seen')).toBe('["0.0.111"]')
+  })
+
   it('moves a pick through picking, placed, and entry closed', async () => {
     await mount()
     setSession('0.0.111')

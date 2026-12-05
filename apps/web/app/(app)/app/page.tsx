@@ -7,6 +7,7 @@ import type { Choice, CurrentRound, Prices } from '@/lib/api.types'
 import { loadPanels, type Panels } from '@/lib/dashboard'
 import { env } from '@/lib/env'
 import { payEntry } from '@/lib/pay'
+import { markSeen } from '@/lib/session'
 import { connectWallet, getWalletSession, subscribeWallet } from '@/lib/wallet'
 import { Dashboard } from '@/components/dashboard/Dashboard'
 import { getBook, NO_PICKS, recordReport, subscribeBook } from '@/components/race/book'
@@ -65,6 +66,10 @@ export default function AppPage() {
     const timer = setTimeout(() => setRestoring(false), RESTORE_MS)
     return () => clearTimeout(timer)
   }, [])
+
+  useEffect(() => {
+    if (account) markSeen(account)
+  }, [account])
 
   useEffect(() => {
     if (account) hadAccount.current = true
