@@ -10,7 +10,6 @@ from hiero_sdk_python import (
     Client,
     Hbar,
     Network,
-    PrivateKey,
     ResponseCode,
     TransactionId,
     TransferTransaction,
@@ -18,6 +17,7 @@ from hiero_sdk_python import (
 
 from ghost.config import Settings, get_settings
 from ghost.errors import ApiError
+from ghost.keys import load_key
 
 TX_VALID_SECONDS = 120
 MIRROR_GRACE_SECONDS = 60
@@ -73,7 +73,7 @@ class HederaTransferer:
         self._network = network
         self._account_id = account_id
         self._account = AccountId.from_string(account_id)
-        self._key = PrivateKey.from_string_ecdsa(private_key)
+        self._key = load_key(private_key)
         self._client: Client | None = None
 
     def new_tx_id(self) -> str:

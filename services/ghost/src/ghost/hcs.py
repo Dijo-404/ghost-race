@@ -12,7 +12,6 @@ from hiero_sdk_python import (
     AccountId,
     Client,
     Network,
-    PrivateKey,
     TopicId,
     TopicMessageSubmitTransaction,
     TransactionRecordQuery,
@@ -20,6 +19,7 @@ from hiero_sdk_python import (
 from hiero_sdk_python.exceptions import MaxAttemptsError, PrecheckError, ReceiptStatusError
 
 from ghost.config import Settings, get_settings
+from ghost.keys import load_key
 
 HCS_MAX_BYTES = 1024
 
@@ -56,7 +56,7 @@ class HederaPublisher:
     def __init__(self, network: str, account_id: str, private_key: str) -> None:
         self._network = network
         self._account = AccountId.from_string(account_id)
-        self._key = PrivateKey.from_string_ecdsa(private_key)
+        self._key = load_key(private_key)
         self._client: Client | None = None
 
     def publish(self, topic_id: str, body: Mapping[str, Any]) -> Published:
