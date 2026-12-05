@@ -16,8 +16,10 @@ const PLAYER = /^0\.0\.\d+$/;
 
 type Clock = () => Date;
 
-// shortcut: single API instance, use a unique index on picks (round_id, player_account) with a migration when scaling out
+// shortcut: single API instance, and the key comes from the unsigned PAYMENT-SIGNATURE header, so a forged header can hold another account's slot for one settle (accepted on testnet); add a unique index on picks (round_id, player_account) when scaling out
 const inFlight = new Set<string>();
+// shortcut: 20 s outlasts the 5 s facilitator timeout for the fee-payer and settle calls, so an aborted request holds its slot until they end; use a request-scoped lock if the paywall gets slower
+const ABORT_HOLD_MS = 20_000;
 
 // Settlement sets refund-needed as soon as it voids a round, before the indexer mirrors the result.
 export async function isVoid(pool: Pool, round: { id: string; void_reason: string | null }): Promise<boolean> {
@@ -46,6 +48,11 @@ function windowError(opens: Date, now: Date): ApiError | null {
 
 async function hasPick(pool: Pool, roundId: string, account: string): Promise<boolean> {
   const { rows } = await pool.query('select 1 from picks where round_id = $1 and player_account = $2 limit 1', [roundId, account]);
+  return rows.length > 0;
+}
+
+async function hasPayment(pool: Pool, paymentTx: string): Promise<boolean> {
+  const { rows } = await pool.query('select 1 from picks where payment_tx = $1 limit 1', [paymentTx]);
   return rows.length > 0;
 }
 
@@ -107,13 +114,20 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock; 
       if (inFlight.has(key)) {
         throw new ApiError(
           409,
-          'ALREADY_PICKED',
-          'A pick for this account is already being processed. No payment was taken.',
-          'Wait for the first request to finish, then check whether its pick was saved.',
+          'PICK_IN_PROGRESS',
+          'A pick for this account is already being processed.',
+          'No payment was taken. Wait a few seconds, then check My picks before trying again.',
         );
       }
       inFlight.add(key);
-      res.on('close', () => inFlight.delete(key));
+      let finished = false;
+      res.on('finish', () => {
+        finished = true;
+        inFlight.delete(key);
+      });
+      res.on('close', () => {
+        if (!finished) setTimeout(() => inFlight.delete(key), ABORT_HOLD_MS).unref();
+      });
       const closed = windowError(round.opens_at, clock());
       if (closed) throw closed;
       if (await isVoid(ctx.pool(), round)) throw voidError();
@@ -146,12 +160,15 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock; 
       }
       const pick = { round_id: round.id, player_account: account, choice, payment_tx: payment.id, paid_at: now.toISOString() };
 
+      let replayed: boolean;
       let duplicate: boolean;
       try {
-        duplicate = await hasPick(ctx.pool(), round.id, account);
+        replayed = await hasPayment(ctx.pool(), payment.id);
+        duplicate = !replayed && (await hasPick(ctx.pool(), round.id, account));
       } catch {
         throw paidUnrecorded(pick);
       }
+      if (replayed) throw replayError();
       if (duplicate) {
         console.error(JSON.stringify({ event: 'paid_duplicate', round_id: round.id, payment_tx: payment.id, payer: account }));
         try {
@@ -182,13 +199,15 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock; 
   return router;
 }
 
+function replayError(): ApiError {
+  return new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
+}
+
 async function save(pool: Pool, pick: NewPick): Promise<void> {
   try {
     await insertPick(pool, pick);
   } catch (err) {
-    if (err instanceof PaymentReplayedError) {
-      throw new ApiError(409, 'PAYMENT_REPLAYED', 'This payment was already used.', 'Send a new payment for each request.');
-    }
+    if (err instanceof PaymentReplayedError) throw replayError();
     throw paidUnrecorded(pick);
   }
 }

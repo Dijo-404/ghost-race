@@ -1,3 +1,4 @@
+import http from 'node:http';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -348,6 +349,71 @@ describe('POST /rounds/:id/pick', () => {
     expect(await rows()).toEqual([]);
   });
 
+  it('returns 409 PAYMENT_REPLAYED, not a paid duplicate, when a settled replay is already recorded on a pick', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await request(appWith(racingPick(PAYMENT))).post(`/api/rounds/${ID}/pick`).send({ choice: 'UP', player: '0.0.123456' });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('PAYMENT_REPLAYED');
+    expect(res.body.error.paid).toBeUndefined();
+    expect((await rows()).map((r) => r.payment_tx)).toEqual([PAYMENT]);
+    expect(await kvValue(`paid-duplicate:${PAYMENT}`)).toBeUndefined();
+    expect(log).not.toHaveBeenCalledWith(expect.stringContaining('paid_duplicate'));
+  });
+
+  it('holds an aborted request slot until the facilitator calls have ended, then releases it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let firstClosed = false;
+      const slow: RequestHandler = async (req, res, next) => {
+        calls += 1;
+        if (calls === 1) {
+          res.on('close', () => (firstClosed = true));
+          await gate;
+          next(new ApiError(503, 'UPSTREAM_UNAVAILABLE', 'The payment facilitator did not answer in time.', 'Retry in a few seconds.'));
+          return;
+        }
+        payingAs('0.0.123456', PAYMENT2)(req, res, next);
+      };
+      const server = appWith(slow).listen(0);
+      const port = (server.address() as { port: number }).port;
+      const body = JSON.stringify({ choice: 'UP', player: '0.0.123456' });
+      const send = (): Promise<{ status: number; body: { error?: { code: string } } }> =>
+        new Promise((resolve, reject) => {
+          const req = http.request({ port, method: 'POST', path: `/api/rounds/${ID}/pick`, headers: { 'content-type': 'application/json' } }, (res) => {
+            let data = '';
+            res.on('data', (chunk) => (data += chunk));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(data) }));
+          });
+          req.on('error', reject);
+          req.end(body);
+        });
+      const first = http.request({ port, method: 'POST', path: `/api/rounds/${ID}/pick`, headers: { 'content-type': 'application/json' } });
+      first.on('error', () => {});
+      first.end(body);
+      await vi.waitFor(() => expect(calls).toBe(1));
+      first.destroy();
+      await vi.waitFor(() => expect(firstClosed).toBe(true));
+
+      const refused = await send();
+      expect(refused.status).toBe(409);
+      expect(refused.body.error?.code).toBe('PICK_IN_PROGRESS');
+      expect(calls).toBe(1);
+
+      vi.advanceTimersByTime(20_000);
+      const admitted = await send();
+      expect(admitted.status).toBe(200);
+      expect((await rows()).map((r) => r.payment_tx)).toEqual([PAYMENT2]);
+
+      release();
+      server.closeAllConnections();
+      server.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the body player in free mode', async () => {
     const free: RequestHandler = (_req, res, next) => {
       res.locals.payment = { id: 'free-1', payer: '0.0.999999', amountTinybar: '0', mode: 'free' };
@@ -375,8 +441,9 @@ describe('POST /rounds/:id/pick', () => {
     };
     const second = await request(appWith(counted)).post(`/api/rounds/${ID}/pick`).send({ choice: 'DOWN', player: '0.0.123456' });
     expect(second.status).toBe(409);
-    expect(second.body.error.code).toBe('ALREADY_PICKED');
-    expect(second.body.error.message).toBe('A pick for this account is already being processed. No payment was taken.');
+    expect(second.body.error.code).toBe('PICK_IN_PROGRESS');
+    expect(second.body.error.message).toBe('A pick for this account is already being processed.');
+    expect(second.body.error.hint).toBe('No payment was taken. Wait a few seconds, then check My picks before trying again.');
     expect(second.body.error.paid).toBeUndefined();
     expect(secondPaid).toBe(0);
     release();
@@ -425,7 +492,7 @@ describe('POST /rounds/:id/pick', () => {
     await vi.waitFor(() => expect(calls).toBe(1));
     const second = await request(appWith(paywall, true)).post(`/api/rounds/${ID}/pick`).set('PAYMENT-SIGNATURE', payer).send({ choice: 'UP', player: '0.0.777777' });
     expect(second.status).toBe(409);
-    expect(second.body.error.code).toBe('ALREADY_PICKED');
+    expect(second.body.error.code).toBe('PICK_IN_PROGRESS');
     expect(calls).toBe(1);
     release();
     expect((await first).status).toBe(200);
