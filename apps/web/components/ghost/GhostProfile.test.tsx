@@ -30,14 +30,14 @@ describe('GhostProfile', () => {
 
     expect(html).toContain('Showing API stats; ENS record not available.')
     expect(html).toContain('Sepolia RPC not set; ENS not resolved')
-    expect(html).toContain('5 rounds')
+    expect(html).toContain('n = 5 rounds')
   })
 
   it('falls back to API stats when the ENS identity has no record', () => {
     const html = renderToString(<GhostProfile name="ghost.example.eth" identity={{ ...ENS, record: null }} stats={mockGhostStats()} />)
 
     expect(html).toContain('Showing API stats; ENS record not available.')
-    expect(html).toContain('5 rounds')
+    expect(html).toContain('n = 5 rounds')
   })
 
   it('links the ENS account id in preference to the API ghost account', () => {
@@ -76,7 +76,7 @@ describe('GhostProfile', () => {
 
     expect(html).toContain('The record is invalid; no record shown.')
     expect(html).not.toContain('did not answer')
-    expect(html).not.toContain('99 rounds')
+    expect(html).not.toContain('n = 99 rounds')
     expect(html).not.toContain('2 W')
   })
 
@@ -89,7 +89,7 @@ describe('GhostProfile', () => {
   it('shows the ENS record and flags when the API differs', () => {
     const html = renderToString(<GhostProfile name="ghost.example.eth" identity={ENS} stats={mockGhostStats()} />)
 
-    expect(html).toContain('4 rounds')
+    expect(html).toContain('n = 4 rounds')
     expect(html).toContain('API differs; updated 2026-12-05T10:45:00Z')
     expect(html).not.toContain('Showing API stats')
   })
@@ -99,7 +99,7 @@ describe('GhostProfile', () => {
     const html = renderToString(<GhostProfile name="ghost.example.eth" identity={{ ...ENS, record: bad }} stats={mockGhostStats()} />)
 
     expect(html).toContain('Showing API stats; ENS record not available.')
-    expect(html).not.toContain('99 rounds')
+    expect(html).not.toContain('n = 99 rounds')
     expect(html).not.toContain('3 W')
   })
 

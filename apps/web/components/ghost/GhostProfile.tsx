@@ -3,8 +3,9 @@ import { CalibrationChart } from '../chart/CalibrationChart'
 import type { GhostStats } from '../../lib/api.types'
 import { ensApp, hashscanTopic } from '../../lib/links'
 import { fortuneParts, validRecord, type GhostIdentity, type GhostRecord } from '../../lib/ens'
+import { CalibrationTable } from './CalibrationTable'
 import { smallSampleNote } from './format'
-import { MetricRow } from './MetricRow'
+import { StatCard } from './StatCard'
 
 type Props = { name: string; identity: GhostIdentity; stats: GhostStats | null }
 
@@ -25,27 +26,29 @@ export function GhostProfile({ name, identity, stats }: Props) {
   const note = record ? smallSampleNote(record.n) : null
 
   return (
-    <div className="space-y-8">
-      <header className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Ghost profile</h1>
-        {shownName && (
-          <p>
-            <a className="font-mono text-ghost underline" href={ensApp(shownName)}>{shownName}</a>
-          </p>
-        )}
-        {account && (
-          <p className="text-sm text-muted">
-            Ghost account{' '}
-            <a className="font-mono underline" href={`https://hashscan.io/testnet/account/${account}`}>
-              {account}
-            </a>
-          </p>
-        )}
+    <div className="space-y-10 lg:space-y-14">
+      <header className="grid gap-6 border-b border-line pb-8 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+        <div className="space-y-3">
+          <h1 className="text-2xl font-semibold tracking-tight lg:text-4xl">Ghost profile</h1>
+          {shownName && (
+            <p>
+              <a className="font-mono text-ghost underline" href={ensApp(shownName)}>{shownName}</a>
+            </p>
+          )}
+          {account && (
+            <p className="text-sm text-muted">
+              Ghost account{' '}
+              <a className="font-mono underline" href={`https://hashscan.io/testnet/account/${account}`}>
+                {account}
+              </a>
+            </p>
+          )}
+        </div>
         {topics && (
-          <ul className="flex flex-wrap gap-4 text-sm text-muted">
-            <li><a className="underline" href={hashscanTopic(topics.commits)}>Commits {topics.commits}</a></li>
-            <li><a className="underline" href={hashscanTopic(topics.rounds)}>Rounds {topics.rounds}</a></li>
-            <li><a className="underline" href={hashscanTopic(topics.ledger)}>Ledger {topics.ledger}</a></li>
+          <ul className="flex flex-col gap-2 text-sm lg:items-end">
+            <li><a className="font-mono text-muted underline" href={hashscanTopic(topics.commits)}>Commits {topics.commits}</a></li>
+            <li><a className="font-mono text-muted underline" href={hashscanTopic(topics.rounds)}>Rounds {topics.rounds}</a></li>
+            <li><a className="font-mono text-muted underline" href={hashscanTopic(topics.ledger)}>Ledger {topics.ledger}</a></li>
           </ul>
         )}
       </header>
@@ -65,11 +68,11 @@ export function GhostProfile({ name, identity, stats }: Props) {
 
       {record && record.n === 0 && <p>No rounds yet.</p>}
       {record && record.n > 0 && (
-        <section className="space-y-2">
-          <dl>
-            <MetricRow label="Record" value={`${record.w} W · ${record.l} L · ${record.t} T`} n={record.n} />
-            <MetricRow label="Brier score" value={record.brier === null ? null : record.brier.toFixed(3)} n={record.n} />
-            <MetricRow
+        <section className="space-y-4" aria-label="Record">
+          <dl className="grid gap-4 md:grid-cols-3">
+            <StatCard label="Record" value={`${record.w} W · ${record.l} L · ${record.t} T`} n={record.n} />
+            <StatCard label="Brier score" value={record.brier === null ? null : record.brier.toFixed(3)} n={record.n} />
+            <StatCard
               label="Fortune hit"
               value={fortune ? `${fortune.hit}/${fortune.n}` : null}
               n={fortune?.n ?? 0}
@@ -80,19 +83,18 @@ export function GhostProfile({ name, identity, stats }: Props) {
       )}
 
       {stats && (
-        <section className="space-y-4">
-          <h2 className="text-lg font-semibold">Calibration</h2>
-          <CalibrationChart bins={stats.calibration} />
-          <dl>
-            {stats.calibration.map((b) => (
-              <MetricRow
-                key={b.bin}
-                label={b.bin}
-                value={b.upRate === null ? null : `${Math.round(b.upRate * 100)}% UP`}
-                n={b.n}
-              />
-            ))}
-          </dl>
+        <section className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:gap-12" aria-label="Calibration">
+          <div className="space-y-4">
+            <h2 className="text-lg font-semibold">Calibration</h2>
+            <div className="rounded-xl border border-line bg-panel p-5">
+              <p className="mb-4 font-mono text-xs text-muted">UP rate by predicted bin, with n per bin</p>
+              <CalibrationChart bins={stats.calibration} />
+            </div>
+          </div>
+          <div className="space-y-4">
+            <h2 className="text-lg font-semibold">By bin</h2>
+            <CalibrationTable bins={stats.calibration} />
+          </div>
         </section>
       )}
 
