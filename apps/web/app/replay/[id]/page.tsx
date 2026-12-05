@@ -3,6 +3,7 @@
 import { useParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { Replay } from '@/components/replay/Replay'
+import { roundParam } from '@/components/verify/input'
 import { ApiError, getRound } from '@/lib/api'
 import type { Round } from '@/lib/api.types'
 
@@ -15,7 +16,7 @@ export default function ReplayPage() {
 
   useEffect(() => {
     let stopped = false
-    getRound(id)
+    getRound(roundParam(id))
       .then((r) => {
         if (!stopped) setRound(r)
       })
