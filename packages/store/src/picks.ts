@@ -60,3 +60,57 @@ export async function setPickHcsSeq(
 export async function setPickOutcome(pool: Pool, id: string, outcome: string, refundTx: string | null): Promise<void> {
   await pool.query('update picks set outcome = $2, refund_tx = coalesce($3, refund_tx) where id = $1', [id, outcome, refundTx])
 }
+
+export interface PlayerPick {
+  round_id: string
+  choice: 'UP' | 'DOWN'
+  outcome: string | null
+  payment_tx: string
+  paid_at: string | null
+  refund_tx: string | null
+  hcs_seq: string | null
+  hcs_ts: string | null
+  paid_tinybar: string | null
+}
+
+export interface PlayerTotals {
+  picks: number
+  wins: number
+  losses: number
+  refunds: number
+  paid_tinybar: string
+}
+
+// The refund record is the kv key settlement writes when it refunds a late pick; the pick row may not hold it yet.
+const PLAYER_JOINS = `
+  from picks p
+  left join kv k on k.key = 'pick-refund:' || p.id::text
+  left join ledger l on l.tx = p.payment_tx and l.kind = 'revenue' and l.source = 'entry'`
+const REFUND_TX = "coalesce(p.refund_tx, k.value #>> '{}')"
+
+export async function listPlayerPicks(pool: Pool, account: string, limit: number): Promise<PlayerPick[]> {
+  const { rows } = await pool.query<PlayerPick>(
+    `select p.round_id, p.choice, p.outcome, p.payment_tx, p.paid_at, ${REFUND_TX} as refund_tx,
+            p.hcs_seq::text as hcs_seq, p.hcs_ts, l.amount_tinybar::text as paid_tinybar
+     ${PLAYER_JOINS}
+     where p.player_account = $1
+     order by p.id desc
+     limit $2`,
+    [account, limit],
+  )
+  return rows
+}
+
+export async function playerPickTotals(pool: Pool, account: string): Promise<PlayerTotals> {
+  const { rows } = await pool.query<PlayerTotals>(
+    `select count(p.id)::int as picks,
+            count(p.id) filter (where p.outcome = 'player_beats_ghost')::int as wins,
+            count(p.id) filter (where p.outcome = 'ghost_wins')::int as losses,
+            count(p.id) filter (where ${REFUND_TX} is not null)::int as refunds,
+            coalesce(sum(l.amount_tinybar), 0)::text as paid_tinybar
+     ${PLAYER_JOINS}
+     where p.player_account = $1`,
+    [account],
+  )
+  return rows[0] as PlayerTotals
+}
