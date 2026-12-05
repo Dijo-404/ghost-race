@@ -5,7 +5,7 @@ import { utcText } from './format'
 
 export function PickTable({ picks }: { picks: PlayerPick[] }) {
   return (
-    <Table caption="Your picks, newest first" className="hidden lg:block">
+    <Table caption="Your picks, newest first" className="hidden lg:block [&_table]:min-w-0">
       <thead>
         <tr>
           <th scope="col">Round</th>
@@ -26,7 +26,7 @@ export function PickTable({ picks }: { picks: PlayerPick[] }) {
             <td>
               <OutcomePill outcome={pick.outcome} />
             </td>
-            <td className="text-muted">{utcText(pick.paidAt)}</td>
+            <td className="whitespace-nowrap text-muted">{utcText(pick.paidAt)}</td>
             <td>
               <RefundCell refundTx={pick.refundTx} />
             </td>

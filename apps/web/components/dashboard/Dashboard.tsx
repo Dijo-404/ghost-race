@@ -1,6 +1,7 @@
 import { lastCommit, type Panels } from '@/lib/dashboard'
 import { RaceHome, type RaceHomeProps } from '@/components/race/RaceHome'
-import { GhostSummary, LedgerSummary, PicksPrompt, SystemStatus } from './Panels'
+import { GhostSummary, LedgerSummary, SystemStatus } from './Panels'
+import { MyPicks } from './MyPicks'
 import { RecentRounds } from './RecentRounds'
 
 export type DashboardProps = RaceHomeProps & {
@@ -18,7 +19,7 @@ export function Dashboard({ account, panels, ...race }: DashboardProps) {
         <RaceHome {...race} />
       </div>
       <div className="order-2 min-w-0 lg:col-span-4 lg:col-start-9 lg:row-start-1">
-        <PicksPrompt account={account} />
+        <MyPicks account={account} />
       </div>
       <div className="order-3 min-w-0 lg:col-span-4 lg:col-start-9 lg:row-start-2">
         <GhostSummary stats={panels?.stats ?? null} />

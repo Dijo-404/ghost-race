@@ -6,7 +6,7 @@ import { StatusPill, type Tone } from '@/components/ui/Badge'
 import { KeyValuePanel } from '@/components/ui/KeyValuePanel'
 import { Stat } from '@/components/ui/Stat'
 
-const PANEL = 'space-y-5 rounded-xl border border-edge bg-surface-1 p-6'
+import { PANEL } from './panel'
 
 export function GhostSummary({ stats }: { stats: GhostStats | null }) {
   const n = stats?.record.n
@@ -22,34 +22,6 @@ export function GhostSummary({ stats }: { stats: GhostStats | null }) {
       <Button href="/ghost" variant="secondary" size="md">
         Ghost profile
       </Button>
-    </section>
-  )
-}
-
-// The player's picks endpoint is not wired yet, so this only links to /picks.
-export function PicksPrompt({ account }: { account: string | null }) {
-  return (
-    <section aria-labelledby="picks-heading" className={PANEL}>
-      <h2 id="picks-heading" className="text-headline text-paper">
-        My picks
-      </h2>
-      {account ? (
-        <>
-          <p className="text-sm text-muted">
-            Account <span className="font-mono text-soft">{account}</span>. Your picks, outcomes and refunds are on the picks page.
-          </p>
-          <Button href="/picks" variant="secondary" size="md">
-            Open my picks
-          </Button>
-        </>
-      ) : (
-        <>
-          <p className="text-sm text-muted">Connect a wallet to see your picks.</p>
-          <Button href="/connect" variant="secondary" size="md">
-            Sign in
-          </Button>
-        </>
-      )}
     </section>
   )
 }

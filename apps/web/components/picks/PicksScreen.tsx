@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { ApiError } from '../../lib/api'
-import { env } from '../../lib/env'
+import { pickAccount } from '../../lib/picks-account'
 import { getPlayerPicks, type PlayerPicks } from '../../lib/picks'
 import { subscribeWallet } from '../../lib/wallet'
 import { Button } from '../ui/Button'
@@ -19,12 +19,6 @@ type View =
   | { status: 'error'; message: string; hint: string }
   | { status: 'ready'; data: PlayerPicks; asOf: string }
 
-// Mock mode has no wallet to pair with, so the dev account stands in for it.
-function accountFor(wallet: string | null): string | null {
-  if (wallet) return wallet
-  return process.env.NEXT_PUBLIC_USE_MOCK === 'true' && env.devPlayerAccount ? env.devPlayerAccount : null
-}
-
 function failure(err: unknown): View {
   if (err instanceof ApiError) return { status: 'error', message: err.message, hint: err.hint }
   return { status: 'error', message: 'Could not load your picks.', hint: 'Try again in a few seconds.' }
@@ -38,7 +32,7 @@ export function PicksScreen() {
 
   useEffect(() => subscribeWallet((s) => setWallet(s.status === 'connected' ? s.accountId : null)), [])
 
-  const account = wallet === undefined ? undefined : accountFor(wallet)
+  const account = wallet === undefined ? undefined : pickAccount(wallet)
   const key = `${account}#${attempt}`
 
   useEffect(() => {

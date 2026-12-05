@@ -31,6 +31,7 @@ vi.mock('@/lib/dashboard', async (importOriginal) => ({
   loadPanels: vi.fn(),
 }))
 vi.mock('@/lib/pay', () => ({ payEntry: vi.fn() }))
+vi.mock('@/lib/picks', () => ({ getPlayerPicks: vi.fn(() => new Promise(() => {})) }))
 vi.mock('@/lib/wallet', () => ({
   subscribeWallet: (listener: (s: unknown) => void) => {
     wallet.listeners.add(listener)

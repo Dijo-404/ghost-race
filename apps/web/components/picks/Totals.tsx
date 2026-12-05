@@ -12,7 +12,7 @@ export function Totals({ totals }: { totals: PlayerPicks['totals'] }) {
     { label: 'Paid', value: hbarText(totals.paidTinybar) },
   ]
   return (
-    <div aria-label="Totals" className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+    <div aria-label="Totals" className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
       {cells.map(({ label, value }) => (
         <Card key={label}>
           <Stat label={label} value={value} note={`n = ${totals.picks}`} />

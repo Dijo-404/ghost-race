@@ -4,7 +4,7 @@ import { StatusPill, type Tone } from '../ui/Badge'
 import { outcomeOf, refundHref } from './format'
 
 export const LINK =
-  'rounded-sm text-primary-hover underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
+  'inline-flex min-h-11 items-center rounded-sm text-primary-hover underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary md:min-h-0'
 
 const TONE: Record<ReturnType<typeof outcomeOf>['tone'], Tone> = {
   win: 'success',
@@ -24,7 +24,7 @@ export function OutcomePill({ outcome }: { outcome: PlayerPick['outcome'] }) {
 export function RoundLink({ roundId, className }: { roundId: string; className: string }) {
   return (
     <Link href={`/reveal/${encodeURIComponent(roundId)}`} className={className}>
-      <span className="font-mono">{roundId}</span>
+      <span className="whitespace-nowrap font-mono">{roundId}</span>
     </Link>
   )
 }
