@@ -209,7 +209,7 @@ describe('mock mode', () => {
   it('rejects an unknown mock round state', () => {
     vi.stubEnv('NEXT_PUBLIC_MOCK_ROUND_STATE', 'bogus')
 
-    expect(() => mockCurrentRound()).toThrow(/NEXT_PUBLIC_MOCK_ROUND_STATE=bogus/)
+    expect(() => mockCurrentRound()).toThrow(/Mock round state bogus/)
   })
 
   it('covers every round state and the race outcomes in fixtures', () => {
