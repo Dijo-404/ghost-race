@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { nextStep } from './steps'
+import { RAIL, nextStep } from './steps'
 
 const SESSION = { accountId: '0.0.1234' }
 
@@ -18,5 +18,11 @@ describe('nextStep', () => {
 
   it('goes to play when both a session exists and the player skipped', () => {
     expect(nextStep(SESSION, true)).toBe('play')
+  })
+})
+
+describe('RAIL', () => {
+  it('lists the three steps in the order nextStep moves through them', () => {
+    expect(RAIL.map((r) => r.step)).toEqual(['account', 'connect', 'play'])
   })
 })

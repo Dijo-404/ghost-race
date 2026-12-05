@@ -3,7 +3,8 @@ import { renderToString } from 'react-dom/server'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { WalletState } from '../../lib/wallet'
+import { SEEN_KEY } from '@/lib/session'
+import type { WalletState } from '@/lib/wallet'
 import { FAUCET_URL } from './steps'
 import { OnboardFlow } from './OnboardFlow'
 
@@ -17,7 +18,7 @@ const wallet = vi.hoisted(() => ({
   connectWallet: vi.fn(),
 }))
 
-vi.mock('../../lib/wallet', () => ({
+vi.mock('@/lib/wallet', () => ({
   connectWallet: wallet.connectWallet,
   subscribeWallet: (listener: (s: WalletState) => void) => {
     wallet.onState = listener
@@ -44,14 +45,19 @@ let root: Root
 const flush = () => act(async () => {})
 const byText = (text: string) =>
   [...host.querySelectorAll('button, a')].find((el) => el.textContent === text) as HTMLElement | undefined
-const headings = () => [...host.querySelectorAll('h2')].map((h) => h.textContent)
+const headingTitle = () => host.querySelector('section h2, h2:not(nav h2)')?.textContent
+const railCurrent = () => host.querySelector('[aria-current="step"]')?.textContent
+const railStates = () => [...host.querySelectorAll('nav li')].map((li) => li.lastElementChild?.textContent)
 const click = async (el: HTMLElement | undefined) => {
   await act(async () => el?.click())
   await flush()
 }
-
 async function render() {
   await act(async () => root.render(<OnboardFlow />))
+  await flush()
+}
+const emit = async (state: WalletState) => {
+  await act(async () => wallet.onState?.(state))
   await flush()
 }
 
@@ -68,26 +74,46 @@ afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
   sessionStorage.clear()
+  localStorage.clear()
 })
 
 describe('OnboardFlow', () => {
-  it('renders the three steps and a skip link to the race home on a fresh visit', () => {
+  it('renders the progress rail and the first step on a fresh visit', () => {
     const html = renderToString(<OnboardFlow />)
-    expect(html).toContain('1. Get a testnet account and HBAR')
-    expect(html).toContain('2. Connect HashPack')
-    expect(html).toContain('3. Play')
+    expect(html).toContain('Get testnet HBAR')
+    expect(html).toContain('Connect wallet')
+    expect(html).toContain('First pick')
     expect(html).toContain(FAUCET_URL)
-    expect(html).toMatch(/<a [^>]*href="\/"[^>]*>Skip<\/a>/)
+    expect(html).toMatch(/<a [^>]*href="\/app"[^>]*>Skip setup<\/a>/)
+    expect(html).toMatch(/aria-current="step"[^>]*>.*Get testnet HBAR/)
   })
 
-  it('shows only step 3 with the account ID when a wallet session exists', async () => {
-    wallet.initial = { status: 'connected', accountId: '0.0.1234' }
+  it('marks done, current and next steps on the rail', async () => {
     await render()
-    expect(headings()).toEqual(['3. Play'])
+    expect(railStates()).toEqual(['Current', 'Next', 'Next'])
+    await click(byText('Continue'))
+    expect(railStates()).toEqual(['Done', 'Current', 'Next'])
+    expect(railCurrent()).toContain('Connect wallet')
+  })
+
+  it('progresses from faucet to connect to first pick when the wallet connects', async () => {
+    await render()
+    await click(byText('Continue'))
+    expect(headingTitle()).toBe('Connect HashPack')
+    await emit({ status: 'connected', accountId: '0.0.1234' })
+    expect(headingTitle()).toBe('Make a first pick')
+    expect(railStates()).toEqual(['Done', 'Done', 'Current'])
     expect(host.textContent).toContain('Connected as 0.0.1234')
   })
 
-  it('disables the connect button while connecting after Continue', async () => {
+  it('starts at first pick when a wallet session already exists', async () => {
+    wallet.initial = { status: 'connected', accountId: '0.0.1234' }
+    await render()
+    expect(headingTitle()).toBe('Make a first pick')
+    expect(host.textContent).toContain('Connected as 0.0.1234')
+  })
+
+  it('disables the connect button while connecting', async () => {
     wallet.connectWallet.mockImplementation(() => {
       wallet.onState?.({ status: 'connecting' })
       return new Promise(() => {})
@@ -95,7 +121,7 @@ describe('OnboardFlow', () => {
     await render()
     await click(byText('Continue'))
     await click(byText('Connect HashPack'))
-    const button = byText('Connecting…') as HTMLButtonElement
+    const button = byText('Connecting') as HTMLButtonElement
     expect(button.disabled).toBe(true)
     expect(host.querySelector('[role="alert"]')).toBeNull()
   })
@@ -134,9 +160,26 @@ describe('OnboardFlow', () => {
     expect(byText('Open pairing link')).toBeUndefined()
   })
 
-  it('goes straight to step 3 when the player skipped earlier in the session', async () => {
+  it('links skip to the dashboard and records the skip for the session', async () => {
+    await render()
+    const skip = byText('Skip setup')
+    expect(skip?.getAttribute('href')).toBe('/app')
+    await click(skip)
+    expect(sessionStorage.getItem(SKIP_KEY)).toBe('1')
+  })
+
+  it('records a connected wallet as seen when it skips setup', async () => {
+    wallet.initial = { status: 'connected', accountId: '0.0.1234' }
+    await render()
+    await click(byText('Go to the dashboard'))
+    expect(JSON.parse(localStorage.getItem(SEEN_KEY) ?? '[]')).toEqual(['0.0.1234'])
+  })
+
+  it('goes straight to first pick when the player skipped earlier in the session', async () => {
     sessionStorage.setItem(SKIP_KEY, '1')
     await render()
-    expect(headings()).toEqual(['3. Play'])
+    expect(headingTitle()).toBe('Make a first pick')
+    expect(host.textContent).toContain('You skipped wallet setup')
+    expect(byText('Skip setup')).toBeUndefined()
   })
 })

@@ -2,13 +2,15 @@
 
 import Link from 'next/link'
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { connectWallet, subscribePairing, subscribeWallet, type WalletState } from '../../lib/wallet'
-import { FAUCET_URL, nextStep } from './steps'
+import { Button } from '@/components/ui/Button'
+import { Card } from '@/components/ui/Card'
+import { Eyebrow } from '@/components/ui/Eyebrow'
+import { markSeen } from '@/lib/session'
+import { connectWallet, subscribePairing, subscribeWallet, type WalletState } from '@/lib/wallet'
+import { FAUCET_URL, RAIL, nextStep, type Step } from './steps'
 
 const SKIP_KEY = 'ghost-race:onboard-skipped'
 const CONNECT_FAILED = "Couldn't connect HashPack. Open HashPack, approve the pairing, then try again."
-const BUTTON = 'min-h-11 rounded-md border border-line px-4 text-sm font-semibold text-paper disabled:text-muted'
-const HEADING = 'text-lg font-semibold'
 
 const noSubscribe = () => () => {}
 const readSkipped = () => sessionStorage.getItem(SKIP_KEY) === '1'
@@ -28,7 +30,8 @@ export function OnboardFlow() {
 
   const session = wallet.status === 'connected' ? { accountId: wallet.accountId } : null
   const current = nextStep(session, skipped)
-  const step = current === 'account' && continued ? 'connect' : current
+  const step: Step = current === 'account' && continued ? 'connect' : current
+  const currentIndex = RAIL.findIndex((r) => r.step === step)
 
   async function connect() {
     setFailed(false)
@@ -40,80 +43,122 @@ export function OnboardFlow() {
     }
   }
 
+  function leave() {
+    sessionStorage.setItem(SKIP_KEY, '1')
+    if (session) markSeen(session.accountId)
+  }
+
+  const title = RAIL[currentIndex]?.title ?? ''
+
   return (
-    <div className="flex flex-col gap-8">
-      {step !== 'play' && (
-        <section aria-labelledby="onboard-account" className="flex flex-col gap-3">
-          <h2 id="onboard-account" className={HEADING}>1. Get a testnet account and HBAR</h2>
+    <div className="grid gap-8 md:grid-cols-[240px_minmax(0,1fr)] md:gap-12">
+      <nav aria-label="Setup progress">
+        <ol className="flex flex-col gap-1">
+          {RAIL.map((item, index) => {
+            const state = index < currentIndex ? 'Done' : index === currentIndex ? 'Current' : 'Next'
+            return (
+              <li
+                key={item.step}
+                aria-current={index === currentIndex ? 'step' : undefined}
+                className={`flex min-h-11 items-center gap-3 rounded-lg px-3 text-sm ${
+                  index === currentIndex ? 'bg-surface-2 text-paper' : 'text-muted'
+                }`}
+              >
+                <span className="tnum w-5 text-xs text-faint">{index + 1}</span>
+                <span className="flex-1">{item.label}</span>
+                <span className="text-xs text-faint">{state}</span>
+              </li>
+            )
+          })}
+        </ol>
+      </nav>
+
+      <div className="flex min-w-0 flex-col gap-6">
+        <Card variant="panel" className="flex flex-col gap-5">
+          <Eyebrow>
+            Step {currentIndex + 1} of {RAIL.length}
+          </Eyebrow>
+          <h2 className="text-headline text-paper">{title}</h2>
+
           {step === 'account' && (
             <>
-              <p className="text-sm text-muted">Create a Hedera testnet account, then get free test HBAR from the faucet.</p>
-              <a
-                href={FAUCET_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${BUTTON} inline-flex items-center`}
-              >
-                Open the Hedera faucet
-              </a>
-              <button type="button" className={BUTTON} onClick={() => setContinued(true)}>
-                Continue
-              </button>
+              <p className="text-[15px] leading-6 text-muted">
+                Create a Hedera testnet account, then get free test HBAR from the faucet.
+              </p>
+              <div>
+                <Button href={FAUCET_URL} target="_blank" rel="noopener noreferrer" variant="secondary">
+                  Open the Hedera faucet
+                </Button>
+              </div>
+              <div>
+                <Button onClick={() => setContinued(true)}>Continue</Button>
+              </div>
             </>
           )}
-        </section>
-      )}
 
-      {step !== 'play' && (
-        <section aria-labelledby="onboard-connect" className="flex flex-col gap-3">
-          <h2 id="onboard-connect" className={HEADING}>2. Connect HashPack</h2>
           {step === 'connect' && (
             <>
-              <button
-                type="button"
-                className={BUTTON}
-                onClick={connect}
-                disabled={wallet.status === 'connecting'}
-              >
-                {wallet.status === 'connecting' ? 'Connecting…' : 'Connect HashPack'}
-              </button>
+              <p className="text-[15px] leading-6 text-muted">
+                Connect HashPack so your entries are signed by your own account.
+              </p>
+              <div>
+                <Button loading={wallet.status === 'connecting'} onClick={connect}>
+                  {wallet.status === 'connecting' ? 'Connecting' : 'Connect HashPack'}
+                </Button>
+              </div>
               {pairing && (
                 <div className="flex flex-col gap-2">
-                  <p className="text-sm text-muted">Approve the pairing in HashPack. If nothing opened, copy this link into HashPack.</p>
+                  <p className="text-sm text-muted">
+                    Approve the pairing in HashPack. If nothing opened, copy this link into HashPack.
+                  </p>
                   <code className="break-all text-xs text-muted">{pairing}</code>
-                  <button
-                    type="button"
-                    className={BUTTON}
-                    onClick={() => void navigator.clipboard?.writeText(pairing).catch(() => {})}
-                  >
-                    Copy pairing link
-                  </button>
-                  <a href={pairing} className={`${BUTTON} inline-flex items-center`}>
-                    Open pairing link
-                  </a>
+                  <div className="flex flex-wrap gap-3">
+                    <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(pairing).catch(() => {})}>
+                      Copy pairing link
+                    </Button>
+                    <a href={pairing} className="inline-flex min-h-11 items-center rounded-lg border border-edge-strong bg-surface-2 px-4 text-sm font-medium text-paper hover:bg-surface-3 md:min-h-10">
+                      Open pairing link
+                    </a>
+                  </div>
                 </div>
               )}
-              {failed && <p role="alert" className="text-sm text-paper">{CONNECT_FAILED}</p>}
+              {failed && (
+                <p role="alert" className="text-sm text-paper">
+                  {CONNECT_FAILED}
+                </p>
+              )}
             </>
           )}
-        </section>
-      )}
 
-      <section aria-labelledby="onboard-play" className="flex flex-col gap-3">
-        <h2 id="onboard-play" className={HEADING}>3. Play</h2>
-        {session && <p className="text-sm text-muted">Connected as {session.accountId}</p>}
-        <Link href="/" className={`${BUTTON} inline-flex items-center`}>
-          Start playing
-        </Link>
-      </section>
+          {step === 'play' && (
+            <>
+              {session ? (
+                <p className="font-mono text-sm text-soft">Connected as {session.accountId}</p>
+              ) : (
+                <p className="text-[15px] leading-6 text-muted">You skipped wallet setup. You can connect from the sign-in page at any time.</p>
+              )}
+              <p className="text-[15px] leading-6 text-muted">
+                Pick UP, DOWN or SIT on the dashboard when an entry window is open.
+              </p>
+              <div>
+                <Button href="/app" onClick={leave}>
+                  Go to the dashboard
+                </Button>
+              </div>
+            </>
+          )}
+        </Card>
 
-      <Link
-        href="/"
-        onClick={() => sessionStorage.setItem(SKIP_KEY, '1')}
-        className="inline-flex min-h-11 items-center justify-center text-sm text-muted underline"
-      >
-        Skip
-      </Link>
+        {step !== 'play' && (
+          <Link
+            href="/app"
+            onClick={leave}
+            className="inline-flex min-h-11 items-center text-sm text-muted underline-offset-4 hover:text-paper hover:underline md:min-h-10"
+          >
+            Skip setup
+          </Link>
+        )}
+      </div>
     </div>
   )
 }
