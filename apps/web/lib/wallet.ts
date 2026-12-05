@@ -64,14 +64,10 @@ function restore(): void {
   getClient().then(
     (sc) => {
       if (topic || state.status !== 'disconnected') return
-      for (const s of sc.session.getAll()) {
-        const accountId = accountOf(s)
-        if (accountId) {
-          topic = s.topic
-          setState({ status: 'connected', accountId })
-          return
-        }
-      }
+      const stored = storedAccount(sc)
+      if (!stored) return
+      topic = stored.session.topic
+      setState({ status: 'connected', accountId: stored.accountId })
     },
     () => {
       restored = false
@@ -89,9 +85,19 @@ function accountOf(session: Session): string | null {
   return account ? account.split(':').pop() ?? null : null
 }
 
+function storedAccount(sc: SignClient): { session: Session; accountId: string } | null {
+  for (const session of sc.session.getAll()) {
+    const accountId = accountOf(session)
+    if (accountId) return { session, accountId }
+  }
+  return null
+}
+
+// A relay that refuses the disconnect must not leave the session in storage, or a reload signs the user back in.
 function dropSession(sc: SignClient, t: string): Promise<void> {
-  // Local state is already cleared, so a relay failure must not block sign-out.
-  return sc.disconnect({ topic: t, reason: DISCONNECT_REASON }).catch(() => {})
+  return sc.disconnect({ topic: t, reason: DISCONNECT_REASON })
+    .catch(() => sc.session.delete(t, DISCONNECT_REASON))
+    .catch(() => {})
 }
 
 // The pairing URI is what the wallet scans or opens; the onboarding screen shows it.
@@ -157,18 +163,34 @@ export function connectWallet(): Promise<WalletSession> {
   return pending
 }
 
+// A session the relay already stored (a reload before restore finished) is reused, not paired again.
+async function openSession(): Promise<{ sc: SignClient; session: Session; fresh: boolean }> {
+  const sc = await getClient()
+  const stored = storedAccount(sc)
+  if (stored) return { sc, session: stored.session, fresh: false }
+  const { uri, approval } = await sc.connect({
+    requiredNamespaces: {
+      hedera: { chains: [CHAIN], methods: [SIGN_METHOD], events: [] },
+    },
+  })
+  if (uri) for (const listener of pairingListeners) listener(uri)
+  return { sc, session: await approval(), fresh: true }
+}
+
 async function pair(): Promise<WalletSession> {
   const mine = ++attempt
   setState({ status: 'connecting' })
+  const opening = openSession()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new WalletError('unreachable'))
+      // A late approval would leave a session no one tracks.
+      void opening.then(({ sc, session, fresh }) => (fresh ? dropSession(sc, session.topic) : undefined), () => {})
+    }, PAIR_TIMEOUT_MS)
+  })
   try {
-    const sc = await getClient()
-    const { uri, approval } = await sc.connect({
-      requiredNamespaces: {
-        hedera: { chains: [CHAIN], methods: [SIGN_METHOD], events: [] },
-      },
-    })
-    if (uri) for (const listener of pairingListeners) listener(uri)
-    const session = await awaitApproval(sc, approval)
+    const { sc, session } = await Promise.race([opening, expired])
     const accountId = accountOf(session)
     if (!accountId) {
       await dropSession(sc, session.topic)
@@ -184,20 +206,9 @@ async function pair(): Promise<WalletSession> {
   } catch (err) {
     if (mine === attempt) setState({ status: 'disconnected' })
     throw toWalletError(err)
+  } finally {
+    clearTimeout(timer)
   }
-}
-
-function awaitApproval(sc: SignClient, approval: () => Promise<Session>): Promise<Session> {
-  const approved = approval()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new WalletError('unreachable'))
-      // A late approval would leave a session no one tracks.
-      void approved.then((s) => dropSession(sc, s.topic), () => {})
-    }, PAIR_TIMEOUT_MS)
-  })
-  return Promise.race([approved, timeout]).finally(() => clearTimeout(timer))
 }
 
 export async function disconnectWallet(): Promise<void> {
@@ -228,7 +239,13 @@ export function buildTransfer(payer: string, accepted: Accepted): TransferTransa
 
 // Refuses signed bytes that do not decode to exactly the requested transfer, so a wallet cannot change amount or payee.
 export function checkTransfer(signed: Uint8Array, payer: string, accepted: Accepted): void {
-  const tx = Transaction.fromBytes(signed)
+  let tx: Transaction
+  try {
+    tx = Transaction.fromBytes(signed)
+  } catch {
+    // The SDK refuses a transaction with no valid start, so that case lands here.
+    throw new Error('The wallet changed the payment: the transaction cannot be read.')
+  }
   if (!(tx instanceof TransferTransaction)) throw new Error('The wallet changed the payment: not a transfer.')
   if (tx.transactionId?.accountId?.toString() !== accepted.extra.feePayer) {
     throw new Error('The wallet changed the payment: wrong transaction account.')
@@ -239,8 +256,10 @@ export function checkTransfer(signed: Uint8Array, payer: string, accepted: Accep
   if (accepted.extra.feePayer === payer || accepted.extra.feePayer === accepted.payTo) {
     throw new Error('The wallet changed the payment: the fee payer moves HBAR.')
   }
-  const validStart = tx.transactionId?.validStart?.toDate().getTime() ?? 0
-  if (validStart + accepted.maxTimeoutSeconds * 1000 <= Date.now()) {
+  const validStart = tx.transactionId?.validStart?.toDate().getTime()
+  if (validStart === undefined) throw new Error('The wallet changed the payment: no valid start.')
+  const windowSeconds = Math.min(accepted.maxTimeoutSeconds, tx.transactionValidDuration)
+  if (validStart + windowSeconds * 1000 <= Date.now()) {
     throw new Error('The payment expired while it waited for HashPack. Pick again.')
   }
   const legs = tx.hbarTransfersList.map((t) => ({ id: t.accountId.toString(), tiny: BigInt(t.amount.toTinybars().toString()) }))
@@ -284,10 +303,9 @@ export async function signWith(req: PaymentRequirements, payer: string, deps: Tr
 }
 
 // shortcut: fixed testnet node 0.0.3 and the SDK default valid duration (120 s); the facilitator's node list and window are unconfirmed, upgrade when they are
-export async function signTransfer(req: PaymentRequirements): Promise<string> {
-  if (state.status !== 'connected' || !topic) throw new WalletError('unreachable')
+export async function signTransfer(req: PaymentRequirements, payer: string): Promise<string> {
+  if (state.status !== 'connected' || state.accountId !== payer || !topic) throw new WalletError('unreachable')
   const current = topic
-  const payer = state.accountId
   const sc = await getClient().catch((err: unknown) => {
     throw toWalletError(err)
   })

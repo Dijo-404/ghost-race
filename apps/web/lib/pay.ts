@@ -29,7 +29,7 @@ export type PayDeps = {
   pickRound: typeof pickRound
   createFortune: typeof createFortune
   connectWallet: typeof connectWallet
-  signPayment(req: PaymentRequirements): Promise<string>
+  signPayment(req: PaymentRequirements, payer: string): Promise<string>
   serverPay(req: PaymentRequirements): Promise<string>
 }
 
@@ -133,7 +133,7 @@ async function pay<T>(
         throw new Error(`The connected wallet is ${session.accountId}. Connect ${expectedPayer} and pick again.`)
       }
       report('signing')
-      transaction = await d.signPayment(req)
+      transaction = await d.signPayment(req, session.accountId)
     }
   } catch (err) {
     return fail(err)

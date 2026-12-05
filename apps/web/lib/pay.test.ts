@@ -172,7 +172,7 @@ describe('payEntry', () => {
     expect(deps.pickRound).toHaveBeenCalledTimes(2)
     expect(deps.pickRound).toHaveBeenNthCalledWith(1, ROUND, BODY, undefined)
     expect(deps.pickRound).toHaveBeenNthCalledWith(2, ROUND, BODY, buildPaymentHeader(SIGNED, REQUIREMENTS))
-    expect(deps.signPayment).toHaveBeenCalledWith(REQUIREMENTS)
+    expect(deps.signPayment).toHaveBeenCalledWith(REQUIREMENTS, BODY.player)
   })
 
   it('sends the signed transaction in the paid retry', async () => {
@@ -407,7 +407,7 @@ describe('wallet', () => {
   it('asks HashPack for hedera_signTransaction and refuses a reply with no signature map', async () => {
     const wallet = await connectedWallet()
 
-    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toThrow('The wallet returned no signed transaction.')
+    await expect(wallet.signTransfer(REQUIREMENTS, '0.0.123456')).rejects.toThrow('The wallet returned no signed transaction.')
 
     expect(wc.client.request).toHaveBeenCalledTimes(1)
     expect(wc.client.request).toHaveBeenCalledWith(
@@ -512,7 +512,7 @@ describe('wallet', () => {
     const wallet = await connectedWallet()
     wc.sessions.clear()
 
-    await expect(wallet.signTransfer(REQUIREMENTS)).rejects.toMatchObject({ code: 'unreachable' })
+    await expect(wallet.signTransfer(REQUIREMENTS, '0.0.123456')).rejects.toMatchObject({ code: 'unreachable' })
 
     expect(wc.client.request).not.toHaveBeenCalled()
     expect(wallet.getWalletSession()).toBeNull()

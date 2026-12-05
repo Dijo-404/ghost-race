@@ -176,6 +176,42 @@ describe('checkTransfer on signed bytes', () => {
     )
     expect(() => checkTransfer(bytes, FEE, REQ.accepted)).toThrow('fee payer moves HBAR')
   })
+
+  it('refuses signed bytes that pay a different payee', () => {
+    const bytes = transferWith((tx) =>
+      tx
+        .addHbarTransfer(AccountId.fromString(PAYER), -Number(AMOUNT))
+        .addHbarTransfer(AccountId.fromString('0.0.9999'), Number(AMOUNT)),
+    )
+    expect(() => checkTransfer(bytes, PAYER, REQ.accepted)).toThrow('amount or payee differs')
+  })
+
+  it('refuses signed bytes that move a different amount', () => {
+    const bytes = transferWith((tx) =>
+      tx.addHbarTransfer(AccountId.fromString(PAYER), -1).addHbarTransfer(AccountId.fromString(PAY_TO), 1),
+    )
+    expect(() => checkTransfer(bytes, PAYER, REQ.accepted)).toThrow('amount or payee differs')
+  })
+
+  it('refuses a transfer whose own valid duration ended inside the requirement window', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() - 20_000)
+    const bytes = transferWith((tx) =>
+      tx
+        .setTransactionValidDuration(10)
+        .addHbarTransfer(AccountId.fromString(PAYER), -Number(AMOUNT))
+        .addHbarTransfer(AccountId.fromString(PAY_TO), Number(AMOUNT)),
+    )
+    vi.useRealTimers()
+    expect(() => checkTransfer(bytes, PAYER, REQ.accepted)).toThrow('expired')
+  })
+
+  it('reports a transfer with no valid start as changed, not expired', () => {
+    const body = proto.TransactionBody.decode(bodyOf(buildTransfer(PAYER, REQ.accepted)))
+    body.transactionID = { ...body.transactionID, transactionValidStart: null }
+    const bytes = seal(proto.TransactionBody.encode(body).finish(), key)
+    expect(() => checkTransfer(bytes, PAYER, REQ.accepted)).toThrow('wallet changed the payment')
+  })
 })
 
 describe('fetchPayerKey', () => {

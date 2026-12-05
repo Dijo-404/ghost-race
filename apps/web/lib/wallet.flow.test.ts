@@ -23,6 +23,7 @@ const fake = vi.hoisted(() => {
     topics: new Map<string, unknown>(),
     disconnects: [] as string[],
     failDisconnect: false,
+    hangInit: false,
     requests: [] as { method: string; body: string }[],
     reply: async (_body: string): Promise<unknown> => ({}),
   }
@@ -34,6 +35,9 @@ const fake = vi.hoisted(() => {
         return state.topics.get(t)
       },
       getAll: () => [...state.topics.values()],
+      delete: async (t: string) => {
+        state.topics.delete(t)
+      },
     },
     connect: async () => {
       state.connects += 1
@@ -43,6 +47,7 @@ const fake = vi.hoisted(() => {
     disconnect: async ({ topic }: { topic: string }) => {
       if (state.failDisconnect) throw new Error('relay unavailable')
       state.disconnects.push(topic)
+      state.topics.delete(topic)
     },
     request: async ({ request }: { request: { method: string; params: { transactionBody: string } } }) => {
       state.requests.push({ method: request.method, body: request.params.transactionBody })
@@ -56,6 +61,7 @@ vi.mock('@walletconnect/sign-client', () => ({
   default: {
     init: async () => {
       fake.state.initCalls += 1
+      if (fake.state.hangInit) return new Promise(() => {})
       return fake.client
     },
   },
@@ -126,6 +132,7 @@ beforeEach(() => {
   fake.state.topics.clear()
   fake.state.disconnects = []
   fake.state.failDisconnect = false
+  fake.state.hangInit = false
   fake.state.requests = []
   fake.state.reply = signing()
   vi.stubGlobal('window', { location: { origin: 'https://ghost.test' } })
@@ -193,6 +200,23 @@ describe('wallet pairing', () => {
 
     expect(fake.state.disconnects).toEqual(['t1'])
     expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('gives up when the relay never starts, and a later tap opens a fresh attempt', async () => {
+    fake.state.hangInit = true
+    vi.useFakeTimers()
+    const wallet = await load()
+    const seen: string[] = []
+    wallet.subscribeWallet((s) => seen.push(s.status))
+    const p = wallet.connectWallet()
+    const failed = expect(p).rejects.toMatchObject({ code: 'unreachable' })
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    await failed
+
+    expect(seen.at(-1)).toBe('disconnected')
+    expect(wallet.getWalletSession()).toBeNull()
+    expect(wallet.connectWallet()).not.toBe(p)
   })
 
   it('joins an open pairing instead of opening a second proposal', async () => {
@@ -269,7 +293,7 @@ describe('wallet session restore and disconnect', () => {
 
     expect(wallet.getWalletSession()).toBeNull()
     expect(fake.state.disconnects).toEqual(['t1'])
-    await expect(wallet.signTransfer(REQ)).rejects.toMatchObject({ code: 'unreachable' })
+    await expect(wallet.signTransfer(REQ, PAYER)).rejects.toMatchObject({ code: 'unreachable' })
     expect(fake.state.requests).toHaveLength(0)
   })
 
@@ -294,6 +318,52 @@ describe('wallet session restore and disconnect', () => {
     expect(wallet.getWalletSession()).toBeNull()
     expect(fake.state.disconnects).toEqual(['t1'])
   })
+  it('stays signed out after a reload when the relay refuses the disconnect', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.failDisconnect = true
+    await wallet.disconnectWallet()
+
+    const reloaded = await load()
+    reloaded.subscribeWallet(() => {})
+    await settle()
+
+    expect(reloaded.getWalletSession()).toBeNull()
+    expect(fake.state.topics.has('t1')).toBe(false)
+  })
+
+  it('does not restore after the user signed out', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    await wallet.disconnectWallet()
+
+    const reloaded = await load()
+    reloaded.subscribeWallet(() => {})
+    await settle()
+
+    expect(reloaded.getWalletSession()).toBeNull()
+  })
+
+  it('does not restore a stored session that cannot sign', async () => {
+    fake.state.topics.set('t1', session(undefined, ['hedera_signAndExecuteTransaction']))
+    const wallet = await load()
+
+    wallet.subscribeWallet(() => {})
+    await settle()
+
+    expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('reuses a stored session when connect is pressed before restore finishes', async () => {
+    fake.state.topics.set('t1', session())
+    const wallet = await load()
+
+    wallet.subscribeWallet(() => {})
+    await expect(wallet.connectWallet()).resolves.toEqual({ accountId: PAYER })
+
+    expect(fake.state.connects).toBe(0)
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+  })
 })
 
 describe('signing the entry fee', () => {
@@ -301,7 +371,7 @@ describe('signing the entry fee', () => {
     const wallet = await load()
     await pairAndConnect(wallet)
 
-    const out = await wallet.signTransfer(REQ)
+    const out = await wallet.signTransfer(REQ, PAYER)
 
     expect(fake.state.requests.map((r) => r.method)).toEqual(['hedera_signTransaction'])
     const tx = Transaction.fromBytes(new Uint8Array(Buffer.from(out, 'base64'))) as TransferTransaction
@@ -317,7 +387,7 @@ describe('signing the entry fee', () => {
     const other = bodyOf(wallet.buildTransfer(PAYER, { ...REQ.accepted, payTo: '0.0.9999' }))
     fake.state.reply = signing(() => other)
 
-    await expect(wallet.signTransfer(REQ)).rejects.toThrow('does not match the payer account')
+    await expect(wallet.signTransfer(REQ, PAYER)).rejects.toThrow('does not match the payer account')
   })
 
   it('refuses a wallet that signs a different amount', async () => {
@@ -326,7 +396,7 @@ describe('signing the entry fee', () => {
     const other = bodyOf(wallet.buildTransfer(PAYER, { ...REQ.accepted, amount: '1' }))
     fake.state.reply = signing(() => other)
 
-    await expect(wallet.signTransfer(REQ)).rejects.toThrow('does not match the payer account')
+    await expect(wallet.signTransfer(REQ, PAYER)).rejects.toThrow('does not match the payer account')
   })
 
   it('refuses tampered body bytes', async () => {
@@ -338,7 +408,7 @@ describe('signing the entry fee', () => {
       return out
     })
 
-    await expect(wallet.signTransfer(REQ)).rejects.toThrow('does not match the payer account')
+    await expect(wallet.signTransfer(REQ, PAYER)).rejects.toThrow('does not match the payer account')
   })
 
   it('refuses a payment that expired while HashPack was open', async () => {
@@ -350,7 +420,15 @@ describe('signing the entry fee', () => {
       return signing()(b64)
     }
 
-    await expect(wallet.signTransfer(REQ)).rejects.toThrow('expired while it waited for HashPack')
+    await expect(wallet.signTransfer(REQ, PAYER)).rejects.toThrow('expired while it waited for HashPack')
+  })
+
+  it('refuses to sign for an account other than the connected one', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+
+    await expect(wallet.signTransfer(REQ, '0.0.5555')).rejects.toMatchObject({ code: 'unreachable' })
+    expect(fake.state.requests).toHaveLength(0)
   })
 
   it('sends nothing and reports cancelled when the user rejects in HashPack', async () => {
@@ -360,7 +438,7 @@ describe('signing the entry fee', () => {
       throw new Error('User rejected the request')
     }
 
-    await expect(wallet.signTransfer(REQ)).rejects.toMatchObject({ code: 'cancelled' })
+    await expect(wallet.signTransfer(REQ, PAYER)).rejects.toMatchObject({ code: 'cancelled' })
     expect(fake.state.requests).toHaveLength(1)
   })
 })
