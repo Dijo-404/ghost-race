@@ -389,7 +389,7 @@ describe('POST /rounds/:id/pick', () => {
           req.on('error', reject);
           req.end(body);
         });
-      const first = http.request({ port, method: 'POST', path: `/api/rounds/${ID}/pick`, headers: { 'content-type': 'application/json' } });
+      const first = http.request({ port, method: 'POST', path: `/api/rounds/${ID}/pick`, headers: { 'content-type': 'application/json', 'payment-signature': 'x' } });
       first.on('error', () => {});
       first.end(body);
       await vi.waitFor(() => expect(calls).toBe(1));
@@ -412,6 +412,44 @@ describe('POST /rounds/:id/pick', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('frees the slot at once when a request with no payment aborts', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let firstClosed = false;
+    const slow: RequestHandler = async (req, res, next) => {
+      calls += 1;
+      if (calls === 1) {
+        res.on('close', () => (firstClosed = true));
+        await gate;
+        return;
+      }
+      payingAs('0.0.123456', PAYMENT2)(req, res, next);
+    };
+    const server = appWith(slow).listen(0);
+    const port = (server.address() as { port: number }).port;
+    const body = JSON.stringify({ choice: 'UP', player: '0.0.123456' });
+    const first = http.request({ port, method: 'POST', path: `/api/rounds/${ID}/pick`, headers: { 'content-type': 'application/json' } });
+    first.on('error', () => {});
+    first.end(body);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    first.destroy();
+    await vi.waitFor(() => expect(firstClosed).toBe(true));
+
+    const second = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ port, method: 'POST', path: `/api/rounds/${ID}/pick`, headers: { 'content-type': 'application/json' } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+    expect(second).toBe(200);
+
+    release();
+    server.closeAllConnections();
+    server.close();
   });
 
   it('keeps the body player in free mode', async () => {

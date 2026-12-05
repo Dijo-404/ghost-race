@@ -71,6 +71,7 @@ export function paywall(kind: Kind): RequestHandler {
         paid = await settle(ctx.fetch, ctx.config.FACILITATOR_URL, header, requirements);
       } catch (err) {
         if (key !== null) settledTx.delete(key);
+        console.error(JSON.stringify({ event: 'settle_unconfirmed', payment_key: key, status: err instanceof ApiError ? err.status : null }));
         throw err;
       }
     } catch (err) {

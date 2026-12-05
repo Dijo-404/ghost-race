@@ -119,14 +119,20 @@ export function pickRouter(entryPaywall: RequestHandler, opts: { clock?: Clock; 
           'No payment was taken. Wait a few seconds, then check My picks before trying again.',
         );
       }
+      // A client that dropped during the lookups above gets no 'close' event any more, so claiming now would leak the slot.
+      if (res.destroyed) return;
       inFlight.add(key);
+      // Only a request carrying a payment can be mid-settlement when it aborts; the rest free the slot at once.
+      const mayBeSettling = Boolean(req.get('PAYMENT-SIGNATURE'));
       let finished = false;
       res.on('finish', () => {
         finished = true;
         inFlight.delete(key);
       });
       res.on('close', () => {
-        if (!finished) setTimeout(() => inFlight.delete(key), ABORT_HOLD_MS).unref();
+        if (finished) return;
+        if (mayBeSettling) setTimeout(() => inFlight.delete(key), ABORT_HOLD_MS).unref();
+        else inFlight.delete(key);
       });
       const closed = windowError(round.opens_at, clock());
       if (closed) throw closed;
