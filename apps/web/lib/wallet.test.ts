@@ -123,6 +123,18 @@ describe('signWith', () => {
     const txId = proto.TransactionBody.decode(sent).transactionID?.accountID
     expect(`${txId?.shardNum}.${txId?.realmNum}.${txId?.accountNum}`).toBe(FEE)
   })
+
+  it('refuses the signature when the account changes while the payer key is loading', async () => {
+    const key = PrivateKey.generateED25519()
+    let switched = false
+    const payerKey = vi.fn(async () => {
+      switched = true
+      return key.publicKey
+    })
+    const err = await signWith(REQ, PAYER, { ...deps(key), payerKey, stillPayer: () => !switched }).catch((e: unknown) => e)
+    expect((err as Error).message).toMatch(/changed the account/)
+    expect(payerKey).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('checkTransfer on signed bytes', () => {

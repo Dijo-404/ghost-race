@@ -649,3 +649,33 @@ describe('signing the entry fee', () => {
   })
 })
 
+
+describe('wallet signing that cannot finish', () => {
+  it('settles at once when the user signs out while HashPack never answers', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.reply = () => new Promise(() => {})
+    const outcome = wallet.signTransfer(REQ, PAYER).then(() => 'signed', (e: Error) => e.message)
+    await settle()
+
+    await wallet.disconnectWallet()
+
+    expect(await outcome).toMatch(/changed the account while signing/)
+    expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('does not open a relay proposal when the relay starts after the attempt timed out', async () => {
+    let release!: (client: unknown) => void
+    fake.state.holdInit = new Promise((r) => (release = r))
+    vi.useFakeTimers()
+    const wallet = await load()
+    const failed = expect(wallet.connectWallet()).rejects.toMatchObject({ code: 'unreachable' })
+    await vi.advanceTimersByTimeAsync(120_000)
+    await failed
+
+    release(fake.client)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(fake.state.connects).toBe(0)
+  })
+})

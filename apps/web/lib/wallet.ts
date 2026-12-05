@@ -44,6 +44,9 @@ let pending: Promise<WalletSession> | undefined
 let restored = false
 const stateListeners = new Set<(s: WalletState) => void>()
 const pairingListeners = new Set<(uri: string) => void>()
+// Signings waiting on HashPack. The SDK keeps a request pending after a local disconnect, so these settle when the session ends or the account changes.
+const waiting = new Set<(err: Error) => void>()
+const CHANGED_MESSAGE = 'The wallet changed the account while signing. No payment was sent.'
 
 function setState(next: WalletState) {
   state = next
@@ -83,7 +86,12 @@ type Session = { topic: string; namespaces: { hedera?: { accounts: string[]; met
 function accountOf(session: Session): string | null {
   const ns = session.namespaces.hedera
   if (!ns?.methods.includes(SIGN_METHOD)) return null
-  const account = ns.accounts.find((a) => a.startsWith(`${CHAIN}:`))
+  return accountIn(ns.accounts)
+}
+
+function accountIn(accounts: unknown): string | null {
+  if (!Array.isArray(accounts)) return null
+  const account = accounts.find((a): a is string => typeof a === 'string' && a.startsWith(`${CHAIN}:`))
   return account ? account.split(':').pop() ?? null : null
 }
 
@@ -142,6 +150,10 @@ function getClient(): Promise<SignClient> {
     }).then((sc) => {
       sc.on('session_delete', (e) => forget(e.topic))
       sc.on('session_expire', (e) => forget(e.topic))
+      sc.on('session_update', (e) => followAccount(e.topic, accountOf({ topic: e.topic, namespaces: e.params.namespaces })))
+      sc.on('session_event', (e) => {
+        if (e.params.event.name === 'accountsChanged') followAccount(e.topic, accountIn(e.params.event.data))
+      })
       return sc
     }, (err: unknown) => {
       if (client === init) client = undefined
@@ -156,7 +168,29 @@ function getClient(): Promise<SignClient> {
 function forget(deleted: string) {
   if (topic !== deleted) return
   topic = undefined
+  interruptSigning()
   setState({ status: 'disconnected' })
+}
+
+// A switch inside the same session moves the page to the new account; an account that cannot sign ends it.
+function followAccount(t: string, accountId: string | null): void {
+  if (topic !== t || state.status !== 'connected' || accountId === state.accountId) return
+  if (!accountId) return forget(t)
+  interruptSigning()
+  setState({ status: 'connected', accountId })
+}
+
+function interruptSigning(): void {
+  const stops = [...waiting]
+  waiting.clear()
+  for (const stop of stops) stop(new Error(CHANGED_MESSAGE))
+}
+
+function untilInterrupted<T>(work: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    waiting.add(reject)
+    work.then(resolve, reject).finally(() => waiting.delete(reject))
+  })
 }
 
 function sessionExists(sc: SignClient, t: string): boolean {
@@ -190,6 +224,7 @@ export function connectWallet(): Promise<WalletSession> {
 // A session the relay already stored (a reload before restore finished) is reused, not paired again.
 async function openSession(live: () => boolean): Promise<{ sc: SignClient; session: Session; fresh: boolean }> {
   const sc = await getClient()
+  if (!live()) throw new WalletError('unreachable')
   const stored = storedAccount(sc)
   if (stored) return { sc, session: stored.session, fresh: false }
   const { uri, approval } = await sc.connect({
@@ -240,6 +275,7 @@ async function pair(): Promise<WalletSession> {
 export async function disconnectWallet(): Promise<void> {
   attempt += 1
   pending = undefined
+  interruptSigning()
   const sc = client
   const current = topic
   topic = undefined
@@ -310,22 +346,25 @@ export function checkTransfer(signed: Uint8Array, payer: string, accepted: Accep
 export type TransferDeps = {
   sign(transactionBody: string): Promise<unknown>
   payerKey(): Promise<PublicKey>
-  // Asked once the wallet has replied: a sign-out or account switch during the request must not return its signature.
+  // Asked after the wallet replies and again before the signed bytes return: a sign-out or account switch during any await must not return a signature.
   stillPayer?(): boolean
 }
 
 // The wallet signs one node's TransactionBody (base64). Its signature is checked against the payer key before the transfer is returned.
 export async function signWith(req: PaymentRequirements, payer: string, deps: TransferDeps): Promise<string> {
   const body = transactionBody(buildTransfer(payer, req.accepted))
+  const stillPayer = () => {
+    if (deps.stillPayer && !deps.stillPayer()) {
+      throw new Error(CHANGED_MESSAGE)
+    }
+  }
   let reply: unknown
   try {
     reply = await deps.sign(toBase64(body))
   } catch (err) {
     throw toWalletError(err)
   }
-  if (deps.stillPayer && !deps.stillPayer()) {
-    throw new Error('The wallet changed the account while signing. No payment was sent.')
-  }
+  stillPayer()
   const { sigPair } = signatureMapFrom(reply)
   const key = await deps.payerKey()
   if (sigPair.length === 0 || !sigPair.every((pair) => verifies(key, body, pair))) {
@@ -335,6 +374,7 @@ export async function signWith(req: PaymentRequirements, payer: string, deps: Tr
     transactionList: [{ signedTransactionBytes: proto.SignedTransaction.encode({ bodyBytes: body, sigMap: { sigPair } }).finish() }],
   }).finish()
   checkTransfer(signed, payer, req.accepted)
+  stillPayer()
   return toBase64(signed)
 }
 
@@ -349,16 +389,18 @@ export async function signTransfer(req: PaymentRequirements, payer: string): Pro
     forget(current)
     throw new WalletError('unreachable')
   }
-  return signWith(req, payer, {
-    sign: (body) =>
-      sc.request<unknown>({
-        topic: current,
-        chainId: CHAIN,
-        request: { method: SIGN_METHOD, params: { signerAccountId: `${CHAIN}:${payer}`, transactionBody: body } },
-      }),
-    payerKey: () => fetchPayerKey(payer),
-    stillPayer: () => state.status === 'connected' && state.accountId === payer && topic === current && sessionExists(sc, current),
-  })
+  return untilInterrupted(
+    signWith(req, payer, {
+      sign: (body) =>
+        sc.request<unknown>({
+          topic: current,
+          chainId: CHAIN,
+          request: { method: SIGN_METHOD, params: { signerAccountId: `${CHAIN}:${payer}`, transactionBody: body } },
+        }),
+      payerKey: () => fetchPayerKey(payer),
+      stillPayer: () => state.status === 'connected' && state.accountId === payer && topic === current && sessionExists(sc, current),
+    }),
+  )
 }
 
 // The Mirror Node key is the only source of the payer's public key here; the wallet never returns it.

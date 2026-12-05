@@ -8,10 +8,10 @@ import { WalletError } from './wallet'
 
 // Fake WalletConnect client: no relay, no network. Tests fire session events and toggle sessions directly.
 const wc = vi.hoisted(() => {
-  const handlers = new Map<string, (e: { topic: string }) => void>()
+  const handlers = new Map<string, (e: { topic: string; params?: unknown }) => void>()
   const sessions = new Set<string>()
   const client = {
-    on: (name: string, fn: (e: { topic: string }) => void) => {
+    on: (name: string, fn: (e: { topic: string; params?: unknown }) => void) => {
       handlers.set(name, fn)
     },
     session: {
@@ -516,6 +516,52 @@ describe('wallet', () => {
 
     expect(wc.client.request).not.toHaveBeenCalled()
     expect(wallet.getWalletSession()).toBeNull()
+  })
+
+  it('follows an account switch inside the same session and settles the signing for the old account', async () => {
+    const wallet = await connectedWallet()
+    wc.client.request.mockImplementationOnce(() => new Promise(() => {}))
+    const outcome = wallet.signTransfer(REQUIREMENTS, '0.0.123456').then(() => 'signed', (e: Error) => e.message)
+    await new Promise((r) => setTimeout(r, 0))
+
+    wc.handlers.get('session_update')?.({
+      topic: 'topic-1',
+      params: { namespaces: { hedera: { accounts: ['hedera:testnet:0.0.777'], methods: ['hedera_signTransaction'], events: [] } } },
+    })
+
+    expect(await outcome).toMatch(/changed the account while signing/)
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.777' })
+  })
+
+  it('follows an accountsChanged session event and ignores other events and other topics', async () => {
+    const wallet = await connectedWallet()
+
+    wc.handlers.get('session_event')?.({ topic: 'topic-1', params: { event: { name: 'chainChanged', data: 'hedera:mainnet' }, chainId: 'hedera:testnet' } })
+    wc.handlers.get('session_update')?.({
+      topic: 'other-topic',
+      params: { namespaces: { hedera: { accounts: ['hedera:testnet:0.0.888'], methods: ['hedera_signTransaction'], events: [] } } },
+    })
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.123456' })
+
+    wc.handlers.get('session_event')?.({
+      topic: 'topic-1',
+      params: { event: { name: 'accountsChanged', data: ['hedera:testnet:0.0.888'] }, chainId: 'hedera:testnet' },
+    })
+    expect(wallet.getWalletSession()).toEqual({ accountId: '0.0.888' })
+  })
+
+  it('drops the account when a session update leaves no account that can sign', async () => {
+    const wallet = await connectedWallet()
+    const seen: string[] = []
+    wallet.subscribeWallet((s) => seen.push(s.status))
+
+    wc.handlers.get('session_update')?.({
+      topic: 'topic-1',
+      params: { namespaces: { hedera: { accounts: ['hedera:testnet:0.0.123456'], methods: [], events: [] } } },
+    })
+
+    expect(wallet.getWalletSession()).toBeNull()
+    expect(seen.at(-1)).toBe('disconnected')
   })
 
 })
