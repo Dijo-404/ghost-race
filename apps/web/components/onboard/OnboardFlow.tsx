@@ -5,6 +5,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Eyebrow } from '@/components/ui/Eyebrow'
+import { env } from '@/lib/env'
 import { markSeen } from '@/lib/session'
 import { connectWallet, subscribePairing, subscribeWallet, type WalletState } from '@/lib/wallet'
 import { FAUCET_URL, RAIL, nextStep, type Step } from './steps'
@@ -101,11 +102,17 @@ export function OnboardFlow() {
               <p className="text-[15px] leading-6 text-muted">
                 Connect HashPack so your entries are signed by your own account.
               </p>
-              <div>
-                <Button loading={wallet.status === 'connecting'} onClick={connect}>
-                  {wallet.status === 'connecting' ? 'Connecting' : 'Connect HashPack'}
-                </Button>
-              </div>
+              {env.walletConnectProjectId ? (
+                <div>
+                  <Button loading={wallet.status === 'connecting'} onClick={connect}>
+                    {wallet.status === 'connecting' ? 'Connecting' : 'Connect HashPack'}
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-sm leading-6 text-muted">
+                  Wallet connect is not set up on this deployment, so there is nothing to connect yet. Skip this step to look around.
+                </p>
+              )}
               {pairing && (
                 <div className="flex flex-col gap-2">
                   <p className="text-sm text-muted">

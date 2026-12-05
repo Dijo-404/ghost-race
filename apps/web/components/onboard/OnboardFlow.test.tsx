@@ -18,6 +18,9 @@ const wallet = vi.hoisted(() => ({
   connectWallet: vi.fn(),
 }))
 
+const env = vi.hoisted(() => ({ walletConnectProjectId: 'test-project' }))
+vi.mock('@/lib/env', () => ({ env }))
+
 vi.mock('@/lib/wallet', () => ({
   connectWallet: wallet.connectWallet,
   subscribeWallet: (listener: (s: WalletState) => void) => {
@@ -64,6 +67,7 @@ const emit = async (state: WalletState) => {
 beforeEach(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   wallet.initial = { status: 'disconnected' }
+  env.walletConnectProjectId = 'test-project'
   wallet.connectWallet.mockReset()
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -181,5 +185,15 @@ describe('OnboardFlow', () => {
     expect(headingTitle()).toBe('Make a first pick')
     expect(host.textContent).toContain('You skipped wallet setup')
     expect(byText('Skip setup')).toBeUndefined()
+  })
+
+  it('offers no connect button when wallet connect is not configured, and skip still leads to the dashboard', async () => {
+    env.walletConnectProjectId = ''
+    await render()
+    await click(byText('Continue'))
+    expect(byText('Connect HashPack')).toBeUndefined()
+    expect(host.textContent).toContain('Wallet connect is not set up on this deployment')
+    expect(byText('Skip setup')?.getAttribute('href')).toBe('/app')
+    expect(wallet.connectWallet).not.toHaveBeenCalled()
   })
 })
