@@ -89,6 +89,13 @@ describe('VerifyPanel', () => {
     expect(header().className).toContain('text-win')
   })
 
+  it('shows the verdict as a bordered label and the checks in two columns on desktop', async () => {
+    await render(roundOf(fortuneValid))
+    await settle()
+    expect(header().className).toContain('border-win')
+    expect(host.querySelector('ol')!.className).toContain('md:grid-cols-2')
+  })
+
   it('shows every row at once under prefers-reduced-motion', async () => {
     reduced = true
     await render(roundOf(fortuneValid))
@@ -125,6 +132,7 @@ describe('VerifyPanel', () => {
 
     expect(header().textContent).toBe('Verify failed: Commitment does not match the revealed plan and salt.')
     expect(header().className).toContain('text-fail')
+    expect(header().className).toContain('border-fail')
     expect(host.textContent).toContain('Tampered copy: salt changed')
   })
 

@@ -42,21 +42,22 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
   const settled = shown >= rows.length
   const header = settled ? headerOf(rows) : { tone: 'neutral' as const, text: 'Checking…' }
   const tone = header.tone === 'fail' ? 'text-fail' : header.tone === 'ok' ? 'text-win' : 'text-muted'
+  const edge = header.tone === 'fail' ? 'border-fail' : header.tone === 'ok' ? 'border-win' : 'border-line'
 
   return (
     <>
-      <h2 className={`text-lg font-semibold ${tone}`}>{header.text}</h2>
+      <h2 className={`w-fit rounded-md border px-3 py-1.5 text-base font-semibold ${tone} ${edge}`}>{header.text}</h2>
       {tamper && (
         <p className="rounded-md border border-fail px-3 py-2 text-sm text-fail">
           Tampered copy: salt changed. Only this copy is checked; nothing is sent.
         </p>
       )}
-      <ol className="flex flex-col gap-2">
+      <ol className="grid gap-3 md:grid-cols-2">
         {rows.map((row, i) => {
           const state: RowState = i < shown ? row.state : 'pending'
           const expanded = open === i
           return (
-            <li key={row.rule} className="rounded-md border border-line bg-panel p-3">
+            <li key={row.rule} className={`rounded-xl border border-line bg-panel p-4 ${expanded ? 'md:col-span-2' : ''}`}>
               <div className="flex items-start gap-3">
                 <span aria-hidden className={`mt-1 size-3 shrink-0 rounded-full border-2 ${MARK[state]}`} />
                 <button
@@ -82,7 +83,7 @@ function Checks({ rows, tamper }: { rows: Row[]; tamper: boolean }) {
                 </a>
               )}
               {expanded && state !== 'pending' && (
-                <pre className="ml-6 mt-2 overflow-x-auto rounded bg-ink p-2 text-xs text-muted">
+                <pre className="ml-6 mt-2 max-h-96 overflow-auto rounded-md bg-ink p-3 font-mono text-xs text-muted">
                   {JSON.stringify(row.evidence, null, 2)}
                 </pre>
               )}
@@ -139,7 +140,7 @@ export function VerifyPanel({ id }: { id: string }) {
   if (!run) return <p className="text-sm text-muted">Checking the round.</p>
 
   return (
-    <section className="flex flex-col gap-4">
+    <section className="flex flex-col gap-6">
       <Checks key={run.n} rows={buildRows(round.input, run.check, now)} tamper={tamper} />
       {round.unparsed.length > 0 && (
         <div className="text-sm text-muted">
