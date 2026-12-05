@@ -21,10 +21,9 @@ function bpsLine(seed: number): ChartPoint[] {
   return sample(seed).map((p) => ({ t: p.t, v: Math.round((p.v / 64000 - 1) * 10000) }))
 }
 
-// shortcut: api.types declares upRate as number, contract says nullable, cast until api.types follows the contract
 const bins: GhostStats['calibration'] = [
   { bin: '0.0-0.2', n: 4, upRate: 0.25 },
-  { bin: '0.2-0.4', n: 0, upRate: null as unknown as number },
+  { bin: '0.2-0.4', n: 0, upRate: null },
   { bin: '0.4-0.6', n: 6, upRate: 0.5 },
   { bin: '0.6-0.8', n: 5, upRate: 0.8 },
   { bin: '0.8-1.0', n: 2, upRate: 1 },
@@ -33,7 +32,7 @@ const bins: GhostStats['calibration'] = [
 const wideBins: GhostStats['calibration'] = Array.from({ length: 10 }, (_, i) => {
   const lo = (i / 10).toFixed(2)
   const hi = ((i + 1) / 10).toFixed(2)
-  return { bin: `${lo}-${hi}`, n: i % 3 === 1 ? 0 : i + 2, upRate: i % 3 === 1 ? (null as unknown as number) : (i + 1) / 11 }
+  return { bin: `${lo}-${hi}`, n: i % 3 === 1 ? 0 : i + 2, upRate: i % 3 === 1 ? null : (i + 1) / 11 }
 })
 
 export function PriceChartDemo() {

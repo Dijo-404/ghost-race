@@ -70,6 +70,7 @@ export function PriceChart({ price, player, ghost, unit = 'price', height = 220,
         defs.push({ label: 'Ghost', stroke: cssVar('--color-ghost'), width: 2, spanGaps: true })
       }
     }
+    if (series.length === 0) return
 
     const opts: uPlot.Options = {
       width: el.clientWidth,

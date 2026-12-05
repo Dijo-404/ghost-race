@@ -25,7 +25,7 @@ describe('CalibrationChart server render', () => {
       <CalibrationChart
         bins={[
           { bin: '0.4-0.5', n: 6, upRate: 0.33 },
-          { bin: '0.5-0.6', n: 0, upRate: null as unknown as number },
+          { bin: '0.5-0.6', n: 0, upRate: null },
         ]}
       />,
     )
