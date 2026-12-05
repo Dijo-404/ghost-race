@@ -3,7 +3,7 @@ import { Router, type Request, type RequestHandler } from 'express';
 import { failPendingRefund, markRefundDone, recordPendingRefund, type FortunesRow, type PendingRefundsRow } from '@ghost/store';
 import { getFortune, insertFortune, PaymentReplayedError } from '@ghost/store/fortunes';
 import { ctxOf, type Ctx } from '../ctx.js';
-import { ApiError, type ErrorCode } from '../errors.js';
+import { ApiError } from '../errors.js';
 import { fetchReveal, requestRefund, sealFortune } from '../ghostclient.js';
 import { paywall } from '../paywall.js';
 import { hcsRef } from '../ref.js';
@@ -42,8 +42,7 @@ function parseOrder(req: Request): Order {
   }
   const horizon = body.horizon ?? 'day';
   if (horizon !== 'day' && horizon !== 'speed') {
-    // shortcut: INVALID_HORIZON is missing from ERROR_CODES in errors.ts (not owned here), drop the cast once added
-    throw new ApiError(422, 'INVALID_HORIZON' as ErrorCode, 'The horizon must be day or speed.', 'Send "horizon": "day" or "speed", or leave it out.');
+    throw new ApiError(422, 'INVALID_HORIZON', 'The horizon must be day or speed.', 'Send "horizon": "day" or "speed", or leave it out.');
   }
   return { buyer, horizonSeconds: horizon === 'speed' ? SPEED_SECONDS : DAY_SECONDS };
 }
