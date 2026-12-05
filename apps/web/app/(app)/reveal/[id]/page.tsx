@@ -3,6 +3,7 @@
 import { useParams } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { RevealCard } from '@/components/reveal/RevealCard'
+import { PageHeader } from '@/components/ui/PageHeader'
 import { needsPoll } from '@/components/reveal/verdict'
 import { ApiError, getRound } from '@/lib/api'
 import type { Round } from '@/lib/api.types'
@@ -60,18 +61,18 @@ export default function RevealPage() {
   }, [id, accountId])
 
   return (
-    <>
-      <h1 className="text-2xl font-semibold tracking-tight">Reveal</h1>
+    <div className="space-y-8">
+      <PageHeader eyebrow="Result" title="Reveal" description={round ? `Round ${round.id}` : undefined} />
       {round ? (
         <RevealCard round={round} accountId={accountId} nowMs={nowMs} />
       ) : error ? (
-        <p className="mt-6 text-sm">
+        <p className="text-sm">
           {error.message} {error.hint}
         </p>
       ) : (
-        <p className="mt-6 text-sm text-muted">Loading the round.</p>
+        <p className="text-sm text-muted">Loading the round.</p>
       )}
-      {round && error && <p className="mt-4 text-sm text-muted">{error.message} {error.hint}</p>}
-    </>
+      {round && error && <p className="text-sm text-muted">{error.message} {error.hint}</p>}
+    </div>
   )
 }

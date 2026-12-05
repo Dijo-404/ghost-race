@@ -57,3 +57,16 @@ describe('RevealedCard', () => {
     expect(html).not.toContain(CLAIM)
   })
 })
+
+describe('RevealedCard layout', () => {
+  it('uses a real copy-link button', () => {
+    const html = renderToString(<RevealedCard fortune={fortune(true)} />)
+    expect(html).toContain('<button')
+    expect(html).toContain('Copy link')
+  })
+
+  it('shows a large verdict heading in the win colour when called it', () => {
+    const html = renderToString(<RevealedCard fortune={fortune(true)} />)
+    expect(html).toMatch(/<h1 class="text-display-lg text-win">Called it<\/h1>/)
+  })
+})

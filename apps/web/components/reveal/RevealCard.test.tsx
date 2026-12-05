@@ -102,3 +102,39 @@ describe('RevealCard', () => {
     expect(html).not.toContain('javascript:')
   })
 })
+
+describe('RevealCard result layout', () => {
+  it('shows the ghost plan and salt once revealed', () => {
+    const html = render(round())
+    expect(html).toContain('Ghost plan and salt')
+    expect(html).toContain('DOWN')
+    expect(html).toContain('50 bps')
+  })
+
+  it('hides the plan and salt before the reveal exists', () => {
+    const html = render(round({ reveal: null, result: null, swap: null }))
+    expect(html).not.toContain('Ghost plan and salt')
+  })
+
+  it('labels a scored move Verified and a skipped swap Swap skipped', () => {
+    const html = render(round())
+    expect(html).toContain('Verified')
+    expect(html).toContain('Swap skipped')
+  })
+
+  it('labels the move Not measured while no scored result exists', () => {
+    const html = render(round({ result: null }))
+    expect(html).toContain('Not measured')
+    expect(html).not.toContain('Verified')
+  })
+
+  it('links Verify and Replay the round', () => {
+    const html = render(round())
+    expect(html).toContain('href="/verify/r-2026-12-05T10:05Z"')
+    expect(html).toContain('href="/replay/r-2026-12-05T10:05Z"')
+  })
+
+  it('shows the signed move in bps', () => {
+    expect(render(round())).toContain('-12 bps')
+  })
+})

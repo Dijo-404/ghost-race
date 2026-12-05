@@ -1,4 +1,5 @@
 import type { HcsRef } from '../../lib/api.types'
+import { Card } from '@/components/ui/Card'
 import { CopyLink } from './CopyLink'
 import { Countdown } from './Countdown'
 import { safeUrl } from './copy'
@@ -12,25 +13,23 @@ export function SealedCard({ deadline, commit }: Props) {
   const commitUrl = safeUrl(commit.url)
 
   return (
-    <section className="space-y-6">
-      <h1 className="text-2xl font-semibold tracking-tight">Fortune</h1>
-      <p className="text-lg">Sealed. The claim stays hidden until the deadline.</p>
-      <dl className="text-sm">
-        <dt className="text-muted">Time to deadline</dt>
-        <dd className="text-2xl tabular-nums">
-          <Countdown deadline={deadline} />
-        </dd>
-      </dl>
-      <ul className="space-y-3 text-sm">
+    <section className="flex flex-1 items-center justify-center px-6 py-16 md:px-8 md:py-24">
+      <Card variant="panel" className="flex w-full max-w-2xl flex-col gap-8 p-8 md:p-12">
+        <p className="eyebrow">Ghost&apos;s Fortune</p>
+        <h1 className="text-display-lg text-paper">Sealed. The claim stays hidden until the deadline.</h1>
+        <dl className="flex flex-col gap-2">
+          <dt className="eyebrow">Time to deadline</dt>
+          <dd className="tnum text-display-md text-paper">
+            <Countdown deadline={deadline} />
+          </dd>
+        </dl>
         {commitUrl && (
-          <li>
-            <a className="underline" href={commitUrl} target="_blank" rel="noreferrer">
-              Commit on HCS
-            </a>
-          </li>
+          <a className="text-sm text-ghost underline" href={commitUrl} target="_blank" rel="noreferrer">
+            Commit on HCS
+          </a>
         )}
-      </ul>
-      <CopyLink />
+        <CopyLink />
+      </Card>
     </section>
   )
 }

@@ -15,3 +15,11 @@ describe('SealedCard', () => {
     expect(html).not.toContain('Called it')
   })
 })
+
+describe('SealedCard layout', () => {
+  it('shows the copy-link button under the commit link', () => {
+    const html = renderToString(<SealedCard deadline="2026-12-06T10:07:31Z" commit={COMMIT} />)
+    expect(html).toContain('Copy link')
+    expect(html.indexOf('Commit on HCS')).toBeLessThan(html.indexOf('Copy link'))
+  })
+})

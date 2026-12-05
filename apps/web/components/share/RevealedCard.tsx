@@ -1,4 +1,5 @@
 import type { Fortune } from '../../lib/api.types'
+import { Card } from '@/components/ui/Card'
 import { CopyLink } from './CopyLink'
 import { safeUrl, scored } from './copy'
 
@@ -11,33 +12,33 @@ export function RevealedCard({ fortune }: Props) {
   const revealUrl = reveal ? safeUrl(reveal.ref.url) : null
 
   return (
-    <section className="space-y-6">
-      <h1 className="text-2xl font-semibold tracking-tight">Fortune</h1>
-      {outcome && scored(fortune) ? (
-        <p className="text-3xl font-semibold text-paper">
-          {outcome.hit ? 'Called it' : 'Wrong'}
-        </p>
-      ) : state === 'void' ? (
-        <p className="text-lg">No reveal in time. The ghost loses this one.</p>
-      ) : (
-        <p className="text-lg">Revealed, no result yet.</p>
-      )}
-      {reveal && (
-        <div className="space-y-2 text-sm">
-          <p className="text-lg">{reveal.plan.text}</p>
-          {outcome && scored(fortune) && outcome.price && (
-            <p className="text-muted">
-              Close {outcome.price} against a threshold of {reveal.plan.threshold}.
-            </p>
-          )}
-        </div>
-      )}
-      {revealUrl && (
-        <a className="block text-sm underline" href={revealUrl} target="_blank" rel="noreferrer">
-          Reveal on HCS
-        </a>
-      )}
-      <CopyLink />
+    <section className="flex flex-1 items-center justify-center px-6 py-16 md:px-8 md:py-24">
+      <Card variant="panel" className="flex w-full max-w-2xl flex-col gap-8 p-8 md:p-12">
+        <p className="eyebrow">Ghost&apos;s Fortune</p>
+        {outcome && scored(fortune) ? (
+          <h1 className={`text-display-lg ${outcome.hit ? 'text-win' : 'text-fail'}`}>{outcome.hit ? 'Called it' : 'Wrong'}</h1>
+        ) : state === 'void' ? (
+          <h1 className="text-display-md text-paper">No reveal in time. The ghost loses this one.</h1>
+        ) : (
+          <h1 className="text-display-md text-paper">Revealed, no result yet.</h1>
+        )}
+        {reveal && (
+          <div className="flex flex-col gap-3">
+            <p className="text-lg leading-7 text-soft">{reveal.plan.text}</p>
+            {outcome && scored(fortune) && outcome.price && (
+              <p className="font-mono text-sm text-muted">
+                Close {outcome.price} against a threshold of {reveal.plan.threshold}.
+              </p>
+            )}
+          </div>
+        )}
+        {revealUrl && (
+          <a className="text-sm text-ghost underline" href={revealUrl} target="_blank" rel="noreferrer">
+            Reveal on HCS
+          </a>
+        )}
+        <CopyLink />
+      </Card>
     </section>
   )
 }

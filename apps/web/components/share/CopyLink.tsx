@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { Button } from '@/components/ui/Button'
 import { copyText } from './copy'
 
 const LABEL = { idle: 'Copy link', copied: 'Link copied', failed: 'Copy failed' }
@@ -18,12 +19,8 @@ export function CopyLink() {
   }
 
   return (
-    <button
-      type="button"
-      onClick={copy}
-      className="w-full rounded-md border border-line bg-panel px-4 py-3 text-sm"
-    >
+    <Button variant="secondary" size="lg" className="w-full" onClick={copy}>
       {LABEL[state]}
-    </button>
+    </Button>
   )
 }
