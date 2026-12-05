@@ -91,17 +91,25 @@ async function call(
       reject(unavailable());
     }, timeoutMs);
   });
-  const run = async (): Promise<{ status: number; ok: boolean; json: unknown }> => {
+  const run = async (): Promise<{ status: number; ok: boolean; json: unknown; detail: string }> => {
     const res = await fetchFn(url, {
       ...init,
       headers: init.method === 'POST' ? { 'content-type': 'application/json' } : undefined,
       signal: controller.signal,
     });
-    return { status: res.status, ok: res.ok, json: res.ok ? await res.json() : undefined };
+    return {
+      status: res.status,
+      ok: res.ok,
+      json: res.ok ? await res.json() : undefined,
+      detail: res.ok ? '' : (await res.text().catch(() => '')).slice(0, 400),
+    };
   };
   try {
     const res = await Promise.race([run(), timedOut]);
-    if (res.status >= 400 && res.status < 500) throw notSettled();
+    if (res.status >= 400 && res.status < 500) {
+      console.warn(`facilitator ${url.pathname} answered ${res.status}: ${res.detail}`);
+      throw notSettled();
+    }
     if (!res.ok) throw unavailable();
     return res.json;
   } catch (err) {
@@ -149,6 +157,9 @@ export async function settle(
     decoded.network !== requirements.network ||
     decoded.feePayer !== requirements.extra.feePayer
   ) {
+    console.warn(
+      `payment refused before settle: payee ${decoded.payee} amount ${decoded.amountTinybar} network ${decoded.network} feePayer ${decoded.feePayer}, wanted ${requirements.payTo} ${requirements.amount} ${requirements.network} ${requirements.extra.feePayer}`,
+    );
     throw notSettled();
   }
 
@@ -161,7 +172,10 @@ export async function settle(
     },
     timeoutMs,
   )) as { success?: unknown; transaction?: unknown; transactionId?: unknown; network?: unknown };
-  if (body?.success !== true) throw notSettled();
+  if (body?.success !== true) {
+    console.warn(`facilitator /settle returned success false: ${JSON.stringify(body).slice(0, 400)}`);
+    throw notSettled();
+  }
   // The facilitator has taken the money from here on, so no branch may answer with a retry hint.
   const txId = body.transaction ?? body.transactionId;
   if (typeof txId !== 'string' || !TX_ID.test(txId) || (body.network !== undefined && body.network !== requirements.network)) {
