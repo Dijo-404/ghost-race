@@ -17,6 +17,7 @@ from hiero_sdk_python import (
     TopicMessageSubmitTransaction,
     TransactionRecordQuery,
 )
+from hiero_sdk_python.exceptions import MaxAttemptsError, PrecheckError, ReceiptStatusError
 
 from ghost.config import Settings, get_settings
 
@@ -75,7 +76,10 @@ class HederaPublisher:
             .set_topic_id(TopicId.from_string(topic_id))
             .set_message(data)
         )
-        receipt = tx.execute(client)
+        try:
+            receipt = tx.execute(client, validate_status=True)
+        except (PrecheckError, ReceiptStatusError, MaxAttemptsError) as exc:
+            raise HcsError("publish_failed") from exc
         record = TransactionRecordQuery().set_transaction_id(tx.transaction_id).execute(client)
         stamp = record.consensus_timestamp
         return Published(

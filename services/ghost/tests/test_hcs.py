@@ -252,3 +252,29 @@ def test_smoke_publish_and_read_back() -> None:
             return
         assert time.monotonic() < deadline, "message not visible on mirror node within 60s"
         time.sleep(3)
+
+
+def test_failed_receipt_raises_instead_of_sequence_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hiero_sdk_python.exceptions import ReceiptStatusError
+    from hiero_sdk_python.response_code import ResponseCode
+
+    seen: dict = {}
+
+    class FailingSubmit:
+        def set_topic_id(self, _topic):
+            return self
+
+        def set_message(self, _data):
+            return self
+
+        def execute(self, _client, validate_status=False):
+            seen["validate_status"] = validate_status
+            raise ReceiptStatusError(ResponseCode.INVALID_TOPIC_ID, None, None)
+
+    monkeypatch.setattr(hcs, "TopicMessageSubmitTransaction", FailingSubmit)
+    key = PrivateKey.generate_ecdsa().to_string_ecdsa_raw()
+    pub = HederaPublisher("testnet", "0.0.1234", key)
+    monkeypatch.setattr(pub, "_operator_client", lambda: object())
+    with pytest.raises(HcsError, match="publish_failed"):
+        pub._submit(TOPIC, b"{}")
+    assert seen["validate_status"] is True
