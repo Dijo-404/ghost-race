@@ -75,14 +75,15 @@ export async function resolvePlayer(deps: PlayerDeps): Promise<string | null> {
 
 const pickKey = (owner: string | null, roundId: string): string => JSON.stringify([owner, roundId])
 
-const isLocked = (p: PickView): boolean => p.paid === true || p.status === 'sent'
+const isLocked = (p: PickView): boolean => p.paid === true || p.locked === true || p.status === 'sent'
 
 // A pick made before its account was known is filed under no owner until the player resolves, then moves to that owner.
-// A lock is only replaced by another lock, so an unpaid attempt can never erase a paid or sent pick.
-export function recordPick(book: PickBook, roundId: string, owner: string | null, view: PickView): PickBook {
+// A lock is only replaced by another lock, except that a payment known not to have been taken releases its sending lock.
+export function recordPick(book: PickBook, roundId: string, owner: string | null, { release, ...view }: PickView): PickBook {
   const key = pickKey(owner, roundId)
   const prev = book[key]
-  if (prev && isLocked(prev) && !isLocked(view)) return book
+  const released = release === true && prev?.status === 'sending'
+  if (prev && isLocked(prev) && !isLocked(view) && !released) return book
   const next: PickBook = { ...book, [key]: { ...view, roundId, owner } }
   if (owner) delete next[pickKey(null, roundId)]
   return next
@@ -99,9 +100,11 @@ export function pickView(book: PickBook, round: CurrentRound | null, owner: stri
 }
 
 // With no account, a lock on this round may belong to the account still restoring, so no pick is offered until one connects.
-export function pickShown(book: PickBook, round: CurrentRound | null, owner: string | null): PickView {
+// Once the wallet is not restoring (signed out, or past the restore window) the lock is held without a connect prompt to wait on.
+export function pickShown(book: PickBook, round: CurrentRound | null, owner: string | null, restoring: boolean): PickView {
   if (round?.state === 'entry' && owner === null && Object.values(book).some((p) => p.roundId === round.id && isLocked(p))) {
-    return { status: 'sending', message: 'Checking your wallet.' }
+    if (restoring) return { status: 'sending', message: 'Checking your wallet.' }
+    return { status: 'failed', message: 'Connect your wallet to continue.', needsWallet: true, locked: true }
   }
   return pickView(book, round, owner)
 }
@@ -156,7 +159,7 @@ export type PickDeps = {
 }
 
 const BUSY_VIEW: PickView = { status: 'failed', message: 'A payment is already in progress. Wait for it to finish.' }
-const ALREADY_PICKED_VIEW: PickView = { status: 'failed', message: 'You already picked this round. Nothing was charged.', paid: true }
+const ALREADY_PICKED_VIEW: PickView = { status: 'failed', message: 'You already picked this round. Nothing was charged.', locked: true }
 
 // The account's existing paid or sent pick for this round, if any.
 function lockFor(book: PickBook, roundId: string, owner: string): PickView | null {
@@ -165,7 +168,8 @@ function lockFor(book: PickBook, roundId: string, owner: string): PickView | nul
 }
 
 // The owner is null until the player resolves; every later report carries that owner.
-export type PickReport = (owner: string | null, view: PickView) => void
+// transient: a notice for the tapping account only, never stored in the book.
+export type PickReport = (owner: string | null, view: PickView, transient?: boolean) => void
 
 const STEP_MESSAGE: Partial<Record<PayStep, string>> = {
   connecting: 'Connecting your wallet.',
@@ -181,7 +185,7 @@ export function createPicker(deps: PickDeps) {
   return async function choose(round: CurrentRound, choice: Choice, report: PickReport): Promise<void> {
     if (round.state !== 'entry') return
     if (busy) {
-      report(signedIn(), BUSY_VIEW)
+      report(signedIn(), BUSY_VIEW, true)
       return
     }
     busy = true
@@ -213,15 +217,17 @@ export function createPicker(deps: PickDeps) {
         if (s.step === 'failed') {
           if (s.notTaken) paid = false
           failed = true
-          report(player, { status: 'failed', message: s.message ?? 'Could not send your pick.', paid })
+          report(player, { status: 'failed', message: s.message ?? 'Could not send your pick.', paid, ...(s.notTaken && { release: true }) })
         } else if (STEP_MESSAGE[s.step]) {
           report(player, { status: 'sending', message: STEP_MESSAGE[s.step], ...(paid && { paid }) })
         }
       })
       report(player, { status: 'sent' })
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'ALREADY_PICKED') report(owner, ALREADY_PICKED_VIEW)
-      else if (!failed) report(owner, { status: 'failed', message: 'Could not send your pick.', hint: 'Try again.', paid })
+      // A settled payment already reported its own failure with paid, so only a refusal before payment gets the calm view.
+      if (err instanceof ApiError && err.code === 'ALREADY_PICKED') {
+        if (!paid) report(owner, ALREADY_PICKED_VIEW)
+      } else if (!failed) report(owner, { status: 'failed', message: 'Could not send your pick.', hint: 'Try again.', paid })
     } finally {
       busy = false
     }

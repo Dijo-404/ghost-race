@@ -485,10 +485,43 @@ describe('pick locks', () => {
 
   it('holds the round with no account while a lock exists for it, and only in entry', () => {
     const book = recordPick({}, ROUND_ID, '0.0.1', { status: 'sent' })
-    expect(pickShown(book, round(), null)).toEqual({ status: 'sending', message: 'Checking your wallet.' })
-    expect(pickShown(book, round({ state: 'racing' }), null)).toEqual({ status: 'idle' })
-    expect(pickShown(book, round(), '0.0.2')).toEqual({ status: 'idle' })
-    expect(pickShown({}, round(), null)).toEqual({ status: 'idle' })
+    expect(pickShown(book, round(), null, true)).toEqual({ status: 'sending', message: 'Checking your wallet.' })
+    expect(pickShown(book, round({ state: 'racing' }), null, true)).toEqual({ status: 'idle' })
+    expect(pickShown(book, round(), '0.0.2', true)).toEqual({ status: 'idle' })
+    expect(pickShown({}, round(), null, true)).toEqual({ status: 'idle' })
+  })
+
+  it('asks for a wallet instead of checking one once restoring is over, and keeps UP held', () => {
+    const book = recordPick({}, ROUND_ID, '0.0.1', { status: 'sent' })
+    expect(pickShown(book, round(), null, false)).toEqual({
+      status: 'failed',
+      message: 'Connect your wallet to continue.',
+      needsWallet: true,
+      locked: true,
+    })
+    expect(pickShown({}, round(), null, false)).toEqual({ status: 'idle' })
+  })
+
+  it('releases a sending lock when the payment was not taken', () => {
+    let book = recordPick({}, ROUND_ID, '0.0.1', { status: 'sending', paid: true, message: 'Settling your payment.' })
+    book = recordPick(book, ROUND_ID, '0.0.1', { status: 'failed', paid: false, message: "Payment didn't settle.", release: true })
+    expect(pickView(book, round(), '0.0.1')).toMatchObject({ status: 'failed', paid: false, message: "Payment didn't settle." })
+    expect(pickView(book, round(), '0.0.1')).not.toHaveProperty('release')
+  })
+
+  it('does not release a paid or sent lock on a plain unpaid failure', () => {
+    let book = recordPick({}, ROUND_ID, '0.0.1', { status: 'sending', paid: true })
+    book = recordPick(book, ROUND_ID, '0.0.1', { status: 'failed', paid: false, message: 'Could not send your pick.' })
+    expect(pickView(book, round(), '0.0.1')).toMatchObject({ status: 'sending', paid: true })
+    book = recordPick({}, ROUND_ID, '0.0.1', { status: 'sent' })
+    book = recordPick(book, ROUND_ID, '0.0.1', { status: 'failed', paid: false, release: true })
+    expect(pickView(book, round(), '0.0.1')).toMatchObject({ status: 'sent' })
+  })
+
+  it('keeps an already-picked lock when a plain failure follows', () => {
+    let book = recordPick({}, ROUND_ID, '0.0.1', { status: 'failed', locked: true, message: 'You already picked this round.' })
+    book = recordPick(book, ROUND_ID, '0.0.1', { status: 'failed', message: 'Could not send your pick.' })
+    expect(pickView(book, round(), '0.0.1')).toMatchObject({ status: 'failed', locked: true })
   })
 
   it('does not pay again when the account already has a paid or sent pick for the round', async () => {
@@ -529,14 +562,45 @@ describe('pick locks', () => {
     await first
   })
 
-  it('shows the already-picked lock for an API 409 ALREADY_PICKED, without paying again', async () => {
+  it('shows the calm already-picked lock for a refusal before payment, without paying again', async () => {
     const payEntry = vi.fn(async (): Promise<PickResponse> => {
       throw apiError(409, 'ALREADY_PICKED', 'You already picked this round.', 'Wait for the next round.')
     })
     const choose = createPicker({ payEntry, player: async () => '0.0.1' })
     const { seen, report } = recorder()
     await choose(round(), 'UP', report)
-    expect(seen.at(-1)).toEqual({ status: 'failed', message: 'You already picked this round. Nothing was charged.', paid: true })
+    expect(seen.at(-1)).toEqual({ status: 'failed', message: 'You already picked this round. Nothing was charged.', locked: true })
+  })
+
+  it('keeps the paid message for an ALREADY_PICKED after the payment settled', async () => {
+    const hint = 'The payment settled, so a refund is requested. Do not retry.'
+    const payEntry = vi.fn(async (_id: string, _body: unknown, onState: (s: PayState) => void): Promise<PickResponse> => {
+      onState({ step: 'settling', message: null })
+      onState({ step: 'failed', message: `You already picked this round. ${hint}` })
+      throw apiError(409, 'ALREADY_PICKED', 'You already picked this round.', hint)
+    })
+    const choose = createPicker({ payEntry, player: async () => '0.0.1' })
+    const { seen, report } = recorder()
+    await choose(round(), 'UP', report)
+    expect(seen.at(-1)).toEqual({ status: 'failed', message: `You already picked this round. ${hint}`, paid: true })
+    expect(seen.some((p) => p.message?.includes('Nothing was charged'))).toBe(false)
+  })
+
+  it('reports a busy refusal as transient so it is never stored', async () => {
+    let finish: () => void = () => {}
+    const payEntry = vi.fn(
+      () =>
+        new Promise<PickResponse>((resolve) => {
+          finish = () => resolve({ pick: { id: 'p', player: '0.0.1', choice: 'UP', paymentTx: 'tx' } })
+        }),
+    )
+    const choose = createPicker({ payEntry, player: async () => '0.0.1', owner: () => '0.0.2' })
+    const first = choose(round(), 'UP', () => {})
+    const transient: boolean[] = []
+    await choose(round(), 'DOWN', (_o, _v, t) => transient.push(t === true))
+    expect(transient).toEqual([true])
+    finish()
+    await first
   })
 
   it('keeps the generic failure for an error that is not ALREADY_PICKED', async () => {

@@ -460,3 +460,85 @@ describe('dashboard with a wallet connected', () => {
     expect(host.textContent).toContain('Pick received, settling.')
   })
 })
+
+describe('pick view after a payment', () => {
+  const NOT_SETTLED = "Payment didn't settle, your entry wasn't taken. Try again."
+
+  it('unlocks the round after a retry is answered not settled, and a reload does not claim it was sent', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    vi.mocked(payEntry).mockImplementation(async (_r, _b, onState) => {
+      onState?.({ step: 'signing', message: null })
+      onState?.({ step: 'settling', message: null })
+      onState?.({ step: 'failed', message: NOT_SETTLED, notTaken: true })
+      throw new ApiError({ status: 402, code: 'PAYMENT_NOT_SETTLED', message: 'x', hint: 'y', body: null })
+    })
+    await clickUp()
+    expect(host.textContent).toContain(NOT_SETTLED)
+    expect(button('UP').disabled).toBe(false)
+    reload()
+    wallet.session = { accountId: A }
+    await mount()
+    expect(host.textContent).not.toContain('Do not pay again')
+    expect(host.textContent).not.toContain('Settling your payment.')
+    expect(button('UP').disabled).toBe(false)
+  })
+
+  it('keeps the paid message for an ALREADY_PICKED after the payment settled, and holds the round', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    const hint = 'The payment settled, so a refund is requested. Do not retry: an operator refunds it.'
+    vi.mocked(payEntry).mockImplementation(async (_r, _b, onState) => {
+      onState?.({ step: 'settling', message: null })
+      onState?.({ step: 'failed', message: `You already picked this round. ${hint}` })
+      throw new ApiError({ status: 409, code: 'ALREADY_PICKED', message: 'You already picked this round.', hint, body: null })
+    })
+    await clickUp()
+    expect(host.textContent).toContain(hint)
+    expect(host.textContent).not.toContain('Nothing was charged')
+    expect(button('UP').disabled).toBe(true)
+    expect(button('DOWN').disabled).toBe(true)
+  })
+
+  it('asks for a wallet, not a check, after sign-out with a lock held', async () => {
+    flags.walletConnectProjectId = 'wc-test'
+    await mount()
+    setSession(A)
+    await settle()
+    paidSent()
+    await clickUp()
+    setSession(null)
+    await settle()
+    expect(host.textContent).toContain('Connect your wallet to continue.')
+    expect(host.textContent).not.toContain('Checking your wallet.')
+    expect(host.querySelector('a[href="/onboarding"]')).not.toBeNull()
+    expect(button('UP').disabled).toBe(true)
+  })
+
+  it('shows the busy notice to the tapping account only, and never over the paying account view', async () => {
+    await mount()
+    setSession(A)
+    await settle()
+    let finish: () => void = () => {}
+    vi.mocked(payEntry).mockImplementationOnce(
+      (_r, _b, onState) =>
+        new Promise<PickResponse>((resolve) => {
+          onState?.({ step: 'signing', message: null })
+          finish = () => resolve({} as PickResponse)
+        }),
+    )
+    await clickUp()
+    setSession('0.0.222')
+    await settle()
+    await clickUp()
+    expect(host.textContent).toContain('A payment is already in progress')
+    setSession(A)
+    await settle()
+    expect(host.textContent).toContain('Confirm the payment in HashPack.')
+    expect(host.textContent).not.toContain('A payment is already in progress')
+    await act(async () => finish())
+    await settle()
+  })
+})

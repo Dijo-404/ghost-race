@@ -10,12 +10,15 @@ import { countdownParts, hbarFromTinybar, sealedAgo } from './format'
 import { priceSeries, type Samples } from './state'
 import { swipeChoice } from './swipe'
 
-// paid: HBAR left the wallet, so this round takes no further picks.
+// paid: HBAR left the wallet. locked: the account already holds this round, so it takes no further picks.
+// release: the payment was not taken, so a sending lock may be let go.
 export type PickView = {
   status: 'idle' | 'sending' | 'sent' | 'failed'
   message?: string
   hint?: string
   paid?: boolean
+  locked?: boolean
+  release?: boolean
   needsWallet?: boolean
 }
 
@@ -55,7 +58,7 @@ export function RaceHome({ round, samples, nowMs, error, pick, onPick, onSit }: 
   const start = useRef<{ x: number; y: number } | null>(null)
   // A drag that ends on a target makes the browser also fire click there, so the swipe must not act twice.
   const swiped = useRef(false)
-  const open = round?.state === 'entry' && !pick.paid && pick.status !== 'sending' && pick.status !== 'sent'
+  const open = round?.state === 'entry' && !pick.paid && !pick.locked && pick.status !== 'sending' && pick.status !== 'sent'
   const quotePrice = round?.openQuote?.price
   // Depends on the round and samples only, not the clock, so the chart does not redraw every tick.
   const price = useMemo(() => priceSeries(samples, round?.openQuote ?? null), [samples, round?.openQuote])

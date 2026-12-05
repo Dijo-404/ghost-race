@@ -10,6 +10,7 @@ import { payEntry } from '@/lib/pay'
 import { connectWallet, getWalletSession, subscribeWallet } from '@/lib/wallet'
 import { Dashboard } from '@/components/dashboard/Dashboard'
 import { getBook, NO_PICKS, recordReport, subscribeBook } from '@/components/race/book'
+import type { PickView } from '@/components/race/RaceHome'
 import {
   createPicker,
   currentOwner,
@@ -24,6 +25,8 @@ import { PageHeader } from '@/components/ui/PageHeader'
 const POLL_MS = 5000
 const PANEL_MS = 30000
 const TICK_MS = 1000
+const RESTORE_MS = 3000
+const BUSY_MS = 5000
 
 function walletDeps() {
   return {
@@ -53,7 +56,26 @@ export default function AppPage() {
   const [error, setError] = useState<Notice | null>(null)
   const [nowMs, setNowMs] = useState<number | null>(null)
   const [panels, setPanels] = useState<Panels | null>(null)
+  const [restoring, setRestoring] = useState(true)
+  const [busy, setBusy] = useState<{ owner: string | null; view: PickView } | null>(null)
   const offset = useRef(0)
+  const hadAccount = useRef(false)
+
+  useEffect(() => {
+    const timer = setTimeout(() => setRestoring(false), RESTORE_MS)
+    return () => clearTimeout(timer)
+  }, [])
+
+  useEffect(() => {
+    if (account) hadAccount.current = true
+    else if (hadAccount.current) setRestoring(false)
+  }, [account])
+
+  useEffect(() => {
+    if (!busy) return
+    const timer = setTimeout(() => setBusy(null), BUSY_MS)
+    return () => clearTimeout(timer)
+  }, [busy])
 
   useEffect(() => {
     let alive = true
@@ -89,8 +111,17 @@ export default function AppPage() {
 
   function onPick(current: CurrentRound, choice: Choice) {
     // Each report carries the owner fixed when the player resolved, so a result lands under the account that paid.
-    void choose(current, choice, (picked, view) => recordReport(current.id, picked, view))
+    void choose(current, choice, (picked, view, transient) => {
+      if (transient) {
+        setBusy({ owner: picked, view })
+        return
+      }
+      setBusy(null)
+      recordReport(current.id, picked, view)
+    })
   }
+
+  const notice = busy && busy.owner === owner ? busy.view : null
 
   return (
     <div className="space-y-8">
@@ -100,7 +131,7 @@ export default function AppPage() {
         samples={samples}
         nowMs={nowMs}
         error={error}
-        pick={pickShown(picks, round, owner)}
+        pick={notice ?? pickShown(picks, round, owner, restoring)}
         onPick={(choice) => round && onPick(round, choice)}
         onSit={() => router.push('/live')}
         account={account}
