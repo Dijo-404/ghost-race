@@ -71,3 +71,19 @@ describe('FortuneCard', () => {
     expect(html).toContain('The ghost loses this one.')
   })
 })
+
+describe('FortuneCard stages', () => {
+  it('shows the wrong line after a miss', () => {
+    const html = renderToString(
+      <FortuneCard fortune={fortune({ state: 'revealed', reveal: REVEAL, outcome: { ...OUTCOME, hit: false } })} stage="wrong" nowMs={null} />,
+    )
+    expect(html).toContain('Cracking open')
+    expect(html).not.toContain('>Wrong<')
+    expect(html).toContain(CLAIM)
+  })
+
+  it('keeps the commit and verify links on the right-hand column', () => {
+    const html = renderToString(<FortuneCard fortune={fortune({})} stage="sealed" nowMs={null} />)
+    expect(html.indexOf('Verify this fortune')).toBeGreaterThan(html.indexOf('Time to deadline'))
+  })
+})

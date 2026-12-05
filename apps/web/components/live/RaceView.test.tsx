@@ -89,3 +89,30 @@ describe('RaceView reveal leak', () => {
     expect(html).not.toContain('plan')
   })
 })
+
+describe('RaceView desktop layout', () => {
+  it('shows the sample size beside the current move', () => {
+    const html = renderToString(<RaceView view={view('racing', '1012.5')} nowMs={null} error={null} />)
+    expect(html).toContain('n = 1')
+  })
+
+  it('shows n = 0 and no move when the window is empty', () => {
+    const empty = { ...view('racing', '1001'), move: [], price: [] }
+    const html = renderToString(<RaceView view={empty} nowMs={null} error={null} />)
+    expect(html).toContain('n = 0')
+    expect(html).toContain('No prices yet')
+  })
+
+  it('names the pick and keeps the ghost hidden', () => {
+    const html = renderToString(<RaceView view={view('racing', '1012.5', 'DOWN')} nowMs={null} error={null} />)
+    expect(html).toContain('Your pick: DOWN')
+    expect(html).toContain('Ghost hidden')
+    expect(html).not.toContain('Ghost:')
+  })
+
+  it('tells the player the race is live without showing the ghost line', () => {
+    const html = renderToString(<RaceView view={view('racing', '1001')} nowMs={null} error={null} />)
+    expect(html).toContain('The race is live.')
+    expect(html).not.toContain('Waiting for the reveal')
+  })
+})

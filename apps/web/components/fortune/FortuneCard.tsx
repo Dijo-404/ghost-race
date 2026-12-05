@@ -1,6 +1,9 @@
 import Link from 'next/link'
 import { useEffect, useState } from 'react'
 import type { Fortune } from '../../lib/api.types'
+import { Card } from '@/components/ui/Card'
+import { PageHeader } from '@/components/ui/PageHeader'
+import { Stat } from '@/components/ui/Stat'
 import type { CookieStage } from './stage'
 
 type Props = {
@@ -49,43 +52,44 @@ export function FortuneCard({ fortune, stage, nowMs }: Props) {
   }, [resolved])
 
   return (
-    <section className="space-y-6">
+    <section className="space-y-8">
       <style>{CRACK_KEYFRAMES}</style>
-      <h1 className="text-2xl font-semibold tracking-tight">Fortune cookie</h1>
-      <div
-        data-stage={stage}
-        className={`flex h-40 items-center justify-center rounded-lg border border-line bg-panel text-center motion-safe:transition-transform motion-safe:duration-700 ${cracking ? 'motion-safe:scale-105' : ''} ${resolved ? 'motion-safe:animate-[ghost-crack_600ms_ease-out]' : ''}`}
-      >
-        <p className="px-6 text-lg">{resolved && !opened ? HEADLINE.cracking : HEADLINE[stage]}</p>
-      </div>
-      {stage === 'sealed' && (
-        <dl className="text-sm">
-          <dt className="text-muted">Time to deadline</dt>
-          <dd className="text-2xl tabular-nums">{nowMs === null ? '--:--' : clock(Date.parse(fortune.deadline) - nowMs)}</dd>
-        </dl>
-      )}
-      {shown && outcome && (
-        <div className="space-y-2 text-sm">
-          <p className="text-lg">{shown.plan.text}</p>
-          <p className="text-muted">
-            Close {outcome.price} against a threshold of {shown.plan.threshold}.
-          </p>
+      <PageHeader eyebrow="Fortune" title="Fortune cookie" />
+      <div className="grid gap-8 lg:grid-cols-12">
+        <div
+          data-stage={stage}
+          className={`flex min-h-64 items-center justify-center rounded-2xl border border-edge bg-surface-1 p-8 text-center lg:col-span-7 lg:min-h-96 motion-safe:transition-transform motion-safe:duration-700 ${cracking ? 'motion-safe:scale-105' : ''} ${resolved ? 'motion-safe:animate-[ghost-crack_600ms_ease-out]' : ''}`}
+        >
+          <p className="max-w-md text-display-md text-paper">{resolved && !opened ? HEADLINE.cracking : HEADLINE[stage]}</p>
         </div>
-      )}
-      <ul className="space-y-2 text-sm">
-        {commitUrl && (
-          <li>
-            <a className="underline" href={commitUrl} target="_blank" rel="noreferrer">
-              Commit on HCS
-            </a>
-          </li>
-        )}
-        <li>
-          <Link className="underline" href={`/verify/${fortune.id}`}>
-            Verify this fortune
-          </Link>
-        </li>
-      </ul>
+        <div className="flex flex-col gap-6 lg:col-span-5">
+          {stage === 'sealed' && (
+            <Stat label="Time to deadline" value={nowMs === null ? '--:--' : clock(Date.parse(fortune.deadline) - nowMs)} />
+          )}
+          {shown && outcome && (
+            <Card variant="panel" className="space-y-3 text-sm">
+              <p className="text-lg text-paper">{shown.plan.text}</p>
+              <p className="text-muted">
+                Close {outcome.price} against a threshold of {shown.plan.threshold}.
+              </p>
+            </Card>
+          )}
+          <ul className="flex flex-col gap-3 text-sm">
+            {commitUrl && (
+              <li>
+                <a className="text-ghost underline" href={commitUrl} target="_blank" rel="noreferrer">
+                  Commit on HCS
+                </a>
+              </li>
+            )}
+            <li>
+              <Link className="text-ghost underline" href={`/verify/${fortune.id}`}>
+                Verify this fortune
+              </Link>
+            </li>
+          </ul>
+        </div>
+      </div>
     </section>
   )
 }
