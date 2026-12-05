@@ -87,7 +87,7 @@ describe('landing page with live data', () => {
     expect(text()).toContain('0.234')
     expect(text()).toContain('Operational')
     expect(text()).not.toContain('Live data unavailable')
-    expect(host.querySelectorAll('tbody tr')).toHaveLength(data.proof?.length ?? 0)
+    expect(host.querySelectorAll('section#proof li')).toHaveLength(data.proof?.length ?? 0)
     expect(link('Verify')[0]?.getAttribute('href')).toBe(`/verify/${data.proof?.[0]?.id}`)
   })
 

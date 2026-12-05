@@ -1,6 +1,5 @@
 import type { LandingData } from '../../lib/landing'
 import { hbar, moveOf, utcClock, verdictOf } from '../../lib/landing'
-import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { RoundPortrait } from '../ui/RoundPortrait'
 import { Stat } from '../ui/Stat'
@@ -43,43 +42,25 @@ export function LiveProof({ data }: { data: LandingData | null }) {
           ))}
         </ul>
       ) : null}
-      <Table caption="Latest rounds with the ghost move, its call and links to verify each round">
-        <thead>
-          <tr>
-            <th scope="col">Round</th>
-            <th scope="col">Ghost move</th>
-            <th scope="col">Ghost call</th>
-            <th scope="col">Check</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
+      {rows.length === 0 ? (
+        <Table caption="Latest rounds with the ghost move, its call and links to verify each round">
+          <thead>
+            <tr>
+              <th scope="col">Round</th>
+              <th scope="col">Ghost move</th>
+              <th scope="col">Ghost call</th>
+              <th scope="col">Check</th>
+            </tr>
+          </thead>
+          <tbody>
             <tr>
               <td colSpan={4} className="text-muted">
                 {empty}
               </td>
             </tr>
-          ) : (
-            rows.map((row) => (
-              <tr key={row.id}>
-                <td className="font-mono text-[13px] text-soft">{row.id}</td>
-                <td className="text-soft">{moveOf(row) ?? 'sealed'}</td>
-                <td className="text-soft">{verdictOf(row) ?? 'No data yet'}</td>
-                <td>
-                  <span className="flex gap-1">
-                    <Button href={`/verify/${row.id}`} variant="tertiary" size="md">
-                      Verify
-                    </Button>
-                    <Button href={`/replay/${row.id}`} variant="tertiary" size="md">
-                      Replay
-                    </Button>
-                  </span>
-                </td>
-              </tr>
-            ))
-          )}
-        </tbody>
-      </Table>
+          </tbody>
+        </Table>
+      ) : null}
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <Stat
