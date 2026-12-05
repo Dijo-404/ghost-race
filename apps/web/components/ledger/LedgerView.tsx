@@ -13,9 +13,9 @@ type Props = { ledger: Ledger | null; error: LedgerError | null; readAt?: string
 const METHOD =
   'Revenue and cost are summed from the entries listed below. Team accounts are excluded from revenue. Testnet gas on Sepolia is shown apart and is not in costs or net.'
 
-function Total({ label, value, note }: { label: string; value: string; note: string }) {
+function Total({ label, value, note, wide }: { label: string; value: string; note: string; wide?: boolean }) {
   return (
-    <Card>
+    <Card className={wide ? 'xl:col-span-2' : undefined}>
       <Stat label={label} value={value} note={note} />
     </Card>
   )
@@ -52,7 +52,7 @@ export function LedgerView({ ledger, error, readAt }: Props) {
         description="Every revenue and cost entry the ghost wrote to the public ledger. Each row links to HashScan."
       />
 
-      <div aria-label="Totals" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div aria-label="Totals" className="grid break-words gap-4 sm:grid-cols-2 xl:grid-cols-6">
         <Total
           label="Revenue"
           value={`${formatHbar(totals.revenueTinybar)} HBAR`}
@@ -60,7 +60,7 @@ export function LedgerView({ ledger, error, readAt }: Props) {
         />
         <Total label="Costs" value={`${costText} HBAR`} note={`${totals.costTinybar} tinybar`} />
         <Total label="Net" value={`${netText} HBAR`} note={`${totals.netTinybar} tinybar`} />
-        <Total label="Testnet gas (Sepolia)" value={formatWei(totals.gasCostWei)} note="Not in costs or net." />
+        <Total label="Testnet gas (Sepolia)" value={formatWei(totals.gasCostWei)} note="Not in costs or net." wide />
         <Total
           label="Distinct outside payers"
           value={String(totals.distinctOutsidePayers)}

@@ -117,11 +117,13 @@ export function LedgerTable({ entries }: { entries: LedgerEntry[] }) {
                       {entry.kind} · {entry.source}
                       {entry.isTeam && <Badge className="ml-2">Team, excluded</Badge>}
                     </td>
-                    <td className="font-mono text-xs break-all">
-                      {entry.counterparty}
-                      {entry.kind === 'cost' && entry.payee && (
-                        <span className="block text-muted">Paid to {entry.payee}</span>
-                      )}
+                    <td className="font-mono text-xs">
+                      <div className="max-w-56 break-all">
+                        {entry.counterparty}
+                        {entry.kind === 'cost' && entry.payee && (
+                          <span className="block text-muted">Paid to {entry.payee}</span>
+                        )}
+                      </div>
                     </td>
                     <td className="text-right font-mono whitespace-nowrap">{amountText(entry)}</td>
                     <td className="font-mono text-xs">
