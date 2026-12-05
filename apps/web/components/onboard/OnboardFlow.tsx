@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { Eyebrow } from '@/components/ui/Eyebrow'
@@ -22,6 +22,7 @@ export function OnboardFlow() {
   const [continued, setContinued] = useState(false)
   const [failed, setFailed] = useState(false)
   const [pairing, setPairing] = useState<string>()
+  const attempts = useRef(0)
 
   useEffect(() => subscribeWallet(setWallet), [])
   useEffect(
@@ -35,11 +36,13 @@ export function OnboardFlow() {
   const currentIndex = RAIL.findIndex((r) => r.step === step)
 
   async function connect() {
+    const mine = ++attempts.current
     setFailed(false)
     setPairing(undefined)
     try {
       await connectWallet()
     } catch {
+      if (mine !== attempts.current) return
       setPairing(undefined)
       setFailed(true)
     }

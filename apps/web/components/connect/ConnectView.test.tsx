@@ -140,6 +140,14 @@ describe('ConnectView', () => {
     expect(host.querySelector('code')).toBeNull()
   })
 
+  it('keeps the connect action disabled while an attempt is pending, so attempts cannot overlap', async () => {
+    wallet.connectWallet.mockImplementation(() => new Promise(() => {}))
+    await render()
+    await click(byText('Connect HashPack'))
+    expect((byText('Connecting') as HTMLButtonElement).disabled).toBe(true)
+    expect(wallet.connectWallet).toHaveBeenCalledTimes(1)
+  })
+
   it('shows the HashPack not found state when the wallet cannot be reached', async () => {
     wallet.connectWallet.mockRejectedValue({ code: 'unreachable' })
     await render()
