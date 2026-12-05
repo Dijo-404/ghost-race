@@ -6,12 +6,14 @@ import { ApiError, getCurrentRound, getFortune } from '@/lib/api'
 import type { Fortune } from '@/lib/api.types'
 import { FortuneCard } from '@/components/fortune/FortuneCard'
 import { cookieStage, pollDelay } from '@/components/fortune/stage'
+import { roundParam } from '@/components/verify/input'
 
 const TICK_MS = 1000
 const RETRY_MS = 10_000
 
 export default function FortuneCookiePage() {
-  const { id } = useParams<{ id: string }>()
+  const { id: rawId } = useParams<{ id: string }>()
+  const id = roundParam(rawId)
   const [fortune, setFortune] = useState<Fortune | null>(null)
   const [nowMs, setNowMs] = useState<number | null>(null)
   const [error, setError] = useState<{ message: string; hint: string } | null>(null)
@@ -49,6 +51,7 @@ export default function FortuneCookiePage() {
             ? { message: err.message, hint: err.hint }
             : { message: 'Could not load the fortune.', hint: 'Try again in a few seconds.' },
         )
+        if (err instanceof ApiError && err.status === 404) return
       }
       timer = setTimeout(load, next)
     }

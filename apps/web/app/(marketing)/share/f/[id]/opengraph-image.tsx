@@ -1,6 +1,7 @@
 import { ImageResponse } from 'next/og'
 import { ogCopy } from '@/components/share/copy'
 import { loadFortune } from '@/components/share/fortune'
+import { roundParam } from '@/components/verify/input'
 
 export const alt = "Ghost's Fortune cookie"
 export const size = { width: 1200, height: 630 }
@@ -12,7 +13,7 @@ type Props = {
 
 export default async function Image({ params }: Props) {
   const { id } = await params
-  const { headline, detail, color } = ogCopy(await loadFortune(id))
+  const { headline, detail, color } = ogCopy(await loadFortune(roundParam(id)))
   return new ImageResponse(
     (
       <div
