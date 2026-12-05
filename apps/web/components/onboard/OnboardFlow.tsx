@@ -11,15 +11,24 @@ import { connectWallet, subscribePairing, subscribeWallet, type WalletState } fr
 import { FAUCET_URL, RAIL, nextStep, type Step } from './steps'
 
 const SKIP_KEY = 'ghost-race:onboard-skipped'
+const CONTINUED_KEY = 'ghost-race:onboard-continued'
 const CONNECT_FAILED = "Couldn't connect HashPack. Open HashPack, approve the pairing, then try again."
 
-const noSubscribe = () => () => {}
+const progressListeners = new Set<() => void>()
+const subscribeProgress = (listener: () => void) => {
+  progressListeners.add(listener)
+  return () => {
+    progressListeners.delete(listener)
+  }
+}
 const readSkipped = () => sessionStorage.getItem(SKIP_KEY) === '1'
+const readContinued = () => sessionStorage.getItem(CONTINUED_KEY) === '1'
+const noServerValue = () => false
 
 export function OnboardFlow() {
   const [wallet, setWallet] = useState<WalletState>({ status: 'disconnected' })
-  const skipped = useSyncExternalStore(noSubscribe, readSkipped, () => false)
-  const [continued, setContinued] = useState(false)
+  const skipped = useSyncExternalStore(subscribeProgress, readSkipped, noServerValue)
+  const continued = useSyncExternalStore(subscribeProgress, readContinued, noServerValue)
   const [failed, setFailed] = useState(false)
   const [pairing, setPairing] = useState<string>()
   const attempts = useRef(0)
@@ -34,6 +43,16 @@ export function OnboardFlow() {
   const current = nextStep(session, skipped)
   const step: Step = current === 'account' && continued ? 'connect' : current
   const currentIndex = RAIL.findIndex((r) => r.step === step)
+
+  function setStepContinued(next: boolean) {
+    sessionStorage.setItem(CONTINUED_KEY, next ? '1' : '0')
+    progressListeners.forEach((listener) => listener())
+  }
+
+  function unskip() {
+    sessionStorage.removeItem(SKIP_KEY)
+    setStepContinued(true)
+  }
 
   async function connect() {
     const mine = ++attempts.current
@@ -60,7 +79,8 @@ export function OnboardFlow() {
       <nav aria-label="Setup progress">
         <ol className="flex flex-col gap-1">
           {RAIL.map((item, index) => {
-            const state = index < currentIndex ? 'Done' : index === currentIndex ? 'Current' : 'Next'
+            const state =
+              index < currentIndex ? (skipped && !session ? 'Skipped' : 'Done') : index === currentIndex ? 'Current' : 'Next'
             return (
               <li
                 key={item.step}
@@ -96,7 +116,7 @@ export function OnboardFlow() {
                 </Button>
               </div>
               <div>
-                <Button onClick={() => setContinued(true)}>Continue</Button>
+                <Button onClick={() => setStepContinued(true)}>Continue</Button>
               </div>
             </>
           )}
@@ -114,7 +134,7 @@ export function OnboardFlow() {
                 </div>
               ) : (
                 <p className="text-sm leading-6 text-muted">
-                  Wallet connect is not set up on this deployment, so there is nothing to connect yet. Skip this step to look around.
+                  Wallet connect is not set up on this deployment, so there is nothing to connect yet. Use Skip setup below to look around.
                 </p>
               )}
               {wallet.status === 'connecting' && pairing && (
@@ -138,6 +158,11 @@ export function OnboardFlow() {
                   {CONNECT_FAILED}
                 </p>
               )}
+              <div>
+                <Button variant="tertiary" onClick={() => setStepContinued(false)}>
+                  Back
+                </Button>
+              </div>
             </>
           )}
 
@@ -151,10 +176,15 @@ export function OnboardFlow() {
               <p className="text-[15px] leading-6 text-muted">
                 Pick UP, DOWN or SIT on the dashboard when an entry window is open.
               </p>
-              <div>
+              <div className="flex flex-wrap gap-3">
                 <Button href="/app" onClick={leave}>
                   Go to the dashboard
                 </Button>
+                {!session && (
+                  <Button variant="tertiary" onClick={unskip}>
+                    Back
+                  </Button>
+                )}
               </div>
             </>
           )}

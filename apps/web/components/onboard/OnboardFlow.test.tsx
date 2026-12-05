@@ -279,4 +279,36 @@ describe('OnboardFlow', () => {
     expect(byText('Skip setup')?.getAttribute('href')).toBe('/app')
     expect(wallet.connectWallet).not.toHaveBeenCalled()
   })
+
+  it('goes back from connect to the faucet step', async () => {
+    await render()
+    await click(byText('Continue'))
+    expect(headingTitle()).toBe('Connect HashPack')
+    await click(byText('Back'))
+    expect(headingTitle()).toBe('Get testnet HBAR')
+    expect(railStates()).toEqual(['Current', 'Next', 'Next'])
+  })
+
+  it('resumes at the connect step after a reload', async () => {
+    await render()
+    await click(byText('Continue'))
+    root.unmount()
+    root = createRoot(host)
+    await render()
+    expect(headingTitle()).toBe('Connect HashPack')
+  })
+
+  it('marks the steps passed by a skip as skipped, not done', async () => {
+    sessionStorage.setItem(SKIP_KEY, '1')
+    await render()
+    expect(railStates()).toEqual(['Skipped', 'Skipped', 'Current'])
+  })
+
+  it('goes back from a skipped first pick to the connect step and clears the skip', async () => {
+    sessionStorage.setItem(SKIP_KEY, '1')
+    await render()
+    await click(byText('Back'))
+    expect(headingTitle()).toBe('Connect HashPack')
+    expect(sessionStorage.getItem(SKIP_KEY)).toBeNull()
+  })
 })
