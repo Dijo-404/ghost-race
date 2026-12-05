@@ -35,6 +35,10 @@ const DISCONNECT_REASON = { code: 6000, message: 'User disconnected' }
 
 let state: WalletState = { status: 'disconnected' }
 let client: Promise<SignClient> | undefined
+// Client inits that have resolved; an init still pending at the deadline is abandoned so the next tap starts a new one.
+const initialized = new WeakSet<Promise<SignClient>>()
+// Topics being disconnected; storedAccount skips them so a Connect during the relay call pairs again.
+const dropping = new Set<string>()
 let topic: string | undefined
 // Bumped by disconnect, so a pairing started before it can no longer change the state.
 let attempt = 0
@@ -87,17 +91,35 @@ function accountOf(session: Session): string | null {
 
 function storedAccount(sc: SignClient): { session: Session; accountId: string } | null {
   for (const session of sc.session.getAll()) {
+    if (dropping.has(session.topic)) continue
     const accountId = accountOf(session)
     if (accountId) return { session, accountId }
   }
   return null
 }
 
+// Removes what the SDK's deleteSession removes, for when the relay refused the disconnect.
+async function deleteLocal(sc: SignClient, t: string): Promise<void> {
+  const { core } = sc
+  const publicKey = sessionExists(sc, t) ? sc.session.get(t).self.publicKey : undefined
+  await core.relayer.unsubscribe(t).catch(() => {})
+  await sc.session.delete(t, DISCONNECT_REASON).catch(() => {})
+  try {
+    core.expirer.del(t)
+    if (core.crypto.keychain.has(t)) await core.crypto.deleteSymKey(t)
+    if (publicKey && core.crypto.keychain.has(publicKey)) await core.crypto.deleteKeyPair(publicKey)
+  } catch {
+    // The session is already out of storage; a leftover key does not fail the sign-out.
+  }
+}
+
 // A relay that refuses the disconnect must not leave the session in storage, or a reload signs the user back in.
 function dropSession(sc: SignClient, t: string): Promise<void> {
+  dropping.add(t)
   return sc.disconnect({ topic: t, reason: DISCONNECT_REASON })
-    .catch(() => sc.session.delete(t, DISCONNECT_REASON))
+    .catch(() => deleteLocal(sc, t))
     .catch(() => {})
+    .finally(() => dropping.delete(t))
 }
 
 // The pairing URI is what the wallet scans or opens; the onboarding screen shows it.
@@ -109,22 +131,26 @@ export function subscribePairing(listener: (uri: string) => void): () => void {
 }
 
 function getClient(): Promise<SignClient> {
-  client ??= SignClient.init({
-    projectId: env.walletConnectProjectId,
-    metadata: {
-      name: 'Ghost Race',
-      description: 'Pick the direction a ghost trader will miss.',
-      url: window.location.origin,
-      icons: [],
-    },
-  }).then((sc) => {
-    sc.on('session_delete', (e) => forget(e.topic))
-    sc.on('session_expire', (e) => forget(e.topic))
-    return sc
-  }, (err: unknown) => {
-    client = undefined
-    throw err
-  })
+  if (!client) {
+    const init: Promise<SignClient> = SignClient.init({
+      projectId: env.walletConnectProjectId,
+      metadata: {
+        name: 'Ghost Race',
+        description: 'Pick the direction a ghost trader will miss.',
+        url: window.location.origin,
+        icons: [],
+      },
+    }).then((sc) => {
+      sc.on('session_delete', (e) => forget(e.topic))
+      sc.on('session_expire', (e) => forget(e.topic))
+      initialized.add(init)
+      return sc
+    }, (err: unknown) => {
+      if (client === init) client = undefined
+      throw err
+    })
+    client = init
+  }
   return client
 }
 
@@ -164,7 +190,7 @@ export function connectWallet(): Promise<WalletSession> {
 }
 
 // A session the relay already stored (a reload before restore finished) is reused, not paired again.
-async function openSession(): Promise<{ sc: SignClient; session: Session; fresh: boolean }> {
+async function openSession(live: () => boolean): Promise<{ sc: SignClient; session: Session; fresh: boolean }> {
   const sc = await getClient()
   const stored = storedAccount(sc)
   if (stored) return { sc, session: stored.session, fresh: false }
@@ -173,17 +199,20 @@ async function openSession(): Promise<{ sc: SignClient; session: Session; fresh:
       hedera: { chains: [CHAIN], methods: [SIGN_METHOD], events: [] },
     },
   })
-  if (uri) for (const listener of pairingListeners) listener(uri)
+  if (uri && live()) for (const listener of pairingListeners) listener(uri)
   return { sc, session: await approval(), fresh: true }
 }
 
 async function pair(): Promise<WalletSession> {
   const mine = ++attempt
+  let deadlinePassed = false
   setState({ status: 'connecting' })
-  const opening = openSession()
+  const opening = openSession(() => mine === attempt && !deadlinePassed)
   let timer: ReturnType<typeof setTimeout> | undefined
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      deadlinePassed = true
+      if (client && !initialized.has(client)) client = undefined
       reject(new WalletError('unreachable'))
       // A late approval would leave a session no one tracks.
       void opening.then(({ sc, session, fresh }) => (fresh ? dropSession(sc, session.topic) : undefined), () => {})
@@ -219,7 +248,12 @@ export async function disconnectWallet(): Promise<void> {
   topic = undefined
   setState({ status: 'disconnected' })
   if (!sc || !current) return
-  await sc.then((c) => dropSession(c, current), () => {})
+  dropping.add(current)
+  try {
+    await sc.then((c) => dropSession(c, current), () => {})
+  } finally {
+    dropping.delete(current)
+  }
 }
 
 export function getWalletSession(): WalletSession | null {

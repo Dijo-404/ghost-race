@@ -23,12 +23,38 @@ const fake = vi.hoisted(() => {
     topics: new Map<string, unknown>(),
     disconnects: [] as string[],
     failDisconnect: false,
+    holdDisconnect: undefined as Promise<unknown> | undefined,
+    holdConnect: undefined as Promise<unknown> | undefined,
     hangInit: false,
     requests: [] as { method: string; body: string }[],
     reply: async (_body: string): Promise<unknown> => ({}),
+    unsubscribed: [] as string[],
+    expired: [] as string[],
+    keychain: new Set<string>(),
   }
   const client = {
     on: () => {},
+    core: {
+      relayer: {
+        unsubscribe: async (t: string) => {
+          state.unsubscribed.push(t)
+        },
+      },
+      expirer: {
+        del: (t: string) => {
+          state.expired.push(t)
+        },
+      },
+      crypto: {
+        keychain: { has: (k: string) => state.keychain.has(k) },
+        deleteSymKey: async (t: string) => {
+          state.keychain.delete(t)
+        },
+        deleteKeyPair: async (k: string) => {
+          state.keychain.delete(k)
+        },
+      },
+    },
     session: {
       get: (t: string) => {
         if (!state.topics.has(t)) throw new Error('Missing or invalid. Record was not found in registry')
@@ -42,9 +68,11 @@ const fake = vi.hoisted(() => {
     connect: async () => {
       state.connects += 1
       state.approval = deferred()
+      if (state.holdConnect) await state.holdConnect
       return { uri: 'wc:test-uri', approval: () => state.approval.promise }
     },
     disconnect: async ({ topic }: { topic: string }) => {
+      if (state.holdDisconnect) await state.holdDisconnect
       if (state.failDisconnect) throw new Error('relay unavailable')
       state.disconnects.push(topic)
       state.topics.delete(topic)
@@ -88,8 +116,9 @@ const REQ: PaymentRequirements = {
   },
 }
 
-const session = (accounts = [`hedera:testnet:${PAYER}`], methods = ['hedera_signTransaction']) => ({
-  topic: 't1',
+const session = (accounts = [`hedera:testnet:${PAYER}`], methods = ['hedera_signTransaction'], topic = 't1') => ({
+  topic,
+  self: { publicKey: `pk-${topic}` },
   namespaces: { hedera: { accounts, methods, events: [], chains: ['hedera:testnet'] } },
 })
 
@@ -132,8 +161,13 @@ beforeEach(() => {
   fake.state.topics.clear()
   fake.state.disconnects = []
   fake.state.failDisconnect = false
+  fake.state.holdDisconnect = undefined
+  fake.state.holdConnect = undefined
   fake.state.hangInit = false
   fake.state.requests = []
+  fake.state.unsubscribed = []
+  fake.state.expired = []
+  fake.state.keychain = new Set()
   fake.state.reply = signing()
   vi.stubGlobal('window', { location: { origin: 'https://ghost.test' } })
   vi.stubGlobal(
@@ -216,7 +250,51 @@ describe('wallet pairing', () => {
 
     expect(seen.at(-1)).toBe('disconnected')
     expect(wallet.getWalletSession()).toBeNull()
-    expect(wallet.connectWallet()).not.toBe(p)
+
+    fake.state.hangInit = false
+    vi.useRealTimers()
+    await expect(pairAndConnect(wallet)).resolves.toEqual({ accountId: PAYER })
+    expect(fake.state.initCalls).toBe(2)
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+  })
+
+  it('emits no pairing link from an attempt that timed out before the relay answered', async () => {
+    let release!: () => void
+    fake.state.holdConnect = new Promise<void>((r) => (release = r))
+    vi.useFakeTimers()
+    const wallet = await load()
+    const uris: string[] = []
+    wallet.subscribePairing((uri) => uris.push(uri))
+    const p = wallet.connectWallet()
+    const failed = expect(p).rejects.toMatchObject({ code: 'unreachable' })
+    await vi.advanceTimersByTimeAsync(0)
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    await failed
+    release()
+    fake.state.approval.resolve(session())
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(uris).toEqual([])
+  })
+
+  it('emits no pairing link from an attempt the user disconnected before the relay answered', async () => {
+    let release!: () => void
+    fake.state.holdConnect = new Promise<void>((r) => (release = r))
+    const wallet = await load()
+    const uris: string[] = []
+    wallet.subscribePairing((uri) => uris.push(uri))
+    const p = wallet.connectWallet()
+    const cancelled = expect(p).rejects.toMatchObject({ code: 'cancelled' })
+    await settle()
+
+    await wallet.disconnectWallet()
+    release()
+    fake.state.approval.resolve(session())
+    await settle()
+
+    await cancelled
+    expect(uris).toEqual([])
   })
 
   it('joins an open pairing instead of opening a second proposal', async () => {
@@ -330,6 +408,43 @@ describe('wallet session restore and disconnect', () => {
 
     expect(reloaded.getWalletSession()).toBeNull()
     expect(fake.state.topics.has('t1')).toBe(false)
+  })
+
+  it('does not reuse the session being dropped when connect is pressed during the relay call', async () => {
+    fake.state.topics.set('t1', session())
+    const wallet = await load()
+    wallet.subscribeWallet(() => {})
+    await settle()
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+
+    let release!: () => void
+    fake.state.holdDisconnect = new Promise<void>((r) => (release = r))
+    const out = wallet.disconnectWallet()
+    const again = wallet.connectWallet()
+    await settle()
+    expect(fake.state.connects).toBe(1)
+
+    fake.state.approval.resolve(session(undefined, undefined, 't2'))
+    await expect(again).resolves.toEqual({ accountId: PAYER })
+    release()
+    await out
+
+    expect(fake.state.disconnects).toEqual(['t1'])
+    expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
+  })
+
+  it('removes the relay subscription, expiry and keys when the relay refuses the disconnect', async () => {
+    const wallet = await load()
+    await pairAndConnect(wallet)
+    fake.state.keychain = new Set(['t1', 'pk-t1', 'other'])
+    fake.state.failDisconnect = true
+
+    await wallet.disconnectWallet()
+
+    expect(fake.state.topics.has('t1')).toBe(false)
+    expect(fake.state.unsubscribed).toEqual(['t1'])
+    expect(fake.state.expired).toEqual(['t1'])
+    expect([...fake.state.keychain]).toEqual(['other'])
   })
 
   it('does not restore after the user signed out', async () => {
