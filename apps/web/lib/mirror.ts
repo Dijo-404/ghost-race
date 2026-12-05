@@ -8,6 +8,7 @@ import {
   type MirrorMessage,
   type MirrorTransaction,
 } from '@ghost/protocol/mirror'
+import { SEAL_LEAD_SECONDS } from '@ghost/protocol/constants'
 import type { GameId, HcsRef } from '@ghost/protocol/types'
 import type { VerifyInput } from '@ghost/protocol/verify'
 import { env } from './env'
@@ -18,6 +19,8 @@ export type UnparsedPayload = { ref: HcsRef; reason: string }
 export type VerifyRead = {
   input: Omit<VerifyInput, 'swap'>
   unparsed: UnparsedPayload[]
+  // Every rounds message in the window, for readers that need picks as well as the verify rules.
+  rounds: MirrorMessage[]
 }
 
 // Commits stay unbounded: rule 1 must see a second commit posted long before the round.
@@ -26,9 +29,10 @@ export async function fetchVerifyInput(args: {
   ghost: string
   topics: { commits: string; rounds: string }
 }): Promise<VerifyRead> {
+  const fromSeconds = roundFrom(args.id)
   const [commits, rounds] = await Promise.all([
     fetchTopicMessages(env.mirrorUrl, args.topics.commits, { fetch: mirrorFetch as typeof fetch }),
-    fetchTopicMessages(env.mirrorUrl, args.topics.rounds, { fetch: mirrorFetch as typeof fetch, fromSeconds: roundFrom(args.id) }),
+    fetchTopicMessages(env.mirrorUrl, args.topics.rounds, { fetch: mirrorFetch as typeof fetch, fromSeconds }),
   ])
   const unparsed: UnparsedPayload[] = []
   const commitsOk = keepParsed(commits, unparsed)
@@ -44,6 +48,7 @@ export async function fetchVerifyInput(args: {
       result: built.result,
     },
     unparsed,
+    rounds,
   }
 }
 
@@ -59,8 +64,9 @@ export async function getTransaction(txId: string): Promise<MirrorTransaction | 
   }
 }
 
-const WINDOW_MARGIN_S = 60
-const PAGE_CACHE_MS = 30_000
+// SEAL_LEAD_SECONDS plus 60 s: a duplicate_commit void result is posted just after a commit that can land a lead before open.
+const WINDOW_MARGIN_S = SEAL_LEAD_SECONDS + 60
+const PAGE_CACHE_MS = 5_000
 const RACE_OPEN = /^r-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})Z$/
 const pageCache = new Map<string, { at: number; body: string }>()
 
@@ -68,10 +74,13 @@ const pageCache = new Map<string, { at: number; body: string }>()
 // Fortune IDs carry no open time, so their rounds are read whole.
 function roundFrom(id: string): number | undefined {
   const m = RACE_OPEN.exec(id)
-  return m ? Date.parse(`${m[1]}:00Z`) / 1000 - WINDOW_MARGIN_S : undefined
+  if (!m) return undefined
+  const opened = Date.parse(`${m[1]}:00Z`)
+  if (Number.isNaN(opened)) throw new Error(`Not a round ID: ${id}`)
+  return opened / 1000 - WINDOW_MARGIN_S
 }
 
-// Caches only 200 bodies for a few seconds, so a re-read of the same page skips the network.
+// Caches only closed pages (those with links.next) for a few seconds. The live tail and errors are fetched every time, since a reveal or result can land on the tail at any moment.
 async function mirrorFetch(input: string | URL | Request): Promise<Response> {
   const url = String(input)
   const hit = pageCache.get(url)
@@ -79,9 +88,19 @@ async function mirrorFetch(input: string | URL | Request): Promise<Response> {
   const res = await fetch(url)
   if (!res.ok) return res
   const body = await res.text()
-  if (pageCache.size > 200) pageCache.clear()
-  pageCache.set(url, { at: Date.now(), body })
+  if (hasNext(body)) {
+    if (pageCache.size > 200) pageCache.clear()
+    pageCache.set(url, { at: Date.now(), body })
+  }
   return new Response(body, { status: 200 })
+}
+
+function hasNext(body: string): boolean {
+  try {
+    return typeof JSON.parse(body)?.links?.next === 'string'
+  } catch {
+    return false
+  }
 }
 
 export function clearMirrorCache(): void {

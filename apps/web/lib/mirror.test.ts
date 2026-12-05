@@ -15,8 +15,9 @@ const RACE_ID = 'r-2026-12-05T10:05Z' as GameId
 const GHOST = 'moth.example.eth'
 const TOPICS = { commits: '0.0.1001', rounds: '0.0.1002' }
 const TX_ID = '0.0.123@1764929110.000000000'
-// RACE_ID opens at 10:05:00Z; the rounds read starts one minute earlier.
-const WINDOW_FROM = 1796465040
+// RACE_ID opens at 10:05:00Z; the rounds read starts two minutes earlier (SEAL_LEAD_SECONDS plus 60 s slack).
+const OPEN_S = 1796465100
+const WINDOW_FROM = OPEN_S - 120
 const OUT_OF_WINDOW = 1796464000
 
 const fetchTopicMessages = vi.mocked(protocolMirror.fetchTopicMessages)
@@ -63,7 +64,7 @@ describe('fetchVerifyInput', () => {
     expect(fetchTopicMessages).toHaveBeenCalledWith(env.mirrorUrl, '0.0.1002', expect.any(Object))
   })
 
-  it('reads commits whole and the rounds topic from a minute before the open', async () => {
+  it('reads commits whole and the rounds topic from two minutes before the open', async () => {
     fetchTopicMessages.mockResolvedValue([])
     await fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })
     const opts = (topic: string) => fetchTopicMessages.mock.calls.find((c) => c[1] === topic)?.[2]
@@ -164,19 +165,95 @@ describe('fetchVerifyInput', () => {
     expect(report.rules.find((r) => r.rule === 'single_commit')).toMatchObject({ ok: false, reason: 'duplicate_commit' })
   })
 
-  it('reuses a page fetched within the cache TTL instead of calling the network again', async () => {
+  it('reads a commit posted an early lead before the open, then the duplicate void result just after it', async () => {
     const actual = await vi.importActual<typeof protocolMirror>('@ghost/protocol/mirror')
-    const net = vi.fn(pageFetch({ '0.0.1001': valid.commits, '0.0.1002': valid.rounds }))
-    vi.stubGlobal('fetch', net)
-    try {
-      fetchTopicMessages.mockImplementation((url, topic, opts) => actual.fetchTopicMessages(url, topic, opts))
-      await fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })
-      const again = await fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })
-      expect(net).toHaveBeenCalledTimes(2)
-      expect(again.input.commits).toHaveLength(1)
-    } finally {
-      vi.unstubAllGlobals()
+    const commit = decode(valid.commits.messages[0]!)
+    const early = OPEN_S - 100
+    const voided = { v: 1, type: 'result', id: RACE_ID, status: 'void', reason: 'duplicate_commit' }
+    const commits = { messages: [at(1, early, commit)] }
+    const rounds = { messages: [at(2, early + 1, voided)] }
+    const fetchFn = pageFetch({ '0.0.1001': commits, '0.0.1002': rounds })
+    fetchTopicMessages.mockImplementation((url, topic, opts) => actual.fetchTopicMessages(url, topic, { ...opts, fetch: fetchFn }))
+
+    const read = await fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })
+    expect(read.input.result?.message).toMatchObject({ status: 'void', reason: 'duplicate_commit' })
+    const report = await verifyRound({ ...read.input, swap: null })
+    expect(report.rules.find((r) => r.rule === 'quotes_match_result')).toMatchObject({ ok: true, reason: 'ok' })
+  })
+
+  it('rejects a round ID with an impossible time before any Mirror read', async () => {
+    await expect(fetchVerifyInput({ id: 'r-2026-12-05T25:00Z' as GameId, ghost: GHOST, topics: TOPICS })).rejects.toThrow(
+      'Not a round ID: r-2026-12-05T25:00Z',
+    )
+    expect(fetchTopicMessages).not.toHaveBeenCalled()
+  })
+
+  describe('page cache', () => {
+    // Closed history: page one links to a second page, and the second page is the live tail with no link.
+    function mirrorNet(closed: boolean) {
+      return vi.fn(async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url.includes('sequencenumber=')) return Response.json({ messages: [], links: { next: null } })
+        const topic = /\/topics\/([\d.]+)\/messages/.exec(url)![1]
+        const messages = topic === TOPICS.commits ? valid.commits.messages : valid.rounds.messages
+        const next = closed ? `/api/v1/topics/${topic}/messages?order=asc&sequencenumber=gt:1&limit=100` : null
+        return Response.json({ messages, links: { next } })
+      })
     }
+    const firstPageCalls = (net: { mock: { calls: unknown[][] } }) =>
+      net.mock.calls.filter(([u]) => !String(u).includes('sequencenumber=')).length
+
+    async function readTwice(net: ReturnType<typeof mirrorNet>, times: number[]) {
+      const actual = await vi.importActual<typeof protocolMirror>('@ghost/protocol/mirror')
+      fetchTopicMessages.mockImplementation((url, topic, opts) => actual.fetchTopicMessages(url, topic, opts))
+      vi.stubGlobal('fetch', net)
+      const now = vi.spyOn(Date, 'now')
+      try {
+        for (const t of times) {
+          now.mockReturnValue(t)
+          await fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })
+        }
+      } finally {
+        now.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    }
+
+    it('reuses a closed page within 5 seconds instead of calling the network again', async () => {
+      const net = mirrorNet(true)
+      await readTwice(net, [1_000_000, 1_004_999])
+      expect(firstPageCalls(net)).toBe(2)
+    })
+
+    it('fetches a closed page again once 5 seconds have passed', async () => {
+      const net = mirrorNet(true)
+      await readTwice(net, [1_000_000, 1_005_000])
+      expect(firstPageCalls(net)).toBe(4)
+    })
+
+    it('never caches the live tail, so a reveal or result posted on it is seen on the next read', async () => {
+      const net = mirrorNet(false)
+      await readTwice(net, [1_000_000, 1_000_001])
+      expect(firstPageCalls(net)).toBe(4)
+    })
+
+    it('does not cache a non-OK response, so the next read asks the Mirror Node again', async () => {
+      const actual = await vi.importActual<typeof protocolMirror>('@ghost/protocol/mirror')
+      fetchTopicMessages.mockImplementation((url, topic, opts) => actual.fetchTopicMessages(url, topic, opts))
+      const net = vi.fn(async (input: string | URL | Request) => {
+        if (/\/topics\/0\.0\.1001\//.test(String(input))) return new Response('{}', { status: 404 })
+        return Response.json({ messages: valid.rounds.messages, links: { next: null } })
+      })
+      vi.stubGlobal('fetch', net)
+      try {
+        await expect(fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })).rejects.toThrow('not found')
+        net.mockImplementation(pageFetch({ '0.0.1001': valid.commits, '0.0.1002': valid.rounds }))
+        const read = await fetchVerifyInput({ id: RACE_ID, ghost: GHOST, topics: TOPICS })
+        expect(read.input.commits).toHaveLength(1)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
   })
 })
 
