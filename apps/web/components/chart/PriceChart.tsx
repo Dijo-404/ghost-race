@@ -25,6 +25,17 @@ function bpsRange(_u: uPlot, min: number | null, max: number | null): [number, n
   return [lo - pad, hi + pad]
 }
 
+const AXIS_FONT = '12px ui-monospace, monospace'
+
+export function yAxisSize(u: Pick<uPlot, 'ctx'>, values: string[] | null) {
+  const { ctx } = u
+  ctx.save()
+  ctx.font = AXIS_FONT
+  const widest = Math.max(0, ...(values ?? []).map((v) => ctx.measureText(v).width))
+  ctx.restore()
+  return Math.ceil(widest) + 16
+}
+
 function zeroBaseline(color: string) {
   return (u: uPlot) => {
     const y = u.valToPos(0, 'y', true)
@@ -79,8 +90,14 @@ export function PriceChart({ price, player, ghost, unit = 'price', height = 220,
       cursor: { drag: { x: false, y: false } },
       scales: { x: { time: true }, y: bps ? { range: bpsRange } : {} },
       axes: [
-        { stroke: muted, grid: { stroke: line } },
-        { stroke: muted, grid: { stroke: line }, values: (_u, vals) => vals.map(fmt) },
+        { stroke: muted, grid: { stroke: line }, font: AXIS_FONT },
+        {
+          stroke: muted,
+          grid: { stroke: line },
+          font: AXIS_FONT,
+          values: (_u, vals) => vals.map(fmt),
+          size: yAxisSize,
+        },
       ],
       series: [{}, ...defs],
       hooks: { draw: ghost === 'hidden' ? [zeroBaseline(muted)] : [] },
