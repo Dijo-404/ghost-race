@@ -90,11 +90,13 @@ Do not write any of these in the log, notes or screenshots. If a player types on
 
 Target: two team members follow this script on `/onboarding` once the onboarding issue (#49) is live, and write at least two log rows.
 
-The December 6 screen walkthrough confirmed that setup leads to HashPack, then checks funds and opens the pick on `/app`. The faucet is shown after pairing, so the facilitator also opens it before pairing. Two team sessions with a funded HashPack wallet still need to be logged after production pairing is available.
+The December 6 screen walkthrough confirmed that setup leads to HashPack, then checks funds and opens the pick on `/app`. The faucet appears after pairing, so the facilitator opens it before pairing. An automated check generated pairing links from desktop sign-in and phone-sized onboarding. It also checked the dashboard, Live race, Reveal, and Verify on the hosted app.
 
-1. Read the script aloud. Time it.
-2. Walk the spec's screens in order: Onboarding, Race (home), Live race, Reveal card, Verify panel. Write down what the player sees at each step and any place the script does not match the screen.
-3. Fill two log rows with made-up session values marked `dry run` in the Outcome column, then delete them before the real session.
+Two team sessions with funded HashPack wallets still need to be logged.
+
+1. Each teammate starts at [hosted onboarding](https://ghost-race-psi.vercel.app/onboarding), follows the script, and approves pairing and payment in their own testnet wallet.
+2. With consent, record each session’s actual timings and outcome in the team’s private log. Mark the rows as `dry run (team)`.
+3. For a paid pick, record the `paymentTx` returned by `POST /api/rounds/:id/pick`. One teammate’s successful browser payment also satisfies the live receipt check in [#48](https://github.com/Dijo-404/ghost-race/issues/48).
 
 ## After the session
 
