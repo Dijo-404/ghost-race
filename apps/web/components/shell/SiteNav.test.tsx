@@ -39,12 +39,14 @@ describe('SiteNav mobile menu', () => {
   it('closes on Escape and releases the scroll lock', async () => {
     await act(async () => toggle().click())
     await flush()
+    host.querySelector<HTMLElement>('#site-menu a')?.focus()
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     })
     await flush()
     expect(host.querySelector('#site-menu')).toBeNull()
     expect(document.body.style.overflow).toBe('')
+    expect(document.activeElement).toBe(toggle())
   })
 })
 

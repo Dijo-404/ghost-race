@@ -19,8 +19,13 @@ export function CopyLink() {
   }
 
   return (
-    <Button variant="secondary" size="lg" className="w-full" onClick={copy}>
-      {LABEL[state]}
-    </Button>
+    <>
+      <Button variant="secondary" size="lg" className="w-full" onClick={copy}>
+        {LABEL[state]}
+      </Button>
+      <span role="status" className="sr-only">
+        {state === 'idle' ? '' : LABEL[state]}
+      </span>
+    </>
   )
 }

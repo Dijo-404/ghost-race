@@ -13,7 +13,7 @@ export default function Error(props: { error: Error & { digest?: string }; reset
           <Wordmark />
         </Container>
       </header>
-      <main id="main" className="flex flex-1 items-center">
+      <main id="main" tabIndex={-1} className="flex flex-1 items-center">
         <Container>
           <ErrorPanel {...props}>
             <Button href="/" variant="secondary" size="md">

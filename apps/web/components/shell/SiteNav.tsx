@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Container } from '@/components/ui/Container'
 import { siteLinks } from '@/lib/site'
@@ -12,11 +12,14 @@ const LINK = 'inline-flex min-h-11 min-w-11 items-center rounded-sm text-soft tr
 
 export function SiteNav() {
   const [open, setOpen] = useState(false)
+  const menuButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     if (!open) return
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key !== 'Escape') return
+      setOpen(false)
+      menuButton.current?.focus()
     }
     const previous = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -63,6 +66,7 @@ export function SiteNav() {
           </Button>
         </div>
         <button
+          ref={menuButton}
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}

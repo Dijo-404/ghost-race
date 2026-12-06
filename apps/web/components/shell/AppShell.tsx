@@ -53,7 +53,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main id="main" className="scroll-mt-16 pb-24 pt-8 lg:pb-16">
+        <main id="main" tabIndex={-1} className="scroll-mt-16 pb-24 pt-8 lg:pb-16">
           <Container>{children}</Container>
         </main>
       </div>
