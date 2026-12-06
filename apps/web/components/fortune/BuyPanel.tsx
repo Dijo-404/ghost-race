@@ -13,6 +13,7 @@ type Props = {
   account: string | null
   configured: boolean
   serverPayer?: boolean
+  mock?: boolean
 }
 
 const STEP_LABEL: Partial<Record<PayStep, string>> = {
@@ -21,32 +22,33 @@ const STEP_LABEL: Partial<Record<PayStep, string>> = {
   settling: 'Settling payment',
 }
 
-export function BuyPanel({ speed, onSpeed, busy, step, error, onBuy, account, configured, serverPayer = false }: Props) {
+export function BuyPanel({ speed, onSpeed, busy, step, error, onBuy, account, configured, serverPayer = false, mock = false }: Props) {
   const reason = !configured
     ? 'Wallet connect is not set up on this deployment, so a fortune cannot be paid for here.'
     : null
+  const usesWallet = configured && !mock && !serverPayer
   return (
     <Card variant="panel" className="flex flex-col gap-6">
       <div className="space-y-3">
         <p className="eyebrow">Buy a sealed fortune</p>
         <p className="text-[15px] leading-6 text-soft">
-          The ghost seals a claim about a price at a deadline. It cracks open at the deadline. The fee is paid in testnet HBAR{' '}
-          {serverPayer ? 'by the server payer' : 'from your wallet'}.
+          The ghost seals a claim about a price at a deadline. It cracks open at the deadline.{' '}
+          {mock ? 'This mock purchase uses no HBAR.' : `The fee is paid in testnet HBAR ${serverPayer ? 'by the server payer' : 'from your wallet'}.`}
         </p>
         {reason && (
           <p id="buy-reason" className="text-sm text-muted">
             {reason}
           </p>
         )}
-        {configured && serverPayer && (
+        {configured && !mock && serverPayer && (
           <p className="text-sm text-muted">The server pays the fee. Nothing is signed in your wallet.</p>
         )}
-        {configured && !serverPayer && account && (
+        {usesWallet && account && (
           <p className="text-sm text-muted">
             Paying from <span className="font-mono text-soft">{account}</span>. HashPack asks you to approve the fee.
           </p>
         )}
-        {configured && !serverPayer && !account && (
+        {usesWallet && !account && (
           <p className="text-sm text-muted">
             Your wallet pays the fee. HashPack asks you to approve it when you buy, or{' '}
             <Link href="/connect" className="inline-flex min-h-11 items-center text-primary-hover underline underline-offset-4 md:min-h-0">

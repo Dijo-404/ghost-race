@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   server: false,
+  mock: false,
   walletConnectProjectId: '',
   account: null as string | null,
 }))
@@ -12,6 +13,9 @@ const state = vi.hoisted(() => ({
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }))
 vi.mock('@/lib/env', () => ({
   env: {
+    get useMock() {
+      return state.mock
+    },
     get walletConnectProjectId() {
       return state.walletConnectProjectId
     },
@@ -46,6 +50,7 @@ function buyButton(): HTMLButtonElement | null {
 
 beforeEach(() => {
   state.server = false
+  state.mock = false
   state.walletConnectProjectId = ''
   state.account = null
   host = document.createElement('div')
@@ -71,6 +76,14 @@ describe('/fortune page', () => {
     render()
     expect(buyButton()?.disabled).toBe(false)
     expect(host.querySelector('a[href="/connect"]')).not.toBeNull()
+  })
+
+  it('enables a mock purchase without requesting a wallet', () => {
+    state.mock = true
+    render()
+    expect(buyButton()?.disabled).toBe(false)
+    expect(host.textContent).toContain('This mock purchase uses no HBAR.')
+    expect(host.querySelector('a[href="/connect"]')).toBeNull()
   })
 
   it('enables Buy in server payer mode without a project ID and says the server pays', () => {
