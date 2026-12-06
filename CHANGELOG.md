@@ -4,19 +4,6 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
-### Added
-
-- Responsive website: marketing landing page, wallet sign-in, setup stepper, and an app shell with sidebar on desktop and bottom navigation on phones. New dashboard, my picks, and a verify index that opens the latest scored round.
-- `GET /api/rounds?limit=N` for recent rounds and `GET /api/players/:account` for a player's pick history.
-
-### Changed
-
-- Every screen moved to a shared dark UI kit with design tokens. Charts open in a titled window; a round with a single price sample now plots on a one-minute axis instead of a multi-year one.
-
-### Fixed
-
-- Mobile navigation restores keyboard focus, the skip link moves focus to the page content, and Copy Link announces its result. Race targets are at least 88 px tall, and mock payments complete without a wallet.
-
 ## [0.1.0] - 2026-12-05
 
 ### Added
@@ -40,6 +27,12 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 - Durable pending-refund record and retry job for fortunes whose seal failed after payment.
 - Docs: `docs/run.md`, `docs/demo.md`, `docs/x402.md`, `docs/deploy.md`, `docs/architecture.md`, `docs/prompts/`.
 
+### Changed
+
+- Added a responsive landing page, sign-in, wallet setup, dashboard, pick history and a Verify index. Desktop uses a sidebar and phones use bottom navigation.
+- Added `GET /api/rounds?limit=N` for recent rounds and `GET /api/players/:account` for a player's pick history.
+- Moved screens to a shared UI kit with titled charts. A round with a single price sample uses a one-minute axis.
+
 ### Verified live (2026-12-05, Hedera testnet and Ethereum Sepolia)
 
 - ENS records for `moth.ghost-run.eth` written, the ghost hot key scoped to `setText` on `ghostrace.record` only, and a recorded failed `setAddress` (`EACUnauthorizedAccountRoles`). The hot key then updated `ghostrace.record` after scored rounds.
@@ -53,3 +46,4 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 - The results job read the reveal time from the rounds topic instead of the commits topic, so no round ever scored.
 - Ghost could not load DER-encoded Hedera keys, and concurrent first requests collided while creating the vault schema on Postgres.
 - `seed` paid before the Mirror Node had indexed the new account, which the facilitator reports as an invalid signature; it now waits for the account.
+- Deployed December 6: mobile navigation restores keyboard focus, the skip link focuses page content, and Copy Link announces its result. Race targets are at least 88 px tall, and mock payments complete without a wallet.
