@@ -111,62 +111,9 @@ At the seal, the ghost computes the ETH price return over the last 15 minutes in
 
 The Hedera topics are the source of truth. The Postgres cache can be rebuilt from the Mirror Node. Each topic's submit key is held by our services, so nobody else can write to it, and anyone can read all three through the Mirror Node. The full diagrams (components, one round, pick hand-off, verify trust boundary) are in [docs/architecture.md](docs/architecture.md).
 
-Components at a glance:
-
-```mermaid
-flowchart LR
-    subgraph CLIENT["Player browser"]
-        WEB["apps/web<br/>Next.js, Verify"]
-        HP["HashPack wallet<br/>(client only)"]
-    end
-
-    subgraph OURS["Our services"]
-        GHOST["ghost<br/>Python, FastAPI"]
-        SETTLE["settlement<br/>TypeScript scheduler"]
-        API["api<br/>Express, x402 routes, indexer"]
-        PROTO["@ghost/protocol<br/>mirror reader, hashing, verify"]
-        PG[("Postgres cache<br/>packages/store")]
-        VAULT[("ghost vault<br/>secrets")]
-    end
-
-    subgraph HEDERA["Hedera network"]
-        HCS["HCS topics<br/>commits, rounds, ledger"]
-        MN["Mirror Node"]
-        HS["HashScan"]
-        HT["Hedera testnet<br/>HBAR accounts"]
-    end
-
-    UNI["Uniswap Trading API"]
-    ENS["ENSv2 on Sepolia<br/>ghost name under the parent"]
-    BLK["Blocky402<br/>x402 facilitator"]
-
-    WEB -->|"pick and fortune calls with x402 payment"| API
-    HP ---|"signs payments"| WEB
-
-    API -->|"verify and settle payment"| BLK
-    BLK -->|"settles HBAR"| HT
-    API -->|"inserts picks and fortunes, indexes rounds and ledger"| PG
-    API -->|"POST /fortunes, POST /refunds"| GHOST
-    API -->|"reads"| PROTO
-
-    SETTLE -->|"POST /commit, /reveal, /refunds"| GHOST
-    GHOST -->|"POST /internal/swap"| SETTLE
-    SETTLE -->|"quotes and testnet swap"| UNI
-    SETTLE -->|"picks, kv, scoring state"| PG
-    SETTLE -->|"reads payment status"| PROTO
-    SETTLE -->|"setText ghostrace.record with hot key"| ENS
-
-    GHOST -->|"salts and plans"| VAULT
-    GHOST -->|"commit, reveal, fortune commit and reveal, refund cost"| HCS
-    SETTLE -->|"quote, pick, result, settle, revenue, veto"| HCS
-
-    PROTO -->|"reads"| MN
-    HCS -->|"replicated to"| MN
-    MN ---|"explorer links"| HS
-
-    WEB -.->|"reads topics and messages"| MN
-    WEB -.->|"resolves ghost name"| ENS
-```
+<a href="docs/media/architecture-overview.svg">
+  <img src="docs/media/architecture-overview.svg" width="100%" alt="Ghost Race architecture. The browser sends paid picks and fortunes to the API. Ghost and Settlement publish to Hedera, and Verify reads proof from the Mirror Node.">
+</a>
 
 ## Prize map
 
