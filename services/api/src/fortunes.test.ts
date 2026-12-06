@@ -1,8 +1,9 @@
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { commitmentOf } from '@ghost/protocol/hash';
 import { encodeMessage } from '@ghost/protocol/messages';
-import type { FortuneRevealMessage } from '@ghost/protocol/types';
+import type { FortuneRevealMessage, Message } from '@ghost/protocol/types';
 import { insertFortune, updateFortune } from '@ghost/store/fortunes';
 import type { Pool } from 'pg';
 import { startTestDb, type TestDb } from '@ghost/store/testing';
@@ -298,10 +299,67 @@ describe('POST /api/fortunes', () => {
 
 describe('GET /api/fortunes/:id', () => {
   it('returns 404 FORTUNE_NOT_FOUND on an empty store', async () => {
+    const lookup = vi.fn(mirror);
+    mirror = lookup;
     const res = await request(appWith()).get('/api/fortunes/f-00000000');
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe('FORTUNE_NOT_FOUND');
     expect(res.body.error.hint).toBe('Check the link you were given, or buy a new fortune.');
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it.each(['verified', 'tampered', 'missing quote'] as const)('recovers a sale with %s historical evidence without writing a fortune row', async (variant) => {
+    const id = 'f-5b859949';
+    const opensAt = '2026-12-06T10:00:00Z';
+    const plan = { asset: 'ETH', cmp: 'lt' as const, threshold: '3400.00', deadline: DEADLINE, text: 'ETH will stay below $3,400.' };
+    const row = (sequence: number, seconds: number, message: Message) => ({
+      sequence_number: sequence,
+      consensus_timestamp: `${seconds}.000000000`,
+      message: Buffer.from(encodeMessage(message)).toString('base64'),
+    });
+    const closed = Date.parse(DEADLINE) / 1000;
+    const commits = [
+      row(24, Date.parse(opensAt) / 1000 - 1, {
+        v: 1, type: 'commit', game: 'fortune', id, ghost: 'moth.ghost-run.eth', opensAt,
+        closesAt: DEADLINE, commitment: await commitmentOf(plan, HEX),
+      }),
+      row(29, closed + 1, { v: 1, type: 'reveal', game: 'fortune', id, plan, salt: variant === 'tampered' ? 'b'.repeat(64) : HEX }),
+    ];
+    const rounds = [row(59, closed + 2, { v: 1, type: 'result', id, status: 'ok', hit: true, price: '3380.12' })];
+    if (variant !== 'missing quote') {
+      rounds.unshift(row(58, closed + 1, {
+        v: 1, type: 'quote', id, phase: 'close', chainId: 1, tokenIn: 'WETH', tokenOut: 'USDC',
+        amountIn: '1000000000000000000', amountOut: '3380120000', quoteId: 'fortune-quote', requestedAt: DEADLINE,
+      }));
+    }
+    await db.pool.query(
+      "insert into ledger (seq, consensus_ts, kind, source, amount_tinybar, ref) values (9999, $1, 'revenue', 'fortune', 100000000, $2)",
+      [`${closed}.000000000`, id],
+    );
+    try {
+      const lookup = vi.fn((url: string) => Response.json({ messages: url.includes('/0.0.4242/') ? commits : rounds }));
+      mirror = lookup;
+      const app = appWith();
+      const res = await request(app).get(`/api/fortunes/${id}`);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ id, deadline: DEADLINE, commit: { sequence: 24 } });
+      if (variant === 'tampered') {
+        expect(res.body).toMatchObject({ state: 'sealed', reveal: null, outcome: null });
+      } else {
+        expect(res.body).toMatchObject({ state: 'revealed', reveal: { plan, salt: HEX, ref: { sequence: 29 } } });
+        if (variant === 'verified') {
+          expect(res.body.outcome).toMatchObject({ hit: true, price: '3380.12', ref: { sequence: 59 }, closeQuote: { ref: { sequence: 58 } } });
+        } else {
+          expect(res.body.outcome).toBeNull();
+        }
+      }
+      expect((await request(app).get(`/api/fortunes/${id}`)).body).toEqual(res.body);
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(await rows()).toEqual([]);
+      expect(ghostCalls).toEqual([]);
+    } finally {
+      await db.pool.query('delete from ledger where seq = 9999');
+    }
   });
 
   it('shows a sealed fortune with null reveal and outcome', async () => {
