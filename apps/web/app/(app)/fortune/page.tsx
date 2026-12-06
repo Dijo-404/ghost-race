@@ -53,8 +53,9 @@ export default function FortunePage() {
             error={error}
             onBuy={buy}
             account={account}
-            configured={SERVER_PAYER_FALLBACK || Boolean(env.walletConnectProjectId)}
+            configured={env.useMock || SERVER_PAYER_FALLBACK || Boolean(env.walletConnectProjectId)}
             serverPayer={SERVER_PAYER_FALLBACK}
+            mock={env.useMock}
           />
         </div>
         <section aria-labelledby="stages" className="lg:col-span-7">

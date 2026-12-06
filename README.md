@@ -123,15 +123,28 @@ Work is split into labelled [GitHub issues](https://github.com/Dijo-404/ghost-ra
 
 ## Prize map
 
-Sponsor tracks we entered. Live IDs, message counts and quote IDs are generated from the Hedera Mirror Node (testnet) into [docs/live.md](docs/live.md). HashScan links were not checked from our build environment (HashScan returned HTTP 404 to non-browser clients), so open them in a browser to confirm.
+Live topic IDs, message counts and quote IDs are recorded in [docs/live.md](docs/live.md).
 
 | Prize | How we used it | Files | Live IDs | Explorer links |
 | --- | --- | --- | --- | --- |
-| Hedera (Most Profitable Agent and Smartest DeFi Agent, one partner) | Hedera Consensus Service is the public record. The `commits` topic holds the sealed commit and the reveal. The `rounds` topic holds quotes, picks, results and settlements, and the `ledger` topic holds revenue and cost entries (threshold key of ghost and operator). Paid routes use x402 with the Blocky402 facilitator on Hedera testnet, and paid entries settle live. | `services/ghost/src/ghost/hcs.py`, `services/settlement/src/hcs.ts`, `services/settlement/src/ledger.ts`, `services/api/src/indexer/`, `packages/protocol/src/mirror.ts`, `packages/protocol/src/verify.ts`, `scripts/src/topics.ts`, `scripts/src/accounts.ts`, `docs/x402.md` | Topics: `0.0.11729595` (commits, memo `ghost-race:commits`), `0.0.11729596` (rounds), `0.0.11729597` (ledger). Ghost account `0.0.11729591`. Operator account `0.0.11717277`. Message counts are in docs/live.md. | [commits](https://hashscan.io/testnet/topic/0.0.11729595), [rounds](https://hashscan.io/testnet/topic/0.0.11729596), [ledger](https://hashscan.io/testnet/topic/0.0.11729597), [ghost account](https://hashscan.io/testnet/account/0.0.11729591), [operator account](https://hashscan.io/testnet/account/0.0.11717277). x402 payments settle live; see [docs/x402.md](docs/x402.md). |
-| Uniswap (Best Uniswap API integration) | Uniswap Trading API prices each round: opening and closing quotes, WETH to USDC on Ethereum mainnet (`QUOTE_CHAIN_ID=1`). The ghost's revealed plan executes as a testnet swap on Sepolia (`SWAP_CHAIN_ID=11155111`) through the Sepolia router, with Permit2 approvals. Every swap passes the guardrails (kill switch, per-swap and daily caps, slippage) before it is sent. | `services/settlement/src/uniswap.ts`, `services/settlement/src/swap.ts`, `services/settlement/src/guardrails.ts`, `scripts/src/route.ts`, `FEEDBACK.md` | Live facts (2026-12-04 probe, quote calls only): mainnet quote of 1 WETH to USDC returned 1583.77 USDC; Sepolia and Unichain Sepolia quotes returned, and the probe calls those pools thin. Live round quote IDs are listed in docs/live.md. No swap transaction hash or approval is recorded yet. | No swap has run live yet. |
-| ENS (AI agents with ENSv2) | The ghost has an ENSv2 name on Sepolia. The hot key is meant to write the `ghostrace.record` text record only, and the negative run below tests that it cannot change the payout address. The frontend resolves the name and reads the record instead of hard-coding it. | `scripts/src/ens.ts`, `scripts/src/negative.ts`, `services/settlement/src/ens.ts`, `services/settlement/src/jobs/records.ts`, `apps/web/lib/ens.ts` | Parent name `ghost-run.eth` (registered on Sepolia, reported by the team; not checked from this repo). Ghost name `moth.ghost-run.eth`, with `ghostrace.record` written live. The resolver address is set in `scripts/src/ens.ts`. | The hot key's `setAddr` was rejected as expected (`EACUnauthorizedAccountRoles`): [0xc0619bd3e1aa297fdf42b480fabbc65444e842b210aa0175ab2330c551e5b41d](https://sepolia.etherscan.io/tx/0xc0619bd3e1aa297fdf42b480fabbc65444e842b210aa0175ab2330c551e5b41d). |
+| Hedera Smartest DeFi Agent | HCS proofs and x402 receipts | [HCS writer](services/ghost/src/ghost/hcs.py), [Verify](packages/protocol/src/verify.ts) | [Topics and accounts](#hedera-testnet-evidence) | [Public ledger](https://ghost-race-psi.vercel.app/ledger) |
+| Best Uniswap API Integration | Mainnet WETH/USDC quotes score each round | [Quotes](services/settlement/src/uniswap.ts), [Swaps](services/settlement/src/swap.ts) | [Quote IDs](docs/live.md#latest-quotes) | [Live Verify](https://ghost-race-psi.vercel.app/verify) |
+| AI Agents with ENSv2 | A scoped hot key writes `ghostrace.record` | [Writer](services/settlement/src/ens.ts), [Resolver](apps/web/lib/ens.ts) | `moth.ghost-run.eth` | [Rejected payout write](#ens-evidence) |
 
-Which parts are live today: the three topics and the two accounts exist on Hedera testnet, the race loop has run there, paid x402 entries settle with refunds, and the ENS records are written on Sepolia. The quote probes ran against the real Uniswap API. No Sepolia swap has executed yet.
+### Hedera testnet evidence
+
+- Seals and reveals are published to the [commits topic](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11729595).
+- Quotes, picks, results and settlements are published to the [rounds topic](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11729596).
+- Revenue and costs are published to a topic that accepts the ghost or operator signer. [Ledger topic](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11729597).
+- The ghost and operator accounts are on testnet. CLI payments and a winning-pick refund settled over x402. [Ghost account](https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11729591) · [Operator account](https://testnet.mirrornode.hedera.com/api/v1/accounts/0.0.11717277) · [x402 flow](docs/x402.md)
+
+### Uniswap evidence
+
+The December 4 probe quoted 1 WETH at 1583.77 USDC on Ethereum mainnet. Sepolia and Unichain Sepolia also returned quotes from thin pools. Directional plans can send a Sepolia swap through Permit2 after the kill switch, spend caps and slippage checks pass. The live ghost seals FLAT, so there is no swap transaction to link. [Dated probe log](FEEDBACK.md).
+
+### ENS evidence
+
+The app resolves `moth.ghost-run.eth` on Sepolia. The hot key wrote `ghostrace.record`, and its payout address change reverted with `EACUnauthorizedAccountRoles`. [Failed `setAddr` transaction](https://sepolia.etherscan.io/tx/0xc0619bd3e1aa297fdf42b480fabbc65444e842b210aa0175ab2330c551e5b41d).
 
 ## Honest limits
 
@@ -143,9 +156,8 @@ Which parts are live today: the three topics and the two accounts exist on Heder
 - **Browser payment is untested with a real wallet.** The web app builds a partially signed x402 v2 transfer for HashPack to sign, the same payload the CLI payer sends, and that payload settles through the facilitator (see [docs/x402.md](docs/x402.md)). No one has run it with a real HashPack wallet and a WalletConnect project yet.
 - **Live evidence.** The hosted app reads production rounds. The race loop on HCS, CLI-paid entries, a refund, a paid fortune, ENS writes and the failed `setAddr` are recorded in [docs/live.md](docs/live.md). A browser HashPack payment and a Sepolia swap remain unverified.
 - **The ghost seals FLAT.** All 12 rounds in the recorded live run show `swap_skipped` (`not_planned`) in Verify. A separate held-out ETH/USD check returned Brier 0.2497 against 0.2500 for a fixed 50% probability (`n=5,760`). Deployment kept the existing coefficients. See [docs/backtest.md](docs/backtest.md).
-- **HashScan links.** HashScan pages render in a browser but answer HTTP 404 to curl, so a script cannot check them; they were opened in a browser on 2026-12-05.
 - **Ledger rules.** Revenue and cost are in tinybar. Sepolia gas is shown separately and never added to tinybar. The operator and seeded test players are excluded from revenue and listed as `teamAccounts` in the [live ledger API](https://ghost-race.onrender.com/api/ledger).
-- **Prize claims need evidence.** We claim the Hedera Most Profitable Agent prize only with 15 or more distinct outside payers in `/api/ledger`.
+- **Prize claims need evidence.** The ledger showed 0 distinct outside payers on December 6. Most Profitable Agent requires at least 15, so the submission leaves it unclaimed.
 - **ENS scope.** Confirmed live: the ghost hot key holds `setText` on `ghostrace.record` only (a per-key grant) and cannot write `addr`; its `setAddress` call reverted with `EACUnauthorizedAccountRoles` (see the failed `setAddr` transaction in [docs/live.md](docs/live.md)).
 
 ## License

@@ -1,8 +1,9 @@
 # Uniswap API feedback
 
-Written as we go. Submitted with the Uniswap Developer Feedback Form.
+## Probe log
 
-Status on 2026-12-04: one live probe with a real API key, quote calls only, no funds moved (issue #18 comment https://github.com/Dijo-404/ghost-race/issues/18#issuecomment-7414205653; same text in issue #51 comment https://github.com/Dijo-404/ghost-race/issues/51#issuecomment-7414206213). No swap, approval check, rate-limit test or key-less call is recorded yet. Entries cite live responses, code, tests and issue comments. Anything not observed live is marked "not yet observed".
+- 2026-12-04: The initial live probe made quote calls without moving funds. [Issue #18](https://github.com/Dijo-404/ghost-race/issues/18#issuecomment-7414205653).
+- 2026-12-05: Follow-up probes confirmed HTTP 200 for `/check_approval` and HTTP 401 for an unauthenticated `/quote`. Live swap execution remains unverified. [Probe details](#docs-gaps).
 
 ## What worked
 
@@ -48,9 +49,13 @@ Summary (under 120 words):
 
 Ghost Race uses Uniswap Trading API quotes to price five-minute rounds on Ethereum mainnet. Live mainnet and Sepolia quotes and `/check_approval` succeeded. `/quote` required `swapper`, and `BEST_PRICE` returned a UniswapX quote without `quote.output.amount`. A burst of 14 quotes returned eight HTTP 200 and six HTTP 429 responses. The Sepolia UP quote breached our independent price limit, so the executor would veto it. Live swap execution and its response shape remain unverified. See the [dated probe log](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md).
 
-Short answers:
+The [Uniswap Hackathon Feedback form](https://developers.uniswap.org/hackathon-feedback) was checked on December 6. Use the summary for the project description and the following answers for the technical fields.
 
-- What worked: mainnet and Sepolia quotes returned live, and `slippageTolerance` was echoed back.
-- What broke: `/quote` returned `400 "swapper" is required` without a swapper; `BEST_PRICE` alone returned a `DUTCH_V2` quote with no `quote.output.amount`.
-- Docs gaps: live probes confirmed `/check_approval` and HTTP 429. The live `/swap` request and response remain unverified.
-- Overall rating: usable for round quotes once the required fields and quote types were clear.
+- The hackathon was ETHGlobal Agentic Markets. The project is agentic, and the integration succeeded for live round quotes.
+- The biggest blocker was that `/quote` required `swapper`, and `BEST_PRICE` could return a `DUTCH_V2` quote with the output amount in a different field.
+- The hardest part of building the agent was finding a Sepolia route close enough to the mainnet reference price to pass the agent's safety limit.
+- We used technical documentation.
+- A complete example would help if it showed fields for each quote type, exact-amount Permit2 approvals, and how to pass the resulting data to `/swap`.
+- Mainnet and Sepolia quotes returned live and echoed `slippageTolerance`. The live `/swap` response shape remains unverified.
+
+The submitter supplies contact details, elapsed integration time, ratings, future plans and consent based on their own experience.
