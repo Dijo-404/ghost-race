@@ -4,6 +4,7 @@ import { failPendingRefund, markRefundDone, recordPendingRefund, type FortunesRo
 import { getFortune, insertFortune, PaymentReplayedError } from '@ghost/store/fortunes';
 import { ctxOf, type Ctx } from '../ctx.js';
 import { ApiError } from '../errors.js';
+import { historicalFortune } from '../fortune-history.js';
 import { fetchReveal, requestRefund, sealFortune } from '../ghostclient.js';
 import { paywall } from '../paywall.js';
 import { hcsRef } from '../ref.js';
@@ -201,6 +202,11 @@ export function fortuneRouter(fortunePaywall: RequestHandler): Router {
     const id = String(req.params.id);
     const row = await getFortune(ctx.pool(), id);
     if (!row) {
+      const recovered = await historicalFortune(ctx, id);
+      if (recovered) {
+        res.json(recovered);
+        return;
+      }
       throw new ApiError(404, 'FORTUNE_NOT_FOUND', `No fortune ${id} exists.`, 'Check the link you were given, or buy a new fortune.');
     }
     const base = {
