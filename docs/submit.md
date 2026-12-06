@@ -14,7 +14,7 @@ Submit through the Hacker Dashboard by **December 6, 2026 at 22:30 IST (17:00 UT
 | Track and reuse disclosure | Ready | Classic. First tracked project commit is December 4. AlphaProof is outside this submission. [Track](../AI_USAGE.md#track) |
 | AI attribution and spec-driven artifacts | Ready | [AI usage](../AI_USAGE.md) · [Spec](spec.md) · [Prompts and planning references](prompts/README.md) |
 | Demo video | Team action | Record and upload from the [three-minute script](demo.md). Add its URL to the README once published. |
-| Uniswap feedback form | Team action | Submit the [prepared answers](../FEEDBACK.md#form-text) and include the [public feedback file](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md). [Official form](https://developers.uniswap.org/hackathon-feedback) |
+| Uniswap feedback form | Submitted December 6 | Uniswap confirmed receipt of the form with the [public feedback file](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md). |
 | Live HashPack browser payment | Open | Check the funded wallet flow and save the transaction ID. [#48](https://github.com/Dijo-404/ghost-race/issues/48) |
 | Two teammate wallet walkthroughs | Open | Record the two dry runs after their wallet approvals. [Playtest](playtest.md) · [#68](https://github.com/Dijo-404/ghost-race/issues/68) |
 | Uptime through judging | Monitoring configured | [API health](https://ghost-race.onrender.com/api/health) · [Workflow](../.github/workflows/uptime.yml) |
