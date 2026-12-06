@@ -48,6 +48,19 @@ describe('SiteNav mobile menu', () => {
     expect(document.body.style.overflow).toBe('')
     expect(document.activeElement).toBe(toggle())
   })
+
+  it('closes when keyboard focus leaves the header', () => {
+    const outside = document.body.appendChild(document.createElement('button'))
+    try {
+      act(() => toggle().click())
+      host.querySelector<HTMLElement>('#site-menu a')?.focus()
+      act(() => outside.focus())
+      expect(host.querySelector('#site-menu')).toBeNull()
+      expect(document.body.style.overflow).toBe('')
+    } finally {
+      outside.remove()
+    }
+  })
 })
 
 describe('SiteNav resize', () => {

@@ -37,7 +37,12 @@ export function SiteNav() {
   }, [open])
 
   return (
-    <header className="sticky top-0 z-40 border-b border-edge bg-ink/90 backdrop-blur">
+    <header
+      onBlur={(event) => {
+        if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}
+      className="sticky top-0 z-40 border-b border-edge bg-ink/90 backdrop-blur"
+    >
       <Container className="flex h-16 items-center gap-4 md:gap-6">
         <Wordmark />
         <nav aria-label="Main" className="ml-auto hidden md:block">
