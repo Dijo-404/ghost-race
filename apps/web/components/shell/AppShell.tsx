@@ -41,11 +41,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <div className="lg:pl-60">
         <header className="sticky top-0 z-30 border-b border-line bg-ink/90 backdrop-blur">
-          <div className="flex h-16 items-center gap-2 px-6 md:gap-4 md:px-8">
+          <div className="flex h-16 items-center gap-1 px-3 sm:gap-2 sm:px-6 md:gap-4 md:px-8">
             <div className="lg:hidden">
               <Wordmark />
             </div>
-            <div className="ml-auto flex min-w-0 items-center gap-2 md:gap-4">
+            <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2 md:gap-4">
               <RoundStatusPill />
               <UtcClock className="hidden md:inline-flex md:min-h-11 md:items-center" />
               <WalletChip />
