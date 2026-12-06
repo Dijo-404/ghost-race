@@ -109,11 +109,44 @@ At the seal, the ghost computes the ETH price return over the last 15 minutes in
 | protocol | `packages/protocol` | Hashing (JCS), constants, scoring, verify rules, Mirror Node reader |
 | store | `packages/store` | Postgres cache schema and queries |
 
-The Hedera topics are the source of truth. The Postgres cache can be rebuilt from the Mirror Node. Each topic's submit key is held by our services, so nobody else can write to it, and anyone can read all three through the Mirror Node. The full diagrams (components, one round, pick hand-off, verify trust boundary) are in [docs/architecture.md](docs/architecture.md).
+The Hedera topics are the source of truth. The Postgres cache can be rebuilt from the Mirror Node. Each topic's submit key is held by our services, so nobody else can write to it, and anyone can read all three through the Mirror Node. [Detailed architecture](docs/architecture.md)
 
 <a href="docs/media/architecture-overview.svg">
   <img src="docs/media/architecture-overview.svg" width="100%" alt="Ghost Race architecture. The browser sends paid picks and fortunes to the API. Ghost and Settlement publish to Hedera, and Verify reads proof from the Mirror Node.">
 </a>
+
+<details>
+<summary><strong>Round lifecycle</strong></summary>
+
+<a href="docs/media/round-lifecycle.svg">
+  <img src="docs/media/round-lifecycle.svg" width="100%" alt="Sequence diagram showing the ghost seal at T minus 60 seconds, the opening and closing Uniswap quotes, the reveal, and settlement on Hedera.">
+</a>
+
+[Round messages and timing](docs/architecture.md#diagram-b-one-round-t60-s-to-settle)
+
+</details>
+
+<details>
+<summary><strong>Paid picks and refunds</strong></summary>
+
+<a href="docs/media/paid-pick-flow.svg">
+  <img src="docs/media/paid-pick-flow.svg" width="100%" alt="Flowchart showing x402 eligibility checks, wallet signing, Blocky402 settlement, handling of duplicate and replayed payments, and publication or refunds based on Mirror Node timestamps.">
+</a>
+
+[Payment and refund handoffs](docs/architecture.md#diagram-c-pick-refund-and-seal-failure-hand-offs)
+
+</details>
+
+<details>
+<summary><strong>Verification and post-quantum proof</strong></summary>
+
+<a href="docs/media/round-verification.svg">
+  <img src="docs/media/round-verification.svg" width="100%" alt="Trust-boundary diagram showing six browser checks against Hedera evidence and an optional detached ML-DSA-65 signature verified locally against the pinned deployment key.">
+</a>
+
+[Verify trust boundary](docs/architecture.md#diagram-d-verify-trust-boundary)
+
+</details>
 
 ## Prize map
 

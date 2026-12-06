@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 760 1068" width="760" height="1068" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="paid-pick-flow-title paid-pick-flow-desc" font-family="Inter, Arial, Liberation Sans, DejaVu Sans, sans-serif" id="paid-pick-flow-root">
+      <title id="paid-pick-flow-title">Paid pick and refund paths</title>
+      <desc id="paid-pick-flow-desc">The API checks eligibility, settles x402 payment through Blocky402 and saves a pending pick so settlement can verify it on Hedera, publish it or request a refund.</desc>
+      <defs>
+      <style>#paid-pick-flow-root { color: #f7f8f8; font-family: Inter, Arial, Liberation Sans, DejaVu Sans, sans-serif; }
+      #paid-pick-flow-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#paid-pick-flow-root .diagram-container { overflow-x: visible; }
+}</style>
+        <marker id="paid-pick-flow-call" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 Z" fill="#9aa3b4"/>
+        </marker>
+        <marker id="paid-pick-flow-read" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 Z" fill="#9fb6d9"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="760" height="1068" rx="8" fill="#0f1011" stroke="none"/>
+      <text x="36" y="54" font-size="34" font-weight="650" fill="#f7f8f8" text-anchor="start">Paid pick and refund paths</text>
+      <text x="36" y="87" font-size="17" font-weight="400" fill="#d0d6e0" text-anchor="start">One 0.5 HBAR testnet entry, from x402 preflight to Hedera evidence.</text>
+      <line x1="250" y1="212" x2="250" y2="268" stroke="#9aa3b4" stroke-width="2" marker-end="url(#paid-pick-flow-call)"/>
+      <line x1="456" y1="172" x2="508" y2="172" stroke="#9aa3b4" stroke-width="2" marker-end="url(#paid-pick-flow-call)"/>
+      <line x1="250" y1="440" x2="250" y2="460" stroke="#9aa3b4" stroke-width="2" marker-end="url(#paid-pick-flow-call)"/>
+      <line x1="250" y1="540" x2="250" y2="592" stroke="#9aa3b4" stroke-width="2" marker-end="url(#paid-pick-flow-call)"/>
+      <line x1="456" y1="500" x2="508" y2="500" stroke="#9aa3b4" stroke-width="2" marker-end="url(#paid-pick-flow-call)"/>
+      <line x1="250" y1="724" x2="250" y2="760" stroke="#9aa3b4" stroke-width="2" marker-end="url(#paid-pick-flow-call)"/>
+      <line x1="250" y1="840" x2="250" y2="888" stroke="#9aa3b4" stroke-width="2" marker-end="url(#paid-pick-flow-call)"/>
+      <line x1="456" y1="800" x2="508" y2="800" stroke="#9aa3b4" stroke-width="2" marker-end="url(#paid-pick-flow-call)"/>
+      <polygon points="250,132 456,172 250,212 44,172" fill="#1c1d20" stroke="#4e5360" stroke-width="2"/>
+      <text x="250" y="179" font-size="21" font-weight="650" fill="#f7f8f8" text-anchor="middle">Entry eligible?</text>
+      <polygon points="250,460 456,500 250,540 44,500" fill="#1c1d20" stroke="#4e5360" stroke-width="2"/>
+      <text x="250" y="507" font-size="21" font-weight="650" fill="#f7f8f8" text-anchor="middle">Duplicate or replay?</text>
+      <polygon points="250,760 456,800 250,840 44,800" fill="#1c1d20" stroke="#4e5360" stroke-width="2"/>
+      <text x="250" y="807" font-size="21" font-weight="650" fill="#f7f8f8" text-anchor="middle">In the paid entry window?</text>
+      <text x="266" y="244" font-size="14" font-weight="650" fill="#9fb6d9" text-anchor="start">YES</text>
+      <text x="266" y="569" font-size="14" font-weight="650" fill="#9fb6d9" text-anchor="start">NO</text>
+      <text x="266" y="870" font-size="14" font-weight="650" fill="#9fb6d9" text-anchor="start">YES</text>
+      <text x="482" y="160" font-size="14" font-weight="650" fill="#9fb6d9" text-anchor="middle">NO</text>
+      <text x="482" y="488" font-size="14" font-weight="650" fill="#9fb6d9" text-anchor="middle">YES</text>
+      <text x="482" y="788" font-size="14" font-weight="650" fill="#9fb6d9" text-anchor="middle">NO</text>
+      <rect x="44" y="268" width="412" height="172" rx="8" fill="#1b1d32" stroke="#828fff"/>
+      <text x="60" y="299" font-size="20" font-weight="650" fill="#f7f8f8" text-anchor="start">Request, sign and settle</text>
+      <text x="60" y="326" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">POST /api/rounds/:id/pick → 402</text>
+<text x="60" y="346" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">PAYMENT-REQUIRED · HashPack signs</text>
+<text x="60" y="366" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Retry with PAYMENT-SIGNATURE</text>
+<text x="60" y="386" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Check payee, amount, chain and fee payer</text>
+<text x="60" y="406" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Blocky402 settles the Hedera transfer</text>
+      <rect x="44" y="592" width="412" height="132" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="60" y="623" font-size="20" font-weight="650" fill="#f7f8f8" text-anchor="start">Save the pending pick</text>
+      <text x="60" y="650" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Store payer and paymentTx with null hcs_seq.</text>
+<text x="60" y="674" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Worker checks the transfer on Mirror Node</text>
+<text x="60" y="698" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">and uses its consensus timestamp.</text>
+      <rect x="44" y="888" width="412" height="112" rx="8" fill="#1b1d32" stroke="#828fff"/>
+      <text x="60" y="919" font-size="20" font-weight="650" fill="#f7f8f8" text-anchor="start">Publish the accepted pick</text>
+      <text x="60" y="946" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Pick on rounds. Revenue on ledger.</text>
+<text x="60" y="970" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Store hcs_seq and ledger_seq in Postgres.</text>
+      <rect x="508" y="116" width="216" height="120" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="524" y="147" font-size="17" font-weight="650" fill="#f7f8f8" text-anchor="start">Preflight reject</text>
+      <text x="524" y="174" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">ENTRY_CLOSED</text>
+<text x="524" y="194" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">PICK_IN_PROGRESS</text>
+<text x="524" y="214" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">ALREADY_PICKED</text>
+      <rect x="508" y="436" width="216" height="148" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="524" y="467" font-size="17" font-weight="650" fill="#f7f8f8" text-anchor="start">Handle the receipt</text>
+      <text x="524" y="494" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">Reused receipt</text>
+<text x="524" y="514" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">PAYMENT_REPLAYED</text>
+<text x="524" y="534" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">Paid duplicate</text>
+<text x="524" y="554" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">ALREADY_PICKED</text>
+<text x="524" y="574" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">Operator refund record</text>
+      <rect x="508" y="740" width="216" height="128" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="524" y="771" font-size="17" font-weight="650" fill="#f7f8f8" text-anchor="start">Refund a late entry</text>
+      <text x="524" y="798" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">Ghost returns the fee and</text>
+<text x="524" y="818" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">writes a ledger cost.</text>
+<text x="524" y="838" font-size="13" font-weight="400" fill="#d0d6e0" text-anchor="start">Settlement saves refundTx.</text>
+      <text x="44" y="1032" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Settlement waits for Mirror evidence and rejects transfers it cannot verify.</text>
+    </svg>

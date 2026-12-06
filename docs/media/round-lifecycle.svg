@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 760 1092" width="760" height="1092" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="round-lifecycle-title round-lifecycle-desc" font-family="Inter, Arial, Liberation Sans, DejaVu Sans, sans-serif" id="round-lifecycle-root">
+      <title id="round-lifecycle-title">Round lifecycle</title>
+      <desc id="round-lifecycle-desc">Settlement schedules the seal, opening and closing quotes and reveal, then publishes the score and per-pick settlement records to Hedera.</desc>
+      <defs>
+      <style>#round-lifecycle-root { color: #f7f8f8; font-family: Inter, Arial, Liberation Sans, DejaVu Sans, sans-serif; }
+      #round-lifecycle-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#round-lifecycle-root .diagram-container { overflow-x: visible; }
+}</style>
+        <marker id="round-lifecycle-call" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 Z" fill="#9aa3b4"/>
+        </marker>
+        <marker id="round-lifecycle-read" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 Z" fill="#9fb6d9"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="760" height="1092" rx="8" fill="#0f1011" stroke="none"/>
+      <text x="36" y="54" font-size="34" font-weight="650" fill="#f7f8f8" text-anchor="start">Round lifecycle</text>
+      <text x="36" y="87" font-size="17" font-weight="400" fill="#d0d6e0" text-anchor="start">Commit, quote, reveal and score a five-minute ETH round.</text>
+      <line x1="108" y1="172" x2="108" y2="1000" stroke="#4e5360" stroke-dasharray="3 4"/>
+      <line x1="288" y1="172" x2="288" y2="1000" stroke="#4e5360" stroke-dasharray="3 4"/>
+      <line x1="476" y1="172" x2="476" y2="1000" stroke="#4e5360" stroke-dasharray="3 4"/>
+      <line x1="656" y1="172" x2="656" y2="1000" stroke="#4e5360" stroke-dasharray="3 4"/>
+      <rect x="36" y="192" width="688" height="40" rx="4" fill="#151619" stroke="#34363c"/>
+      <rect x="36" y="360" width="688" height="40" rx="4" fill="#151619" stroke="#34363c"/>
+      <rect x="36" y="572" width="688" height="40" rx="4" fill="#151619" stroke="#34363c"/>
+      <rect x="36" y="916" width="688" height="40" rx="4" fill="#151619" stroke="#34363c"/>
+      <line x1="108" y1="256" x2="288" y2="256" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <line x1="288" y1="300" x2="656" y2="300" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <line x1="108" y1="424" x2="476" y2="424" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <line x1="476" y1="468" x2="108" y2="468" stroke="#9fb6d9" stroke-width="2" marker-end="url(#round-lifecycle-read)" stroke-dasharray="6 5"/>
+      <line x1="108" y1="512" x2="656" y2="512" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <line x1="108" y1="636" x2="476" y2="636" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <line x1="476" y1="680" x2="108" y2="680" stroke="#9fb6d9" stroke-width="2" marker-end="url(#round-lifecycle-read)" stroke-dasharray="6 5"/>
+      <line x1="108" y1="724" x2="656" y2="724" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <line x1="108" y1="768" x2="288" y2="768" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <line x1="288" y1="888" x2="656" y2="888" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <line x1="108" y1="984" x2="656" y2="984" stroke="#9aa3b4" stroke-width="2" marker-end="url(#round-lifecycle-call)"/>
+      <rect x="36" y="120" width="144" height="52" rx="8" fill="#1b1d32" stroke="#828fff"/>
+      <text x="108" y="152" font-size="19" font-weight="650" fill="#f7f8f8" text-anchor="middle">Settlement</text>
+      <rect x="216" y="120" width="144" height="52" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="288" y="152" font-size="19" font-weight="650" fill="#f7f8f8" text-anchor="middle">Ghost</text>
+      <rect x="404" y="120" width="144" height="52" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="476" y="152" font-size="19" font-weight="650" fill="#f7f8f8" text-anchor="middle">Uniswap</text>
+      <rect x="584" y="120" width="144" height="52" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="656" y="152" font-size="19" font-weight="650" fill="#f7f8f8" text-anchor="middle">Hedera HCS</text>
+      <text x="52" y="218" font-size="15" font-weight="650" fill="#9fb6d9" text-anchor="start">T−60 S</text>
+      <text x="216" y="218" font-size="20" font-weight="650" fill="#f7f8f8" text-anchor="start">Seal the decision</text>
+      <text x="52" y="386" font-size="15" font-weight="650" fill="#9fb6d9" text-anchor="start">T0</text>
+      <text x="216" y="386" font-size="20" font-weight="650" fill="#f7f8f8" text-anchor="start">Open quotes and entries</text>
+      <text x="52" y="598" font-size="15" font-weight="650" fill="#9fb6d9" text-anchor="start">T0 + 5 MIN</text>
+      <text x="216" y="598" font-size="20" font-weight="650" fill="#f7f8f8" text-anchor="start">Close quotes and reveal</text>
+      <text x="52" y="942" font-size="15" font-weight="650" fill="#9fb6d9" text-anchor="start">AFTER REVEAL</text>
+      <text x="216" y="942" font-size="20" font-weight="650" fill="#f7f8f8" text-anchor="start">Score and settle</text>
+      <rect x="128" y="228" width="140" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="198" y="244" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">POST /commit</text>
+      <rect x="287" y="272" width="370" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="472" y="288" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">commits · SHA-256(JCS(plan) | salt)</text>
+      <rect x="187" y="396" width="210" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="292" y="412" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">1 WETH → USDC quote</text>
+      <rect x="187" y="440" width="210" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="292" y="456" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">amountOut + quoteId</text>
+      <rect x="242" y="484" width="280" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="382" y="500" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">rounds · quote, phase=open</text>
+      <rect x="187" y="608" width="210" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="292" y="624" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">Request close quote</text>
+      <rect x="187" y="652" width="210" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="292" y="668" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">amountOut + quoteId</text>
+      <rect x="237" y="696" width="290" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="382" y="712" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">rounds · quote, phase=close</text>
+      <rect x="128" y="740" width="140" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="198" y="756" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">POST /reveal</text>
+      <rect x="312" y="860" width="320" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="472" y="876" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">commits · reveal plan and salt</text>
+      <rect x="197" y="956" width="370" height="21" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="382" y="972" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="middle">rounds · result and per-pick settle</text>
+      <rect x="64" y="316" width="632" height="34" rx="4" fill="#0f1011" stroke="none"/>
+      <text x="76" y="339" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">Ghost keeps the plan and salt in its vault until reveal.</text>
+      <rect x="64" y="528" width="632" height="34" rx="4" fill="#0f1011" stroke="none"/>
+      <text x="76" y="551" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">Players send UP or DOWN during the first 60 seconds.</text>
+      <rect x="64" y="784" width="632" height="62" rx="4" fill="#0f1011" stroke="none"/>
+      <text x="76" y="807" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">Directional moves may call /internal/swap after guardrails.</text>
+<text x="76" y="832" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">FLAT skips execution. Missing quotes can void the round.</text>
+      <rect x="64" y="1008" width="632" height="62" rx="4" fill="#0f1011" stroke="none"/>
+      <text x="76" y="1031" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">The two quotes determine the score. Ghost sends eligible refunds.</text>
+<text x="76" y="1056" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">Settlement also updates the ghost’s ENS text record.</text>
+    </svg>

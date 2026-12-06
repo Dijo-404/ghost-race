@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 760 956" width="760" height="956" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="round-verification-title round-verification-desc" font-family="Inter, Arial, Liberation Sans, DejaVu Sans, sans-serif" id="round-verification-root">
+      <title id="round-verification-title">How Verify checks a round</title>
+      <desc id="round-verification-desc">The browser checks six protocol rules using ENS and Hedera Mirror Node, and can independently check a detached signature over the same round evidence with a pinned deployment key.</desc>
+      <defs>
+      <style>#round-verification-root { color: #f7f8f8; font-family: Inter, Arial, Liberation Sans, DejaVu Sans, sans-serif; }
+      #round-verification-root .diagram-container { width: 100%; overflow-x: auto; }
+      @media print {
+#round-verification-root .diagram-container { overflow-x: visible; }
+}</style>
+        <marker id="round-verification-call" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 Z" fill="#9aa3b4"/>
+        </marker>
+        <marker id="round-verification-read" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 0 L 10 5 L 0 10 Z" fill="#9fb6d9"/>
+        </marker>
+      </defs>
+      <rect x="0" y="0" width="760" height="956" rx="8" fill="#0f1011" stroke="none"/>
+      <text x="36" y="54" font-size="34" font-weight="650" fill="#f7f8f8" text-anchor="start">How Verify checks a round</text>
+      <text x="36" y="87" font-size="17" font-weight="400" fill="#d0d6e0" text-anchor="start">Six browser checks and an optional ML-DSA-65 signature.</text>
+      <rect x="32" y="320" width="412" height="600" rx="8" fill="#151619" stroke="#34363c"/>
+      <rect x="468" y="320" width="260" height="396" rx="8" fill="#151619" stroke="#34363c"/>
+      <path d="M 292 248 V 272 Q 292 280 284 280 H 248 Q 240 280 240 288 V 368" fill="none" stroke="#9fb6d9" stroke-width="2" marker-end="url(#round-verification-read)" stroke-dasharray="6 5"/>
+      <path d="M 468 248 V 272 Q 468 280 476 280 H 590 Q 598 280 598 288 V 368" fill="none" stroke="#9fb6d9" stroke-width="2" marker-end="url(#round-verification-read)" stroke-dasharray="6 5"/>
+      <path d="M 598 672 V 774 Q 598 782 590 782 H 420" fill="none" stroke="#9fb6d9" stroke-width="2" marker-end="url(#round-verification-read)" stroke-dasharray="6 5"/>
+      <rect x="112" y="124" width="536" height="124" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="132" y="160" font-size="25" font-weight="650" fill="#f7f8f8" text-anchor="start">Public data</text>
+      <text x="132" y="193" font-size="17" font-weight="400" fill="#d0d6e0" text-anchor="start">ENS resolves the ghost’s topic IDs.</text>
+<text x="132" y="221" font-size="17" font-weight="400" fill="#d0d6e0" text-anchor="start">Mirror Node serves messages and timestamps.</text>
+      <text x="48" y="348" font-size="15" font-weight="650" fill="#9fb6d9" text-anchor="start">PLAYER BROWSER</text>
+      <text x="484" y="348" font-size="13" font-weight="650" fill="#9fb6d9" text-anchor="start">VERCEL SIGNER</text>
+      <rect x="52" y="368" width="368" height="304" rx="8" fill="#1b1d32" stroke="#828fff"/>
+      <text x="68" y="405" font-size="24" font-weight="650" fill="#f7f8f8" text-anchor="start">Verify round</text>
+      <text x="68" y="433" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">Check the public evidence locally.</text>
+      <text x="68" y="468" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">1   One commit per ghost and round</text>
+<text x="68" y="498" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">2   Commit lands before open</text>
+<text x="68" y="528" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">3   Plan and salt match the hash</text>
+<text x="68" y="558" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">4   Reveal lands after close</text>
+<text x="68" y="588" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">5   Quotes reproduce the score</text>
+<text x="68" y="618" font-size="16" font-weight="400" fill="#d0d6e0" text-anchor="start">6   Compare any swap with the plan</text>
+      <rect x="488" y="368" width="220" height="304" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="504" y="405" font-size="19" font-weight="650" fill="#f7f8f8" text-anchor="start">Attest scored race</text>
+      <text x="504" y="438" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Read public evidence.</text>
+<text x="504" y="465" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Recheck rules 1–5.</text>
+<text x="504" y="492" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Require a score.</text>
+<text x="504" y="519" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Canonicalize evidence.</text>
+<text x="504" y="546" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Sign with ML-DSA-65.</text>
+      <text x="504" y="593" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Return the payload,</text>
+<text x="504" y="616" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">public key and</text>
+<text x="504" y="639" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">detached signature.</text>
+      <rect x="52" y="724" width="368" height="168" rx="8" fill="#1c1d20" stroke="#4e5360"/>
+      <text x="68" y="760" font-size="24" font-weight="650" fill="#f7f8f8" text-anchor="start">Check signature</text>
+      <text x="68" y="792" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Rebuild payload from local evidence.</text>
+<text x="68" y="820" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Verify with the pinned public key.</text>
+<text x="68" y="848" font-size="15" font-weight="400" fill="#d0d6e0" text-anchor="start">Tamper test edits the local salt.</text>
+      <rect x="436" y="747" width="148" height="26" rx="2" fill="#0f1011" stroke="none"/>
+      <text x="444" y="766" font-size="15" font-weight="650" fill="#9fb6d9" text-anchor="start">DETACHED SIG.</text>
+    </svg>
