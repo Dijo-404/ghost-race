@@ -20,7 +20,7 @@ Without the variable the deployment still works as a spectator. `/connect` says 
 
 ## How pairing works here
 
-- **Connect.** The app opens a WalletConnect session that requires the `hedera:testnet` chain and the `hedera_signTransaction` method. On the connect screen the pairing link is shown, so it can be opened in HashPack if nothing opens by itself.
+- **Connect.** Click **Connect HashPack** to open the HashPack Chrome extension. The app requests a WalletConnect session on `hedera:testnet` with the `hedera_signTransaction` method. If the popup doesn't open, use the pairing link shown on the connect screen. [HashPack manual pairing guide](https://hashpackapp.zendesk.com/hc/en-us/articles/35674226251281-How-to-connect-a-dApp-using-its-Pairing-String)
 - **Approval.** The page waits up to 2 minutes for the whole pairing, including reaching the relay. After that it stops waiting and reports that HashPack did not answer. A late approval is disconnected, so no session is left behind.
 - **Reload.** The WalletConnect session is kept in the browser, so a reload restores the account without pairing again. A session on another network or without the signing method is ignored.
 - **Sign out.** The header shows the account ID. Click it, then **Sign out**. The same button is on `/connect`. Sign out clears the account at once, and the dashboard and My picks update. A payment waiting in HashPack stops at once with "The wallet changed the account while signing", and no signature is returned. It asks the relay to end the session. If the relay refuses, the session, its relay subscription, its expiry and its keys are still removed from the browser, so a reload stays signed out.
