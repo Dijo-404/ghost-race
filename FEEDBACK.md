@@ -46,11 +46,11 @@ Status on 2026-12-04: one live probe with a real API key, quote calls only, no f
 
 Summary (under 120 words):
 
-Ghost Race uses the Uniswap Trading API in two places. Read-only quotes price each round, WETH to USDC on Ethereum mainnet. The ghost also plans a small testnet swap through the API. On 2026-12-04 we ran one live probe with a real key, quote calls only, no funds moved. Mainnet and Sepolia quotes returned, but `/quote` needed a `swapper` our spec omitted, and `BEST_PRICE` alone returned a UniswapX quote without `quote.output.amount`. Swap, approval and rate-limit behaviour are not yet observed live. Full dated log: https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md
+Ghost Race uses Uniswap Trading API quotes to price five-minute rounds on Ethereum mainnet. Live mainnet and Sepolia quotes and `/check_approval` succeeded. `/quote` required `swapper`, and `BEST_PRICE` returned a UniswapX quote without `quote.output.amount`. A burst of 14 quotes returned eight HTTP 200 and six HTTP 429 responses. The Sepolia UP quote breached our independent price limit, so the executor would veto it. Live swap execution and its response shape remain unverified. See the [dated probe log](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md).
 
 Short answers:
 
 - What worked: mainnet and Sepolia quotes returned live, and `slippageTolerance` was echoed back.
 - What broke: `/quote` returned `400 "swapper" is required` without a swapper; `BEST_PRICE` alone returned a `DUTCH_V2` quote with no `quote.output.amount`.
-- Docs gaps: the endpoint names were checked on the overview page only; `/check_approval`, `/swap` and the 429 response are not yet observed live.
-- Overall rating: usable for quotes once two request fields were known, with swap and error paths not yet tested live.
+- Docs gaps: live probes confirmed `/check_approval` and HTTP 429. The live `/swap` request and response remain unverified.
+- Overall rating: usable for round quotes once the required fields and quote types were clear.

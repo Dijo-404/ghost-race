@@ -8,7 +8,7 @@ A 5-minute market race between you and an AI "ghost" trader. The ghost's move is
 
 1. **Seal.** At T−60 s the ghost posts `sha256(JCS(plan) | salt)` to the Hedera commits topic. The exact encoding is in [docs/contracts/protocol.md](docs/contracts/protocol.md).
 2. **Race.** You pick UP, DOWN or SIT within the entry window. Open and close prices are two Uniswap API quotes, so both sides are scored on the same public numbers.
-3. **Reveal.** After the close, the ghost publishes its plan and salt, and executes the plan as a guarded testnet swap.
+3. **Reveal.** After the close, the ghost publishes its plan and salt. A directional plan can trigger a guarded testnet swap. A FLAT plan skips execution.
 4. **Verify.** Your browser recomputes the hash from Mirror Node data and turns the checks green only if the revealed move matches what was sealed. The tamper control shows a failing check on purpose.
 
 Also: **Ghost's Fortune**, a side mode where the same seal backs a checkable next-day call, bought with x402. The ghost lives at an ENSv2 name. Its hot key writes a text record; the payout address is the thing the negative test checks.
@@ -141,10 +141,10 @@ Which parts are live today: the three topics and the two accounts exist on Heder
 - **Thin pools.** Sepolia pools are thin, so testnet swaps can be skipped or fail. A skipped swap is shown as "Swap skipped." in Verify; it is not hidden.
 - **Free picks are not public.** With `X402_ENABLED=false`, entries get a `free-` payment ID. Settlement does not write them to HCS and books no ledger entry. Those picks are for playtesting only.
 - **Browser payment is untested with a real wallet.** The web app builds a partially signed x402 v2 transfer for HashPack to sign, the same payload the CLI payer sends, and that payload settles through the facilitator (see [docs/x402.md](docs/x402.md)). No one has run it with a real HashPack wallet and a WalletConnect project yet.
-- **Some live runs are pending.** Verified live on 2026-12-05: the race loop on HCS, paid entries through the facilitator, a refund, a paid fortune, the ENS records and a recorded failed `setAddr` (see [docs/live.md](docs/live.md)). Not yet run: a live Uniswap swap on Sepolia, a browser HashPack payment, and a hosted deploy.
-- **The ghost does not trade yet.** Its momentum model still has placeholder coefficients (`a=0`, `b=0`), so it seals FLAT every round. In the 12-round live run every row shows Rule 6 as `swap_skipped` (`not_planned`) and a Brier score of 0.25. The Verify page shows this plainly; it is not hidden. An UP swap would also be vetoed on the current Sepolia pool, which prices ETH about 33 times above mainnet.
+- **Live evidence.** The hosted app reads production rounds. The race loop on HCS, CLI-paid entries, a refund, a paid fortune, ENS writes and the failed `setAddr` are recorded in [docs/live.md](docs/live.md). A browser HashPack payment and a Sepolia swap remain unverified.
+- **The ghost seals FLAT.** All 12 rounds in the recorded live run show `swap_skipped` (`not_planned`) in Verify. A separate held-out ETH/USD check returned Brier 0.2497 against 0.2500 for a fixed 50% probability (`n=5,760`). Deployment kept the existing coefficients. See [docs/backtest.md](docs/backtest.md).
 - **HashScan links.** HashScan pages render in a browser but answer HTTP 404 to curl, so a script cannot check them; they were opened in a browser on 2026-12-05.
-- **Ledger rules.** Revenue and cost are in tinybar. Sepolia gas is shown separately and never added to tinybar. Team accounts are excluded from revenue: the operator 0.0.11717277 and the seeded test players 0.0.11741824, 0.0.11741879, 0.0.11741920, 0.0.11741996, 0.0.11742112, 0.0.11742113 and 0.0.11742114.
+- **Ledger rules.** Revenue and cost are in tinybar. Sepolia gas is shown separately and never added to tinybar. The operator and seeded test players are excluded from revenue and listed as `teamAccounts` in the [live ledger API](https://ghost-race.onrender.com/api/ledger).
 - **Prize claims need evidence.** We claim the Hedera Most Profitable Agent prize only with 15 or more distinct outside payers in `/api/ledger`.
 - **ENS scope.** Confirmed live: the ghost hot key holds `setText` on `ghostrace.record` only (a per-key grant) and cannot write `addr`; its `setAddress` call reverted with `EACUnauthorizedAccountRoles` (see the failed `setAddr` transaction in [docs/live.md](docs/live.md)).
 
