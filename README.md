@@ -1,8 +1,20 @@
 # Ghost Race
 
-A 5-minute market race between you and an AI "ghost" trader. The ghost's move is sealed on Hedera before the round opens, so anyone can check afterwards that it did not change the move. Built for the ETHGlobal Agentic Markets hackathon. Testnet only, no real money.
+A five-minute ETH market race against a ghost trader. The ghost seals its move on Hedera before you pick. After the round, your browser can check the seal and the score against public evidence.
 
-**Live app:** https://ghost-race-psi.vercel.app (web on Vercel). **API:** https://ghost-race.onrender.com/api/health (one free Render web service running the api, settlement and ghost, plus a free Render Postgres). Testnet only.
+Built for the **Classic** track at ETHGlobal Agentic Markets 2026. Payments use testnet HBAR. [Track and AI attribution](AI_USAGE.md) · [Event rules](https://ethglobal.com/events/agenticmarkets/info/details)
+
+**Judging? Start with the [two-minute judge walkthrough](docs/judge.md).** Spectators can replay a settled round, verify its seal, and try the tamper switch without connecting a wallet.
+
+[App](https://ghost-race-psi.vercel.app) · [Live race](https://ghost-race-psi.vercel.app/live) · [Verify](https://ghost-race-psi.vercel.app/verify) · [Ledger](https://ghost-race-psi.vercel.app/ledger) · [API health](https://ghost-race.onrender.com/api/health)
+
+[![Ghost Race's Verify page showing a revealed round and its on-chain checks](docs/media/verify.png)](docs/judge.md#two-minute-review)
+
+## Try it
+
+1. Open [Verify](https://ghost-race-psi.vercel.app/verify) and select the latest scored round. Check that the commitment matches the reveal.
+2. Turn on **Tamper test**. The browser changes a local copy of the salt, and the commitment check fails. Turn it off to restore the original proof.
+3. To enter the race, [connect HashPack](https://ghost-race-psi.vercel.app/connect) with funded Hedera testnet HBAR and pick **UP** or **DOWN** during the 60-second entry window. The entry fee is 0.5 HBAR. **SIT** watches for free. [Wallet setup](docs/wallet.md)
 
 ## How it works
 
@@ -12,6 +24,16 @@ A 5-minute market race between you and an AI "ghost" trader. The ghost's move is
 4. **Verify.** Your browser recomputes the hash from Mirror Node data and turns the checks green only if the revealed move matches what was sealed. The tamper control shows a failing check on purpose.
 
 Also: **Ghost's Fortune**, a side mode where the same seal backs a checkable next-day call, bought with x402. The ghost lives at an ENSv2 name. Its hot key writes a text record; the payout address is the thing the negative test checks.
+
+## How the ghost decides
+
+At the seal, the ghost computes the ETH price return over the last 15 minutes in basis points. A logistic momentum model maps it to `pUp`. The plan chooses UP at `pUp ≥ 0.55`, DOWN at `pUp ≤ 0.45`, and FLAT between those thresholds. A directional plan sizes the order from its confidence and the per-swap cap. The live coefficients are zero, so current rounds seal FLAT at `pUp = 0.5000`. [Momentum model](services/ghost/src/ghost/brain/momentum.py) · [Plan and thresholds](services/ghost/src/ghost/brain/plan.py) · [Backtest](docs/backtest.md)
+
+## How money moves
+
+- An x402 payment sends testnet HBAR from the player to the ghost's Hedera account. A player gets the entry fee back when they beat the ghost or the round is void. Fortune purchases are separate. [Rules](docs/contracts/protocol.md) · [Payment flow](docs/x402.md)
+- The ledger records HCS publishing fees paid by the ghost or operator. It separates HBAR costs and revenue in tinybar from Sepolia gas in wei. Team wallets are excluded from outside revenue and payer counts. [Live ledger](https://ghost-race-psi.vercel.app/ledger) · [Ledger implementation](services/settlement/src/ledger.ts)
+- Opening and closing Uniswap quotes determine round scores. A directional plan is eligible for a Sepolia swap only after spending, slippage and price checks. Verify shows why a swap was skipped. [Guardrails](services/settlement/src/guardrails.ts) · [Swap executor](services/settlement/src/swap.ts)
 
 ## Architecture
 
@@ -105,6 +127,8 @@ To run the stack, follow [docs/run.md](docs/run.md). The demo script is in [docs
 | --- | --- |
 | [docs/run.md](docs/run.md) | Local run: full stack and mock mode |
 | [docs/demo.md](docs/demo.md) | Three-minute demo script and judge answers |
+| [docs/judge.md](docs/judge.md) | Two-minute hosted review and transaction evidence |
+| [docs/submit.md](docs/submit.md) | ETHGlobal requirements, partner evidence and remaining submission steps |
 | [docs/architecture.md](docs/architecture.md) | Components, topics, sequence diagrams, Verify trust boundary |
 | [docs/spec.md](docs/spec.md) | Full technical design |
 | [docs/contracts/protocol.md](docs/contracts/protocol.md) | Hashing, topics, messages, scoring, verify rules |
@@ -127,8 +151,8 @@ Live topic IDs, message counts and quote IDs are recorded in [docs/live.md](docs
 
 | Prize | How we used it | Files | Live IDs | Explorer links |
 | --- | --- | --- | --- | --- |
-| Hedera Smartest DeFi Agent | HCS proofs and x402 receipts | [HCS writer](services/ghost/src/ghost/hcs.py), [Verify](packages/protocol/src/verify.ts) | [Topics and accounts](#hedera-testnet-evidence) | [Public ledger](https://ghost-race-psi.vercel.app/ledger) |
-| Best Uniswap API Integration | Mainnet WETH/USDC quotes score each round | [Quotes](services/settlement/src/uniswap.ts), [Swaps](services/settlement/src/swap.ts) | [Quote IDs](docs/live.md#latest-quotes) | [Live Verify](https://ghost-race-psi.vercel.app/verify) |
+| Hedera | HCS proofs and x402 receipts | [HCS writer](services/ghost/src/ghost/hcs.py), [Verify](packages/protocol/src/verify.ts) | [Topics and accounts](#hedera-testnet-evidence) | [Public ledger](https://ghost-race-psi.vercel.app/ledger) |
+| Build with Uniswap | Mainnet WETH/USDC quotes score each round | [Quotes](services/settlement/src/uniswap.ts), [Swaps](services/settlement/src/swap.ts) | [Quote IDs](docs/live.md#latest-quotes) | [Live Verify](https://ghost-race-psi.vercel.app/verify) |
 | AI Agents with ENSv2 | A scoped hot key writes `ghostrace.record` | [Writer](services/settlement/src/ens.ts), [Resolver](apps/web/lib/ens.ts) | `moth.ghost-run.eth` | [Rejected payout write](#ens-evidence) |
 
 ### Hedera testnet evidence
@@ -140,24 +164,24 @@ Live topic IDs, message counts and quote IDs are recorded in [docs/live.md](docs
 
 ### Uniswap evidence
 
-The December 4 probe quoted 1 WETH at 1583.77 USDC on Ethereum mainnet. Sepolia and Unichain Sepolia also returned quotes from thin pools. Directional plans can send a Sepolia swap through Permit2 after the kill switch, spend caps and slippage checks pass. The live ghost seals FLAT, so there is no swap transaction to link. [Dated probe log](FEEDBACK.md).
+The December 4 probe quoted 1 WETH at 1583.77 USDC on Ethereum mainnet. Sepolia and Unichain Sepolia also returned quotes from thin pools. Directional plans can send a Sepolia swap through Permit2 after the kill switch, spend caps and slippage checks pass. The live ghost seals FLAT, so there is no swap transaction to link. [Quote request](https://github.com/Dijo-404/ghost-race/blob/60b8b18a47169d36588fc10ee488710c5681a4a5/services/settlement/src/uniswap.ts#L147-L172) · [Swap request](https://github.com/Dijo-404/ghost-race/blob/60b8b18a47169d36588fc10ee488710c5681a4a5/services/settlement/src/uniswap.ts#L187-L196) · [Dated probe log](FEEDBACK.md)
 
 ### ENS evidence
 
 The app resolves `moth.ghost-run.eth` on Sepolia. The hot key wrote `ghostrace.record`, and its payout address change reverted with `EACUnauthorizedAccountRoles`. [Failed `setAddr` transaction](https://sepolia.etherscan.io/tx/0xc0619bd3e1aa297fdf42b480fabbc65444e842b210aa0175ab2330c551e5b41d).
 
-## Honest limits
+## What is live
 
 - **Testnet only.** No real-value payouts. The swap leg runs on Sepolia, and the Hedera money is testnet HBAR.
 - **Small samples.** A handful of rounds proves nothing about long-run skill. Every metric shows its sample size `n`.
 - **Scoring is quote-based.** Swap profit and loss is never presented as performance. Performance comes only from the two Uniswap quotes per round.
 - **Thin pools.** Sepolia pools are thin, so testnet swaps can be skipped or fail. A skipped swap is shown as "Swap skipped." in Verify; it is not hidden.
 - **Free picks are not public.** With `X402_ENABLED=false`, entries get a `free-` payment ID. Settlement does not write them to HCS and books no ledger entry. Those picks are for playtesting only.
-- **Browser payment is untested with a real wallet.** The web app builds a partially signed x402 v2 transfer for HashPack to sign, the same payload the CLI payer sends, and that payload settles through the facilitator (see [docs/x402.md](docs/x402.md)). No one has run it with a real HashPack wallet and a WalletConnect project yet.
+- **WalletConnect pairing starts in production.** The site creates a HashPack pairing link. CLI-paid entries and fortunes settled on testnet. Browser payment through HashPack is tracked separately. [Wallet verification](https://github.com/Dijo-404/ghost-race/issues/48)
 - **Live evidence.** The hosted app reads production rounds. The race loop on HCS, CLI-paid entries, a refund, a paid fortune, ENS writes and the failed `setAddr` are recorded in [docs/live.md](docs/live.md). A browser HashPack payment and a Sepolia swap remain unverified.
 - **The ghost seals FLAT.** All 12 rounds in the recorded live run show `swap_skipped` (`not_planned`) in Verify. A separate held-out ETH/USD check returned Brier 0.2497 against 0.2500 for a fixed 50% probability (`n=5,760`). Deployment kept the existing coefficients. See [docs/backtest.md](docs/backtest.md).
 - **Ledger rules.** Revenue and cost are in tinybar. Sepolia gas is shown separately and never added to tinybar. The operator and seeded test players are excluded from revenue and listed as `teamAccounts` in the [live ledger API](https://ghost-race.onrender.com/api/ledger).
-- **Prize claims need evidence.** The ledger showed 0 distinct outside payers on December 6. Most Profitable Agent requires at least 15, so the submission leaves it unclaimed.
+- **Prize claims follow the evidence.** The ledger showed zero distinct outside payers on December 6, so Most Profitable Agent stays unclaimed. Smartest DeFi Agent requires an executed Hedera DeFi action. The recorded swap path is Sepolia, and current rounds skip it. [Partner requirements and submission checklist](docs/submit.md)
 - **ENS scope.** Confirmed live: the ghost hot key holds `setText` on `ghostrace.record` only (a per-key grant) and cannot write `addr`; its `setAddress` call reverted with `EACUnauthorizedAccountRoles` (see the failed `setAddr` transaction in [docs/live.md](docs/live.md)).
 
 ## License
