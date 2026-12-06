@@ -2,6 +2,7 @@ import { AccountId, Hbar, NftId, TokenId, Transaction, TransactionId, TransferTr
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './api'
 import type { FortuneCreated, PickResponse } from './api.types'
+import { mockCurrentRound } from './mock'
 import { buildPaymentHeader, payEntry, payFortune, requirementsFrom, type PayDeps, type PayState } from './pay'
 import type { PaymentRequirements } from './pay'
 import { WalletError } from './wallet'
@@ -328,6 +329,20 @@ describe('payEntry', () => {
       step: 'failed',
       message: 'Could not reach the wallet. Open HashPack and try again.',
     })
+  })
+
+  it('completes a mock pick and fortune without a wallet or a network request', async () => {
+    vi.stubEnv('NEXT_PUBLIC_USE_MOCK', 'true')
+    const { connectWallet, signPayment, serverPay } = fakeDeps()
+    const deps = { connectWallet, signPayment, serverPay }
+    const onState = vi.fn<(state: PayState) => void>()
+
+    await expect(payEntry(mockCurrentRound('entry').id, BODY, onState, deps)).resolves.toMatchObject({ pick: BODY })
+    await expect(payFortune(undefined, undefined, deps)).resolves.toMatchObject({ id: expect.any(String) })
+    expect(onState.mock.calls.map(([state]) => state.step)).toEqual(['signing', 'settling', 'settled'])
+    expect(connectWallet).not.toHaveBeenCalled()
+    expect(signPayment).not.toHaveBeenCalled()
+    expect(serverPay).not.toHaveBeenCalled()
   })
 
   it('pays through the server payer only when NEXT_PUBLIC_PAYER_MODE is server', async () => {

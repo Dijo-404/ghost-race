@@ -123,7 +123,10 @@ async function pay<T>(
 
   let transaction: string
   try {
-    if (SERVER_PAYER_FALLBACK) {
+    if (process.env.NEXT_PUBLIC_USE_MOCK === 'true') {
+      report('signing')
+      transaction = btoa('mock transaction')
+    } else if (SERVER_PAYER_FALLBACK) {
       report('signing')
       transaction = await d.serverPay(req)
     } else {
