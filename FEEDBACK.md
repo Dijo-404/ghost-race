@@ -1,5 +1,7 @@
 # Uniswap API feedback
 
+**Submitted December 6, 2026.** The Ghost Race team submitted the Uniswap Hackathon Feedback form for ETHGlobal Agentic Markets with a link to this file. Uniswap confirmed receipt.
+
 ## Probe log
 
 - 2026-12-04: The initial live probe made quote calls without moving funds. [Issue #18](https://github.com/Dijo-404/ghost-race/issues/18#issuecomment-7414205653).
@@ -49,7 +51,7 @@ Summary (under 120 words):
 
 Ghost Race uses Uniswap Trading API quotes to price five-minute rounds on Ethereum mainnet. Live mainnet and Sepolia quotes and `/check_approval` succeeded. `/quote` required `swapper`, and `BEST_PRICE` returned a UniswapX quote without `quote.output.amount`. A burst of 14 quotes returned eight HTTP 200 and six HTTP 429 responses. The Sepolia UP quote breached our independent price limit, so the executor would veto it. Live swap execution and its response shape remain unverified. See the [dated probe log](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md).
 
-The [Uniswap Hackathon Feedback form](https://developers.uniswap.org/hackathon-feedback) was checked on December 6. Use the summary for the project description and the following answers for the technical fields.
+The summary and answers below were prepared for the [Uniswap Hackathon Feedback form](https://developers.uniswap.org/hackathon-feedback).
 
 - The hackathon was ETHGlobal Agentic Markets. The project is agentic, and the integration succeeded for live round quotes.
 - The biggest blocker was that `/quote` required `swapper`, and `BEST_PRICE` could return a `DUTCH_V2` quote with the output amount in a different field.
