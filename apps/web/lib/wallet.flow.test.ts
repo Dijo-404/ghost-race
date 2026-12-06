@@ -128,6 +128,7 @@ const session = (accounts = [`hedera:testnet:${PAYER}`], methods = ['hedera_sign
 })
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
+const postMessage = vi.fn()
 
 async function load() {
   vi.resetModules()
@@ -176,7 +177,8 @@ beforeEach(() => {
   fake.state.keychain = new Set()
   fake.state.handlers = new Map()
   fake.state.reply = signing()
-  vi.stubGlobal('window', { location: { origin: 'https://ghost.test' } })
+  postMessage.mockClear()
+  vi.stubGlobal('window', { location: { origin: 'https://ghost.test' }, postMessage })
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => new Response(JSON.stringify({ key: { _type: 'ED25519', key: KEY.publicKey.toStringRaw() } }))),
@@ -210,6 +212,10 @@ describe('wallet pairing', () => {
 
     await expect(pairAndConnect(wallet)).resolves.toEqual({ accountId: PAYER })
     expect(uris).toEqual(['wc:test-uri'])
+    expect(postMessage).toHaveBeenCalledWith({
+      type: 'hedera-extension-connect-gjagmgiddbbciopjhllkdnddhcglnemk',
+      pairingString: uris[0],
+    }, 'https://ghost.test')
     expect(seen).toEqual(['disconnected', 'connecting', 'connected'])
     expect(wallet.getWalletSession()).toEqual({ accountId: PAYER })
   })
@@ -284,6 +290,7 @@ describe('wallet pairing', () => {
     await vi.advanceTimersByTimeAsync(0)
 
     expect(uris).toEqual([])
+    expect(postMessage).not.toHaveBeenCalled()
   })
 
   it('emits no pairing link from an attempt the user disconnected before the relay answered', async () => {
@@ -303,6 +310,7 @@ describe('wallet pairing', () => {
 
     await cancelled
     expect(uris).toEqual([])
+    expect(postMessage).not.toHaveBeenCalled()
   })
 
   it('joins an open pairing instead of opening a second proposal', async () => {
@@ -314,6 +322,7 @@ describe('wallet pairing', () => {
 
     await expect(Promise.all([first, second])).resolves.toEqual([{ accountId: PAYER }, { accountId: PAYER }])
     expect(fake.state.connects).toBe(1)
+    expect(postMessage).toHaveBeenCalledTimes(1)
   })
 
   it('starts a fresh pairing after a disconnect instead of joining the abandoned one', async () => {

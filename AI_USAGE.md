@@ -26,6 +26,7 @@ Add a row in the PR that creates or substantially edits a file.
 | `docs/contracts/*`, `docs/test-vectors.json`, `packages/store/schema.sql` | Drafted by AI from `docs/spec.md` |
 | `package.json`, `tsconfig.base.json`, `.env.example`, `.gitignore`, `.editorconfig` | Drafted by AI |
 | `apps/web/**` (Next.js app, components, lib, tests) | Written by AI agents from the issue specs; reviewed by an independent AI reviewer agent and run through lint, typecheck and tests |
+| `apps/web/lib/wallet.ts`, `apps/web/lib/wallet.flow.test.ts`, `docs/wallet.md`, `CHANGELOG.md` | Codex added the HashPack extension launch and exercised it with the Chrome extension |
 | `services/api/**` (Express routes, indexer, x402 paywall, demo pay, tests) | Written by AI agents from the issue specs; reviewed by an independent AI reviewer agent |
 | `services/settlement/**` (scheduler, scoring, picks and results jobs, swap executor, ENS records, tests) | Written by AI agents from the issue specs; reviewed by an independent AI reviewer agent |
 | `services/ghost/**` (FastAPI routes, vault, brain, backtest, refunds, fortunes, tests) | Written by AI agents from the issue specs; reviewed by an independent AI reviewer agent |

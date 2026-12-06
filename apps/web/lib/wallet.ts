@@ -27,6 +27,7 @@ export class WalletError extends Error {
 
 const CHAIN = 'hedera:testnet'
 const SIGN_METHOD = 'hedera_signTransaction'
+const HASHPACK_EXTENSION_ID = 'gjagmgiddbbciopjhllkdnddhcglnemk'
 // shortcut: fixed testnet node for the frozen transfer, upgrade when the facilitator's node list is confirmed
 const NODE = '0.0.3'
 // The relay keeps a proposal far longer; past this the page stops waiting and drops any late approval.
@@ -232,7 +233,11 @@ async function openSession(live: () => boolean): Promise<{ sc: SignClient; sessi
       hedera: { chains: [CHAIN], methods: [SIGN_METHOD], events: [] },
     },
   })
-  if (uri && live()) for (const listener of pairingListeners) listener(uri)
+  if (uri && live()) {
+    // The Hedera extension bridge opens HashPack when installed. The same URI remains available for manual pairing.
+    window.postMessage({ type: `hedera-extension-connect-${HASHPACK_EXTENSION_ID}`, pairingString: uri }, window.location.origin)
+    for (const listener of pairingListeners) listener(uri)
+  }
   return { sc, session: await approval(), fresh: true }
 }
 
