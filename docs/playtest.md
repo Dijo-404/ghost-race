@@ -12,7 +12,8 @@ Testnet only. No real money is taken, sent or refunded.
 
 ## Before the session
 
-- Confirm `/onboarding`, `/` and `/reveal/[id]` load on a phone. Confirm `/verify/[id]` loads after one round.
+- Confirm `/onboarding`, `/app` and `/reveal/[id]` load on a phone. Confirm `/verify/[id]` loads after one round.
+- Keep the [Hedera testnet faucet](https://portal.hedera.com/faucet) open for players who need HBAR before pairing. The setup page also links to it after HashPack connects.
 - Confirm `TEAM_ACCOUNTS` in the live config lists every team test wallet.
 - Open the private notes file and the log table (see below). Do not open the public repo for notes.
 
@@ -22,7 +23,7 @@ Read this to each player, word for word. Facilitator reads the bold lines aloud.
 
 0. **"Can we note your steps, timings and your testnet account ID? We don't take names or contact details. Yes or no?"** Ask this first. Record yes or no in the private notes. On no, log nothing for this player and move on. Start the timer only after a yes.
 1. **"This is a testnet demo. It uses test HBAR with no value. Nothing you do here costs real money."**
-2. **"Step one: get a testnet account and free test HBAR from the Hedera faucet. The link is on the onboarding screen. Create the account in your own wallet app. I won't ask for your key or your seed phrase, and I won't touch your wallet."**
+2. **"Step one: get a testnet account and free test HBAR from the Hedera faucet. Create the account in your own wallet app. I'll show you the faucet link. You can also open it in Ghost Race after connecting HashPack. I won't ask for your key or your seed phrase, and I won't touch your wallet."**
 3. **"Step two: connect HashPack. Tap Connect on the onboarding screen and approve the connection in HashPack. Only you approve anything in your wallet."**
 4. **"Step three: play one round. Swipe UP or DOWN. Your entry fee is the small test amount shown on screen, paid from your wallet. Make your pick early: the entry window is 60 seconds. Confirm the payment in HashPack yourself."**
 5. **"If the app says 'Payment didn't settle', don't retry on your own. The payment may still have left your wallet, and network fees can be charged even when a pick fails. Check your HashPack history yourself and tell me what you see. I'll note it, and we decide together what to do next."**
@@ -89,7 +90,7 @@ Do not write any of these in the log, notes or screenshots. If a player types on
 
 Target: two team members follow this script on `/onboarding` once the onboarding issue (#49) is live, and write at least two log rows.
 
-Until then, do a paper walkthrough. Status: open. The live dry run waits on #49 and #48.
+The December 6 screen walkthrough confirmed that setup leads to HashPack, then checks funds and opens the pick on `/app`. The faucet is shown after pairing, so the facilitator also opens it before pairing. Two team sessions with a funded HashPack wallet still need to be logged after production pairing is available.
 
 1. Read the script aloud. Time it.
 2. Walk the spec's screens in order: Onboarding, Race (home), Live race, Reveal card, Verify panel. Write down what the player sees at each step and any place the script does not match the screen.

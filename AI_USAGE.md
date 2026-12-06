@@ -5,6 +5,7 @@ Required by the hackathon rules. Lists every file written or assisted by AI, and
 ## Tools
 
 - Claude Code (Claude models) for scaffolding, planning and implementation.
+- OpenAI Codex for submission fixes and verification. See [the submission task brief](docs/prompts/submission-closeout.md).
 
 ## Driving documents
 
@@ -38,4 +39,6 @@ Add a row in the PR that creates or substantially edits a file.
 
 ## Track
 
-Track: undecided. The project owner has not yet chosen between Classic and Continuity. The ghost's backtest includes `AlphaProofCandidate` (`services/ghost/backtest/candidates.py`), which is a placeholder that raises `NotImplementedError`. It contains no AlphaProof code.
+Track: Classic (2026-12-06)
+
+Ghost Race uses its own momentum model. The only AlphaProof reference in application history is an unimplemented backtest candidate and its tests. The submission contains no AlphaProof model, features or weights.

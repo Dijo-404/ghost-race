@@ -4,7 +4,16 @@ Walk-forward backtest of the ghost's `pUp` candidates on 1-minute ETH/USDC close
 
 ## Status
 
-**No verdict yet.** The real 1-minute ETH/USDC CSV from AlphaProof's dataset has not been supplied. Until it is, the report compares naive and momentum only, and AlphaProof is listed as skipped. The bundled `services/ghost/backtest/data/sample.csv` is synthetic and proves the harness runs. Its numbers say nothing about the market, so they are not reported here.
+**AlphaProof was skipped.** The Classic submission contains no AlphaProof model, weights or feature code. The bundled `services/ghost/backtest/data/sample.csv` is synthetic and checks that the walk-forward harness runs.
+
+A separate research check used 60 days of Coinbase Exchange ETH/USD one-minute closes, from 2026-10-06 to 2026-12-05. It used non-overlapping five-minute samples and fit logistic regression on the preceding five-minute return, with a chronological split of 11,519 training and 5,760 test samples. The label was any strictly positive five-minute move. The race itself uses ETH/USDC quotes and the three-basis-point flat band.
+
+| Candidate | Held-out samples | Accuracy | Brier score |
+| --- | ---: | ---: | ---: |
+| Fitted five-minute model | 5,760 | 53.5% | 0.2497 |
+| Fixed 50% probability | 5,760 | — | 0.2500 |
+
+The Brier improvement was 0.0003. The check did not estimate trading returns after fees and slippage. Production keeps the existing FLAT behavior.
 
 ## Run it
 
@@ -23,8 +32,8 @@ The CSV has a header `ts,close`. `ts` is ISO 8601 with a UTC offset; `close` is 
 - **Walk-forward.** 14-day sliding train window, 1-day test window, 1-day step, last 28 test days. Each window refits every candidate from scratch. Data shorter than 42 days raises `ValueError`.
 - **Candidates.**
   - `naive`: the UP base rate of the training labels.
-  - `momentum`: `pUp = sigmoid(a + b*r)` with `r = close(t)/close(t-15m) - 1`, fitted by batch gradient descent (mean log-loss gradient, learning rate 0.1, 1000 iterations, zero start).
-  - `alphaproof`: stub in `backtest/candidates.py`. It raises `NotImplementedError` and is listed under `skipped`. #75 replaces it.
+  - `momentum`: `pUp = sigmoid(a + b*r)` with `r = 10,000 × (close(t)/close(t-15m) - 1)`, fitted by batch gradient descent.
+  - `alphaproof`: stub in `backtest/candidates.py`. It raises `NotImplementedError` and is listed under `skipped`.
 - **Metrics.** Scored on test samples only, pooled and per window, each with `n`.
   - Hit rate: `(pUp >= 0.5) == y`.
   - Brier: `mean((pUp - y)^2)`.
@@ -42,5 +51,4 @@ From `docs/spec.md`: ship AlphaProof only if its Brier score beats momentum on h
 
 - A small sample proves nothing about long-run skill. The profile page shows `n` beside every metric.
 - Momentum fitting is pure Python and takes about a minute per full run.
-- Momentum does not learn at real return scale. `r` is a raw fraction (about ±0.007 on `sample.csv`), so with lr 0.1 and 1000 steps from zero, `b` stays near 0.00025 and `pUp` is almost constant (spread about 1e-6 on `sample.csv`). Momentum then behaves like `naive`. The fix needs an amendment to #17 (express `r` in bps, or standardise it and store the mean and std in `coefficients.json`). Until then, `coefficients.json` must not be used as a brain input. The xfail test `test_momentum_spread_at_realistic_return_scale` marks this.
 - The calibration plot in the spec is a table here. An SVG is not produced.

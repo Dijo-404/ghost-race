@@ -13,6 +13,10 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 
 - Every screen moved to a shared dark UI kit with design tokens. Charts open in a titled window; a round with a single price sample now plots on a one-minute axis instead of a multi-year one.
 
+### Fixed
+
+- Mobile navigation restores keyboard focus, the skip link moves focus to the page content, and Copy Link announces its result. Race targets are at least 88 px tall, and mock payments complete without a wallet.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

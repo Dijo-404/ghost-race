@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { Container } from '@/components/ui/Container'
 import { siteLinks } from '@/lib/site'
@@ -12,11 +12,14 @@ const LINK = 'inline-flex min-h-11 min-w-11 items-center rounded-sm text-soft tr
 
 export function SiteNav() {
   const [open, setOpen] = useState(false)
+  const menuButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     if (!open) return
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setOpen(false)
+      if (e.key !== 'Escape') return
+      setOpen(false)
+      menuButton.current?.focus()
     }
     const previous = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -34,7 +37,12 @@ export function SiteNav() {
   }, [open])
 
   return (
-    <header className="sticky top-0 z-40 border-b border-edge bg-ink/90 backdrop-blur">
+    <header
+      onBlur={(event) => {
+        if (open && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+      }}
+      className="sticky top-0 z-40 border-b border-edge bg-ink/90 backdrop-blur"
+    >
       <Container className="flex h-16 items-center gap-4 md:gap-6">
         <Wordmark />
         <nav aria-label="Main" className="ml-auto hidden md:block">
@@ -63,6 +71,7 @@ export function SiteNav() {
           </Button>
         </div>
         <button
+          ref={menuButton}
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}

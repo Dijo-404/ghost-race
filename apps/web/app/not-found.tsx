@@ -13,7 +13,7 @@ export default function NotFound() {
           <Wordmark />
         </Container>
       </header>
-      <main id="main" className="flex flex-1 items-center">
+      <main id="main" tabIndex={-1} className="flex flex-1 items-center">
         <Container className="flex flex-col items-start gap-6 py-16">
           <p className="font-mono text-[13px] text-muted">404</p>
           <h1 className="text-display-md text-paper">This page does not exist.</h1>

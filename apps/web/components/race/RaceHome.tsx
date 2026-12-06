@@ -115,7 +115,7 @@ export function RaceHome({ round, samples, nowMs, error, pick, onPick, onSit }: 
             <p className="text-muted">{`Entry fee ${hbarFromTinybar(round.entryFeeTinybar)}`}</p>
           </div>
           <div className="touch-none space-y-3" onPointerDown={onDown} onPointerUp={onUp} onPointerCancel={() => (start.current = null)}>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid min-h-[88px] grid-cols-3 gap-3">
               <Button variant="secondary" size="lg" className={TARGET_CLASS} disabled={!open} onClick={(e) => !skipSwipeClick(e) && onPick('UP')}>
                 UP
               </Button>

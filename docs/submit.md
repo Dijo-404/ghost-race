@@ -10,13 +10,12 @@ Single source for the how-we-used-it text: the README prize map (#64). Copy any 
 
 | Checklist item | Owner | Issue | Evidence location | Status |
 | --- | --- | --- | --- | --- |
-| Public repo with steady commit history since kickoff | Gokul | #67 | `git log --oneline` on `main` | open |
-| README: pitch, live app link, architecture diagram, sponsor table, honest limits | Divesh | #64 (diagram #62) | `README.md` | open |
+| Public repo and commit history | Gokul | #67 | [GitHub repository](https://github.com/Dijo-404/ghost-race) | done |
+| README: pitch, live app link, architecture diagram, sponsor table, honest limits | Divesh | #64 (diagram #62) | [README](../README.md) | done |
 | Live IDs listed: three topic IDs, ghost account, ENS name, quote IDs, swap transaction, failed `setAddr` transaction | Divesh | #57 | `README.md` live IDs section, `docs/live.md` | pending swap transaction (#57) |
-| `FEEDBACK.md` committed and Uniswap feedback form sent | Gokul | #63 | `FEEDBACK.md` | open |
-| `AI_USAGE.md` plus any spec or prompt files | Dijo | #65 | `AI_USAGE.md` | open |
-| `CONTINUITY.md` and `pre-hackathon` tag, only if we reuse AlphaProof code | Dijo | #65 | `CONTINUITY.md`, tag `pre-hackathon` | pending #65 |
-| Backtest report showing the chosen model against its baselines | Dijo | #17 | Report path set by #17 | open |
+| Uniswap feedback form | Gokul | #63 | [Prepared answers](../FEEDBACK.md#form-text) | owner to submit |
+| `AI_USAGE.md` plus spec and prompt files | Dijo | #65 | [AI usage](../AI_USAGE.md) | done |
+| Backtest results and deployment decision | Dijo | #17 | [Backtest report](backtest.md) | done |
 | Demo video: 2–4 min, at least 720p, real voice, no speed-up | Divesh | #66 | Video link in `README.md` | open |
 | Dashboard form: Hedera, Uniswap and ENS selected, each with how we used it plus feedback | Divesh | #67 | "Hedera", "Uniswap", "ENS" sections below | open |
 | Services running and monitored through 10 Dec | Gokul | #61 | Uptime monitor (#61) | open |
@@ -24,14 +23,14 @@ Single source for the how-we-used-it text: the README prize map (#64). Copy any 
 ## Dashboard form
 
 - Partners: Hedera, Uniswap, ENS. Hedera's two tracks count as one partner.
-- Track: pending #65 (Classic or Continuity).
-- Finalist option: pending #65. Continuity gets no partner prize or Finalist option unless partners confirm eligibility.
+- Track: Classic. AlphaProof was not reused.
+- Finalist option: confirm eligibility on the dashboard.
 - Most Profitable Agent: see the rule below.
 - Divesh presses submit and selects partners.
 
 ## Most Profitable Agent claim rule
 
-Claim Most Profitable Agent only if `GET /api/ledger` returns `totals.distinctOutsidePayers` of 15 or more. That count uses settled payments with `isTeam: false`; accounts in `teamAccounts` are excluded. Otherwise the form says the prize is not claimed. Current value: fill from playtest log (#68). Never estimate the count.
+Claim Most Profitable Agent only if `GET /api/ledger` returns `totals.distinctOutsidePayers` of 15 or more. That count uses settled payments with `isTeam: false`, excluding accounts in `teamAccounts`. The live API returned zero outside payers on December 6. Leave Most Profitable Agent unclaimed.
 
 Smartest DeFi Agent does not depend on payer count.
 
