@@ -60,7 +60,7 @@ function Body({ view, nowMs }: { view: LiveView; nowMs: number | null }) {
   )
 
   return (
-    <div className="grid gap-8 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
       <div className="lg:col-span-8">
         <ChartWindow
           title={choice ? 'move.bps' : 'price.window'}
