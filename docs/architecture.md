@@ -101,6 +101,8 @@ flowchart LR
 
 `settlement` drives the round. `ghost` holds the plan and salt until reveal. The Verify step is in Diagram D.
 
+[Open the round lifecycle diagram](media/round-lifecycle.svg)
+
 ```mermaid
 sequenceDiagram
     participant S as settlement
@@ -141,12 +143,14 @@ sequenceDiagram
     S->>H: rounds topic: result, moveBps as integer, flat when abs(moveBps) is 3 or less, ghostDir, ghostCorrect, brier
     S->>H: rounds topic: settle for each pick (Diagram C)
     S->>E: setText ghostrace.record with hot key
-    Note over S,E: hot key cannot call setAddr. Scope mechanism (per key or per type) is open.
+    Note over S,E: hot key is scoped to ghostrace.record. A payout-address write reverted.
 ```
 
 ## Diagram C: pick, refund and seal-failure hand-offs
 
 `api` takes the entry payment and inserts a `picks` row with `hcs_seq` null. `settlement` turns each row into HCS messages. Refunds go through `ghost`, which writes the cost entry.
+
+[Open the paid pick and refund diagram](media/paid-pick-flow.svg)
 
 ```mermaid
 sequenceDiagram
@@ -161,16 +165,17 @@ sequenceDiagram
 
     Note over P,H: Pick hand-off
     P->>A: POST /api/rounds/:id/pick (choice, player)
-    A->>A: check entry window
-    alt outside entry window
-        A-->>P: 409 ENTRY_CLOSED
-    else inside entry window
+    A->>A: check entry window and payer’s pick status
+    alt declined before payment
+        A-->>P: 409 ENTRY_CLOSED, ALREADY_PICKED or PICK_IN_PROGRESS
+    else eligible
         A-->>P: 402 payment requirements
         P->>A: retry with PAYMENT-SIGNATURE
         A->>F: verify and settle payment
-        F-->>A: settled, paymentTx
+        F-->>A: settled, paymentTx and payer
+        Note over A,DB: reject replayed receipts and record paid duplicates for an operator refund
         alt payment settled after window closed
-            A->>DB: save pick, outcome late
+            A->>DB: save pending pick for the worker to check
             A-->>P: 409 ENTRY_CLOSED with refund hint
         else still inside entry window
             A->>DB: insert picks row, hcs_seq null
@@ -215,7 +220,7 @@ sequenceDiagram
 
 ## Diagram D: Verify trust boundary
 
-Verify runs in the player's browser. It reads only the Mirror Node and ENS. Hedera consensus and the Mirror Node are trusted inputs. Our servers sit outside the boundary; they can write topics, but the submit keys stop them from changing a message after consensus, and Verify never calls them.
+The six round checks run in the player’s browser. ENS provides topic IDs, and the Mirror Node supplies Hedera messages and consensus timestamps. The diagram below shows these base checks. The optional attestation route reads the evidence separately and signs a scored race after checks 1–5 pass. The browser checks the ML-DSA-65 signature against its own evidence and the pinned deployment key. [Open the verification and signature diagram](media/round-verification.svg) · [Attestation setup](deploy.md#post-quantum-round-attestations)
 
 ```mermaid
 flowchart LR
@@ -247,11 +252,10 @@ flowchart LR
     VERIFY -.->|"resolves topic IDs"| ENS
 ```
 
-Verify reads ENS, but ENS is not trusted. The owner key writes `hedera.topics` offline. If the hot key's scope is per record type, the hot key could also rewrite `hedera.topics` and point Verify at other topics. The diagram draws only the `ghostrace.record` write.
+The ENS owner writes `hedera.topics`. The delegated hot key writes `ghostrace.record` under a per-key grant. [ENS deployment evidence](live.md#ens-name) · [Rejected payout-address write](live.md#failed-setaddr)
 
 ## Notes and open items
 
-- The ENS scope is open: per record key or per record type. The hot key is drawn as `setText` on `ghostrace.record` only. Until the ENSv2 workshop confirms the scope, the spec says to scope to text records and say so honestly.
 - `docs/spec.md` (Hedera accounts table) says the operator holds the topic submit keys. The Topics table in `docs/contracts/protocol.md` wins: `ledger` uses a 1-of-2 threshold of ghost and operator keys. Flag the spec for amendment.
 - `docs/spec.md` says `ledger` is written by the settlement worker and ghost service. This matches `docs/contracts/internal.md` (Ledger writers).
 - A change to a message or endpoint in this file's diagrams lands in the same PR as the contract change.
