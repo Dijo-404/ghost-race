@@ -1,6 +1,6 @@
 # Uniswap API feedback
 
-**Submitted December 6, 2026.** The ETHGlobal Agentic Markets team submitted the Uniswap Hackathon Feedback form with a link to this file and received the confirmation screen.
+**Submitted December 6, 2026.** The Ghost Race team submitted the Uniswap Hackathon Feedback form for ETHGlobal Agentic Markets with a link to this file. Uniswap confirmed receipt.
 
 ## Probe log
 
