@@ -78,9 +78,11 @@ Cell values: `required` (no usable default, set it), `optional` (code default, s
 | `NEXT_PUBLIC_MIRROR_URL` | - | - | - | optional | - | Vercel |
 | `NEXT_PUBLIC_MOCK_ROUND_STATE` | - | - | - | optional | - | Vercel; mock only |
 | `NEXT_PUBLIC_PAYER_MODE` | - | - | - | optional | - | Vercel |
+| `NEXT_PUBLIC_ROUND_ATTESTATION_PUBLIC_KEY` | - | - | - | optional | - | Vercel: pinned ML-DSA-65 public key |
 | `NEXT_PUBLIC_SEPOLIA_RPC_URL` | - | - | - | optional | - | Vercel; browser-visible, use a public RPC without a secret key |
 | `NEXT_PUBLIC_USE_MOCK` | - | - | - | optional | - | Vercel; `false` in production |
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | - | - | - | optional | - | Vercel |
+| `GHOST_ROUND_ATTESTATION_SEED` | - | - | - | optional | - | Vercel: sensitive, server-only ML-DSA-65 seed |
 | `OPERATOR_ACCOUNT_ID` | - | required | - | - | required | settlement host |
 | `OPERATOR_PRIVATE_KEY` | - | required | - | - | required | settlement host secret |
 | `PAYER_ACCOUNT_ID` | - | - | optional | - | optional | api host only for demo payer; empty otherwise |
@@ -131,7 +133,15 @@ Human step.
 
 1. Import the repo as a project. Set the Root Directory to `apps/web`. Turn on "Include source files outside the Root Directory" so the install can reach the workspace root.
 2. `apps/web/vercel.json` sets the framework to Next.js, installs from the repo root, and builds `@ghost/protocol` before `@ghost/web`.
-3. Set only the `NEXT_PUBLIC_*` names from the matrix. Set `CORS_ORIGIN` on api to the Vercel URL.
+3. Set the `NEXT_PUBLIC_*` names from the matrix. Set `CORS_ORIGIN` on api to the Vercel URL. The optional round-attestation signer also needs one server-only environment variable.
+
+### Post-quantum round attestations
+
+On demand, the Vercel route checks a scored race's seal, reveal, quotes and result against Hedera Mirror Node. It signs those records with ML-DSA-65 once those checks pass. The browser builds the same payload from its own Mirror Node read and checks the signature with the deployment's public key. The proof covers the records read at attestation time, including historical races. Hedera and Sepolia keep their protocol and wallet signatures. [NIST FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)
+
+Generate an ML-DSA-65 key pair from a fresh cryptographically random 32-byte seed using `@noble/post-quantum/ml-dsa.js`. Store the lowercase hex seed as sensitive `GHOST_ROUND_ATTESTATION_SEED` in Vercel. Set the matching lowercase hex public key as `NEXT_PUBLIC_ROUND_ATTESTATION_PUBLIC_KEY` and redeploy so Next.js pins it in the browser build. Leave the values empty to disable the feature. If rotating the key, change both values together and redeploy. Archive the previous public key separately to verify old downloads.
+
+On a scored round's Verify page, select **Check signature**, toggle **Tamper test** on and off, and confirm the result changes from verified to mismatch and back. **Open signed evidence** exposes the UTF-8 payload, hex signature and public key. For independent verification, check ML-DSA-65 over the exact UTF-8 bytes of `payload` using the public key pinned by the deployment at issuance.
 
 ## Runbook
 
