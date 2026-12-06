@@ -75,6 +75,10 @@ Want to enter? Pick **UP** or **DOWN** during the 60-second entry window for 0.5
 
 Follow the matching records on the Hedera Mirror Node. The judge walkthrough also links the result, fee, refund and fortune proof. [Commitment #680](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11729595/messages/680) · [Reveal #683](https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11729595/messages/683) · [All on-chain evidence](docs/judge.md#on-chain-evidence)
 
+### Post-quantum proof
+
+On Verify, **Check signature** checks a post-quantum ML-DSA-65 signature against the round evidence read by your browser. Turn on **Tamper test** to see the signature check fail, then turn it off to restore the original evidence. The signature authenticates Ghost Race's attestation of the settled round. Wallet transactions and chain consensus use their networks' existing cryptography. [Try it on the proof round](https://ghost-race-psi.vercel.app/verify/r-2026-12-06T11%3A50Z) · [How to verify the attestation](docs/deploy.md#post-quantum-round-attestations)
+
 ## How it works
 
 1. **Seal.** At T−60 s the ghost posts `sha256(JCS(plan) | salt)` to the Hedera commits topic. The exact encoding is in [docs/contracts/protocol.md](docs/contracts/protocol.md).

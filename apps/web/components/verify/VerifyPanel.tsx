@@ -1,7 +1,9 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { env } from '../../lib/env'
 import { Button } from '../ui/Button'
+import { PostQuantumProof } from './PostQuantumProof'
 import { checkRound, type Check } from './check'
 import { loadRound, type Round } from './input'
 import { buildRows, headerOf, type Row, type RowState } from './model'
@@ -220,6 +222,10 @@ export function VerifyPanel({ id }: { id: string }) {
       ) : (
         <p className="text-sm text-muted">Nothing revealed to tamper with.</p>
       )}
+      {env.roundAttestationPublicKey && !env.useMock && round.input.id.startsWith('r-') &&
+        round.input.reveal && round.input.result?.message.status === 'ok' && (
+          <PostQuantumProof key={round.input.id} input={round.input} tamper={tamper} />
+        )}
     </section>
   )
 }

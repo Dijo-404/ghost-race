@@ -4,6 +4,8 @@ All notable changes are recorded here. Format follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+- Verify can check a post-quantum signature for a scored race and show how a changed reveal invalidates it.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

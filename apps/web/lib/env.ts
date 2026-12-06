@@ -8,6 +8,7 @@ export type Env = {
   mockRoundState: string
   devPlayerAccount: string
   payerMode: 'wallet' | 'server'
+  roundAttestationPublicKey: string
 }
 
 export type PublicEnv = {
@@ -20,6 +21,7 @@ export type PublicEnv = {
   NEXT_PUBLIC_MOCK_ROUND_STATE?: string
   NEXT_PUBLIC_DEV_PLAYER_ACCOUNT?: string
   NEXT_PUBLIC_PAYER_MODE?: string
+  NEXT_PUBLIC_ROUND_ATTESTATION_PUBLIC_KEY?: string
 }
 
 const DEFAULTS: Env = {
@@ -32,6 +34,7 @@ const DEFAULTS: Env = {
   mockRoundState: 'entry',
   devPlayerAccount: '',
   payerMode: 'wallet',
+  roundAttestationPublicKey: '',
 }
 
 export function readEnv(source: PublicEnv): Env {
@@ -46,6 +49,8 @@ export function readEnv(source: PublicEnv): Env {
     mockRoundState: source.NEXT_PUBLIC_MOCK_ROUND_STATE || DEFAULTS.mockRoundState,
     devPlayerAccount: source.NEXT_PUBLIC_DEV_PLAYER_ACCOUNT || DEFAULTS.devPlayerAccount,
     payerMode: source.NEXT_PUBLIC_PAYER_MODE === 'server' ? 'server' : 'wallet',
+    roundAttestationPublicKey:
+      source.NEXT_PUBLIC_ROUND_ATTESTATION_PUBLIC_KEY || DEFAULTS.roundAttestationPublicKey,
   }
 }
 
@@ -60,4 +65,5 @@ export const env: Env = readEnv({
   NEXT_PUBLIC_MOCK_ROUND_STATE: process.env.NEXT_PUBLIC_MOCK_ROUND_STATE,
   NEXT_PUBLIC_DEV_PLAYER_ACCOUNT: process.env.NEXT_PUBLIC_DEV_PLAYER_ACCOUNT,
   NEXT_PUBLIC_PAYER_MODE: process.env.NEXT_PUBLIC_PAYER_MODE,
+  NEXT_PUBLIC_ROUND_ATTESTATION_PUBLIC_KEY: process.env.NEXT_PUBLIC_ROUND_ATTESTATION_PUBLIC_KEY,
 })
