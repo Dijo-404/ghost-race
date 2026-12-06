@@ -2,6 +2,8 @@
 
 Ghost Race signs in with HashPack through WalletConnect. The app asks the wallet to sign one transfer per entry, and the API settles it. The app never sends a transaction itself. This is testnet only.
 
+The hosted deployment has a Reown project ID. On December 6, a fresh browser reached the WalletConnect relay and created a pairing link from the Connect button. [Live sign-in](https://ghost-race-psi.vercel.app/connect) · [Funded browser-payment check](https://github.com/Dijo-404/ghost-race/issues/48)
+
 ## What a person must create
 
 1. **A Reown project ID.** Create a project at Reown Cloud (the WalletConnect project dashboard) and copy its project ID. Nothing in this repo can create it.
@@ -26,7 +28,7 @@ Without the variable the deployment still works as a spectator. `/connect` says 
 - **Paying.** For an entry, the app checks that the connected account is the one the pick was made for. It builds a transfer from that account to the ghost account for the exact fee, has HashPack sign that account, checks the signed bytes (payee, amount, network account, fee payer, no token legs, not expired within the shorter of the requirement's timeout and the transfer's own valid duration), then sends the signed transaction to the API as `PAYMENT-SIGNATURE`. The API settles it.
 - **Routing.** A wallet that has finished onboarding before goes to `/app`. A new wallet goes to `/onboarding`.
 
-I did not verify HashPack's own behaviour from its package source: the app uses the `hedera:testnet` chain and `hedera_signTransaction` method as written above, and whether HashPack answers them is tested only by the manual checklist below.
+The manual test below checks that HashPack approves the proposal on `hedera:testnet` and signs a transfer that the facilitator accepts.
 
 ## Manual test checklist
 

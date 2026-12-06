@@ -1,74 +1,41 @@
-# Submission tracker
+# ETHGlobal submission
 
-Submit by Sunday 6 Dec 2026, 19:30 IST (internal target). Hard deadline 22:30 IST (12:00 pm EST). Source checklist: `docs/spec.md` "Submission checklist and risks".
+Submit through the Hacker Dashboard by **December 6, 2026 at 22:30 IST (17:00 UTC)**. Select up to three partner prizes. The event requires a project description, a repository with development history, and a **2–4 minute** demo video. The video must be at least **720p** with a real speaker and no sped-up footage. [Submission rules](https://ethglobal.com/events/agenticmarkets/info/details)
 
-Status values: `open`, `done`, `pending #N` (waits on another issue), `fill from playtest log` (needs the real payer count from #68).
+## Evidence checklist
 
-Single source for the how-we-used-it text: the README prize map (#64). Copy any change there into the sections below verbatim.
+| Item | Status | Evidence or next action |
+| --- | --- | --- |
+| Project name and pitch | Ready | **Ghost Race**. Race a ghost trader whose decision is sealed on Hedera before entries open and verifiable in a browser after close. |
+| Public source and history | Ready | [Repository](https://github.com/Dijo-404/ghost-race) · [Commit history](https://github.com/Dijo-404/ghost-race/commits/main) · [MIT license](../LICENSE) |
+| Working live demo | Ready | [Hosted app](https://ghost-race-psi.vercel.app) · [Two-minute judge walkthrough](judge.md) |
+| Setup, architecture, decisions, and economic model | Ready | [README](../README.md) · [Architecture diagrams](architecture.md) · [Run guide](run.md) |
+| Pinned proof | Ready | [Round, HCS, payments, costs and ENS evidence](judge.md#on-chain-evidence) |
+| Track and reuse disclosure | Ready | Classic. First tracked project commit is December 4. AlphaProof is outside this submission. [Track](../AI_USAGE.md#track) |
+| AI attribution and spec-driven artifacts | Ready | [AI usage](../AI_USAGE.md) · [Spec](spec.md) · [Prompts and planning references](prompts/README.md) |
+| Demo video | Team action | Record and upload from the [three-minute script](demo.md). Add its URL to the README once published. |
+| Uniswap feedback form | Team action | Submit the [prepared answers](../FEEDBACK.md#form-text) and include the [public feedback file](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md). [Official form](https://developers.uniswap.org/hackathon-feedback) |
+| Live HashPack browser payment | Open | Check the funded wallet flow and save the transaction ID. [#48](https://github.com/Dijo-404/ghost-race/issues/48) |
+| Two teammate wallet walkthroughs | Open | Record the two dry runs after their wallet approvals. [Playtest](playtest.md) · [#68](https://github.com/Dijo-404/ghost-race/issues/68) |
+| Uptime through judging | Monitoring configured | [API health](https://ghost-race.onrender.com/api/health) · [Workflow](../.github/workflows/uptime.yml) |
 
-## Tracker
+## Partner evidence and eligibility
 
-| Checklist item | Owner | Issue | Evidence location | Status |
-| --- | --- | --- | --- | --- |
-| Public repo and commit history | Gokul | #67 | [GitHub repository](https://github.com/Dijo-404/ghost-race) | done |
-| README: pitch, live app link, architecture diagram, sponsor table, honest limits | Divesh | #64 (diagram #62) | [README](../README.md) | done |
-| Live IDs listed: three topic IDs, ghost account, ENS name, quote IDs, swap transaction, failed `setAddr` transaction | Divesh | #57 | `README.md` live IDs section, `docs/live.md` | pending swap transaction (#57) |
-| Uniswap feedback form | Gokul | #63 | [Prepared answers](../FEEDBACK.md#form-text) | owner to submit |
-| `AI_USAGE.md` plus spec and prompt files | Dijo | #65 | [AI usage](../AI_USAGE.md) | done |
-| Backtest results and deployment decision | Dijo | #17 | [Backtest report](backtest.md) | done |
-| Demo video: 2–4 min, at least 720p, real voice, no speed-up | Divesh | #66 | Video link in `README.md` | open |
-| Dashboard form: Hedera, Uniswap and ENS selected, each with how we used it plus feedback | Divesh | #67 | "Hedera", "Uniswap", "ENS" sections below | open |
-| Services running and monitored through 10 Dec | Gokul | #61 | Uptime monitor (#61) | open |
+### Hedera
 
-## Dashboard form
+Ghost Race uses HCS for round commits, reveals, quotes, picks and settlements. A third topic records revenue and costs. The ghost account received CLI-signed x402 testnet fees and a player refund is confirmed. The README covers setup, architecture, decisions and the economic model. [Hedera evidence](../README.md#hedera-testnet-evidence) · [HashScan and Mirror Node receipts](judge.md#on-chain-evidence)
 
-- Partners: Hedera, Uniswap, ENS. Hedera's two tracks count as one partner.
-- Track: Classic. AlphaProof was not reused.
-- Finalist option: confirm eligibility on the dashboard.
-- Most Profitable Agent: see the rule below.
-- Divesh presses submit and selects partners.
+- **Most Profitable Agent stays unclaimed.** Hedera requires outside payment and a demonstrated expense. The team also set a threshold of 15 distinct outside payers. `GET /api/ledger` reported `totals.distinctOutsidePayers: 0` on December 6. Team payments do not count. [Ledger](https://ghost-race.onrender.com/api/ledger) · [Partner requirements](https://ethglobal.com/events/agenticmarkets/prizes)
+- **Smartest DeFi Agent stays unclaimed.** Hedera requires an agent to execute a DeFi action on Hedera. Ghost Race shows live Hedera sealing and settlement. Its swap path targets Sepolia, and the verified round skipped the swap. [Partner requirements](https://ethglobal.com/events/agenticmarkets/prizes)
 
-## Most Profitable Agent claim rule
+### Uniswap
 
-Claim Most Profitable Agent only if `GET /api/ledger` returns `totals.distinctOutsidePayers` of 15 or more. That count uses settled payments with `isTeam: false`, excluding accounts in `teamAccounts`. The live API returned zero outside payers on December 6. Leave Most Profitable Agent unclaimed.
+**Build with Uniswap** is the Classic-track prize name. The settlement service calls the Trading API for WETH/USDC quotes at round open and close. Those quotes determine the score. A separate guarded path can execute directional plans on Sepolia. The recorded run shows `swap_skipped`. The partner requires the public repo, integration code links, root `FEEDBACK.md`, and a submitted feedback form that links to that file. [Quote client](../services/settlement/src/uniswap.ts) · [Swap executor](../services/settlement/src/swap.ts) · [Feedback](../FEEDBACK.md) · [Partner requirements](https://ethglobal.com/events/agenticmarkets/prizes)
 
-Smartest DeFi Agent does not depend on payer count.
+### ENS
 
-## Hedera
+The ghost resolves as `moth.ghost-run.eth` on Sepolia. The live ghost profile reads its record. A delegated hot key updates `ghostrace.record`, and a payout-address write by that key reverted. Include the live profile URL in the submission to demonstrate resolution. [Live profile](https://ghost-race-psi.vercel.app/ghost) · [Read path](../apps/web/lib/ens.ts) · [Write path](../services/settlement/src/ens.ts) · [Rejection transaction](https://sepolia.etherscan.io/tx/0xc0619bd3e1aa297fdf42b480fabbc65444e842b210aa0175ab2330c551e5b41d) · [Partner requirements](https://ethglobal.com/events/agenticmarkets/prizes)
 
-Hedera Consensus Service is the public record. The `commits` topic holds the sealed commit and the reveal. The `rounds` topic holds quotes, picks, results and settlements, and the `ledger` topic holds revenue and cost entries (threshold key of ghost and operator). Paid routes use x402 with the Blocky402 facilitator on Hedera testnet, and paid entries settle live.
+## If selected for finalist judging
 
-Live IDs (from docs/live.md, Mirror Node data at consensus timestamp 1796460665.750115443): topics `0.0.11729595` (commits, 37 messages), `0.0.11729596` (rounds, 75 messages), `0.0.11729597` (ledger, 86 messages); ghost account `0.0.11729591`; operator account `0.0.11717277`. Example x402 payment transaction `0.0.7162784@1796457303.423430035`. Refund for a winning pick in round `r-2026-12-05T08:15Z`: transaction `0.0.11729591@1796458811.549727201`, confirmed on the Mirror Node.
-
-Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
-
-## Uniswap
-
-Uniswap Trading API prices each round: opening and closing quotes, WETH to USDC on Ethereum mainnet (`QUOTE_CHAIN_ID=1`). The ghost's revealed plan executes as a testnet swap on Sepolia (`SWAP_CHAIN_ID=11155111`) through the Sepolia router, with Permit2 approvals. Every swap passes the guardrails (kill switch, per-swap and daily caps, slippage) before it is sent.
-
-Live facts: the 2026-12-04 probe (quote calls only, no quote ID recorded for it) returned 1583.77 USDC for 1 WETH on mainnet; Sepolia and Unichain Sepolia quotes returned, and the probe calls those pools thin. Live round quote IDs are in docs/live.md, for example the open quote `01a24560-cc39-8000-8019-c73f77dc0100` for round `r-2026-12-05T08:45Z` (amount out 1410372864, raw units). No swap transaction hash or approval is recorded yet: docs/live.md lists no swap, so the swap is pending.
-
-Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
-
-## ENS
-
-The ghost has an ENSv2 name on Sepolia. The hot key is meant to write the `ghostrace.record` text record only, and the negative run below tests that it cannot change the payout address. The frontend resolves the name and reads the record instead of hard-coding it.
-
-Live facts: parent name `ghost-run.eth` (registered on Sepolia, reported by the team; not checked from this repo). Ghost name `moth.ghost-run.eth`, with `ghostrace.record` written live (docs/live.md, ENS name). Resolver `0xadFf96815051fD1Cb5C0f5c68b98F60eE747E149` (`scripts/src/ens.ts`). The hot key's `setAddr` was rejected as expected, reverting with `EACUnauthorizedAccountRoles`: transaction `0xc0619bd3e1aa297fdf42b480fabbc65444e842b210aa0175ab2330c551e5b41d` (docs/live.md, Failed setAddr).
-
-Details: [FEEDBACK.md](https://github.com/Dijo-404/ghost-race/blob/main/FEEDBACK.md) and the [README prize map](https://github.com/Dijo-404/ghost-race/blob/main/README.md#prize-map).
-
-## Human tracker rows
-
-| When | Item | Owner | Issue | Status |
-| --- | --- | --- | --- | --- |
-| Friday | ENSv2 workshop attended; mentor questions asked | All | #52 | open |
-| Saturday | Playtest consent recorded before the 18:00–21:00 IST playtest | All | #68 | open |
-| Saturday | Competitor re-scan around 20:00 IST | All | none | open |
-| Pre-submit | 24-hour live soak; restarts logged | Gokul | #61 | open |
-| Sunday | Rehearse the 4-minute demo and the 3 common judge questions | Divesh with all | #66 | open |
-| Sunday | Submit on the dashboard; select partners; Finalist option; mentor eligibility answers | Divesh | #67 | open |
-
-## Cut list
-
-Stretch items go if not done by Saturday 21:00 IST: ghost personalities (no issue yet), open registration, HTS trophy NFTs (no issue yet), replay animation (#71). If running late, drop Ghost's Fortune (#44), then the profile chart (#45). Never drop Verify (#42).
+The live presentation is four minutes followed by three minutes of questions. Use the hosted proof round and keep the [demo script](demo.md#judge-questions) open. [Judging rules](https://ethglobal.com/events/agenticmarkets/info/details)

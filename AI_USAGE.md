@@ -5,7 +5,7 @@ Required by the hackathon rules. Lists every file written or assisted by AI, and
 ## Tools
 
 - Claude Code (Claude models) for scaffolding, planning and implementation.
-- OpenAI Codex for submission fixes and verification. See [the submission task brief](docs/prompts/submission-closeout.md).
+- OpenAI Codex for submission fixes, browser verification, the judge walkthrough, and the verified screenshot of the public app. [Submission task brief](docs/prompts/submission-closeout.md)
 
 ## Driving documents
 
@@ -42,3 +42,5 @@ Add a row in the PR that creates or substantially edits a file.
 Track: Classic (2026-12-06)
 
 Ghost Race uses its own momentum model. The only AlphaProof reference in application history is an unimplemented backtest candidate and its tests. The submission contains no AlphaProof model, features or weights.
+
+The team chose the product and scope, supplied testnet and deployment configuration, and directed the submission checks. GREMLO informed the order of the README sections. The walkthrough, screenshot and proof links come from Ghost Race. [Submission docs](docs/submit.md) · [README reference](https://github.com/DiveshK007/GREMLO)
